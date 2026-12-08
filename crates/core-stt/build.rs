@@ -121,10 +121,16 @@ fn main() {
     if cfg!(feature = "vulkan") {
         println!("cargo:rustc-link-lib=static=ggml-vulkan");
     }
+    if target.contains("apple") {
+        // whisper.cpp enables the BLAS backend (Accelerate) on Apple even in
+        // the default CPU build. The static archive and framework must be
+        // linked by every dependent binary, not only by the Metal build.
+        println!("cargo:rustc-link-lib=static=ggml-blas");
+        println!("cargo:rustc-link-lib=framework=Accelerate");
+    }
     if cfg!(feature = "metal") && target.contains("apple") {
         println!("cargo:rustc-link-lib=static=ggml-metal");
-        println!("cargo:rustc-link-lib=static=ggml-blas");
-        for framework in ["Accelerate", "Foundation", "Metal", "MetalKit"] {
+        for framework in ["Foundation", "Metal", "MetalKit"] {
             println!("cargo:rustc-link-lib=framework={framework}");
         }
     }
