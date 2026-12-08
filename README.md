@@ -33,6 +33,9 @@ python -m pytest tests/tools -q
 npm test --workspace @svaraflow/ui
 ```
 
+CI runs on pull requests and manual dispatch only, on GitHub-hosted Ubuntu,
+Windows and macOS runners.
+
 ## Licence
 
 MIT, see `LICENSE`. The branding files in `assets/branding/` are reserved and
