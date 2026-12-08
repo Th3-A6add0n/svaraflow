@@ -114,8 +114,7 @@ fn samples_to_ms_floor(samples: usize) -> u64 {
 }
 
 fn samples_to_ms_ceil(samples: usize) -> u64 {
-    (samples as u64 + (u64::from(TARGET_SAMPLE_RATE) / 1000) - 1)
-        / (u64::from(TARGET_SAMPLE_RATE) / 1000)
+    (samples as u64).div_ceil(u64::from(TARGET_SAMPLE_RATE) / 1000)
 }
 
 fn push_interval(intervals: &mut Vec<Range>, start_ms: u64, end_ms: u64) {
