@@ -1,0 +1,31 @@
+{
+  "language": "ar",
+  "settings": {
+    "style": "follow_speech",
+    "charsPerLine": 28,
+    "lines": 2,
+    "lineGapPct": 12.0,
+    "minGapBetweenCaptionsMs": 80,
+    "maxWordsPerCaption": 5,
+    "maxDurationMs": 3500,
+    "pauseMs": 200,
+    "maxCps": 20.0,
+    "minDurationMs": 300
+  },
+  "chunks": [
+    {
+      "id": "c1",
+      "hidden": false,
+      "locked": false,
+      "words": [
+        { "text": "اليوم", "startMs": 0, "endMs": 400, "estimated": false },
+        { "text": "ذهبنا", "startMs": 420, "endMs": 800, "estimated": false },
+        { "text": "إلى", "startMs": 820, "endMs": 950, "estimated": false },
+        { "text": "البيت", "startMs": 1000, "endMs": 1350, "estimated": false },
+        { "text": "ثم", "startMs": 1800, "endMs": 1950, "estimated": false },
+        { "text": "أكلنا", "startMs": 1970, "endMs": 2300, "estimated": false },
+        { "text": "الطعام", "startMs": 2320, "endMs": 2650, "estimated": false }
+      ]
+    }
+  ]
+}

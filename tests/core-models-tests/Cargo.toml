@@ -1,0 +1,12 @@
+[package]
+name = "core-models-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+core-models = { path = "../../crates/core-models" }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tiny_http = "0.12"

@@ -1,0 +1,6 @@
+{
+  "language": "en",
+  "notLineEnd": ["a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "from", "by", "and", "but", "or"],
+  "notLineStart": ["a", "an", "the", "of", "to", "in", "on", "at", "for", "with", "from", "by", "and", "but", "or"],
+  "conjunctions": ["and", "but", "or", "so", "because", "although", "while", "if", "when", "then"]
+}

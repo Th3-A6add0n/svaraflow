@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/core-audio",
+    "crates/core-stt",
+    "crates/core-captions",
+    "crates/core-host",
+    "crates/core-models",
+    "crates/core-presets",
+]
+# The desktop shell embeds the built UI, so it is built separately after
+# `npm run build` (see app/README.md). Keeping it out of this workspace lets
+# `cargo build --workspace` stay independent of the UI build.
+exclude = ["app/src-tauri", "tests"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Th3 A6add0n"]

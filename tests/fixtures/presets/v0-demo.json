@@ -1,0 +1,10 @@
+{
+  "id": "legacy",
+  "name": "Legacy",
+  "builtin": false,
+  "schemaVersion": 0,
+  "value": {
+    "label": "old",
+    "amount": 5
+  }
+}

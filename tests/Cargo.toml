@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+# The test workspace is deliberately separate: shipping crates never depend on
+# test code, and the root workspace must keep building with tests/ deleted.
+members = [
+    "core-audio-tests",
+    "core-captions-tests",
+    "core-models-tests",
+    "core-presets-tests",
+    "core-stt-tests",
+]

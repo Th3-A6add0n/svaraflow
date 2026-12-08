@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_BACKTRACE: "1"
+  # Optional PII term list supplied by the author. On fork PRs the secret is
+  # absent and check_layout prints its skip notice.
+  SVARA_FORBIDDEN_TERMS: ${{ secrets.SVARA_FORBIDDEN_TERMS }}
+
+jobs:
+  checks:
+    name: Checks (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          workspaces: |
+            . -> target
+            tests -> target
+            app/src-tauri -> target
+      - name: Check layout and PII
+        run: python tools/check_layout.py
+      - name: Check design tokens
+        run: python tools/gen_tokens.py --check
+      - name: Install Python test dependencies
+        run: python -m pip install numpy pytest
+      - name: Python tests
+        run: python -m pytest tests/tools -q
+      - name: Rust format
+        run: cargo fmt --all -- --check
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust docs
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      - name: Rust tests
+        run: cargo test --workspace
+      - name: Test workspace format
+        run: cargo fmt --manifest-path tests/Cargo.toml --all -- --check
+      - name: Test workspace clippy
+        run: cargo clippy --manifest-path tests/Cargo.toml --all-targets -- -D warnings
+      - name: Test workspace tests
+        run: cargo test --manifest-path tests/Cargo.toml
+      - name: Licence gate
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+          command-arguments: licenses
+      - name: Install UI dependencies
+        run: npm ci
+      - name: UI tests
+        run: npm test --workspace @svaraflow/ui
+      - name: UI lint
+        run: npm run lint --workspace @svaraflow/ui
+      - name: UI type-check
+        run: npm run typecheck
+      - name: UI build
+        run: npm run build
+      - name: Install Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - name: Extract the Linux window icon from the committed ICO
+        # Tauri codegen expects icons/icon.png on Linux while the shipped
+        # branding only carries the ICO. Extracted here so the shipping tree
+        # stays untouched until the Tauri CLI generates the icon set in T3.
+        run: |
+          python - <<'PY'
+          import struct
+          from pathlib import Path
+
+          ico = Path("app/src-tauri/icons/icon.ico").read_bytes()
+          count = struct.unpack_from("<H", ico, 4)[0]
+          for index in range(count):
+              width, height, _, _, _, bits, size, offset = struct.unpack_from(
+                  "<BBBBHHII", ico, 6 + 16 * index
+              )
+              if bits == 32 and width == 0 and height == 0:
+                  Path("app/src-tauri/icons/icon.png").write_bytes(
+                      ico[offset : offset + size]
+                  )
+                  break
+          else:
+              raise SystemExit("no PNG-compressed 256 px entry in icon.ico")
+          PY
+      - name: Tauri shell format
+        run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
+      - name: Tauri shell clippy
+        run: cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Tauri shell build
+        run: cargo build --manifest-path app/src-tauri/Cargo.toml
+
+  windows:
+    name: Rust and shell (Windows, hosted)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          workspaces: |
+            . -> target
+            tests -> target
+            app/src-tauri -> target
+      - name: Rust tests
+        run: cargo test --workspace
+      - name: Test workspace tests
+        run: cargo test --manifest-path tests/Cargo.toml
+      - name: Install UI dependencies
+        run: npm ci
+      - name: Build UI
+        run: npm run build
+      - name: Build Tauri shell
+        run: cargo build --manifest-path app/src-tauri/Cargo.toml
+
+  macos:
+    name: Rust (macOS ${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          workspaces: |
+            . -> target
+            tests -> target
+      - name: Rust format
+        run: cargo fmt --all -- --check
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust tests
+        run: cargo test --workspace
+      - name: Test workspace tests
+        run: cargo test --manifest-path tests/Cargo.toml

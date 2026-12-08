@@ -1,0 +1,67 @@
+{
+  "kind": "silence",
+  "schemaVersion": 1,
+  "defaultId": "jumpy",
+  "presets": [
+    {
+      "id": "calm",
+      "name": "Calm",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "removeLongerThanMs": 500,
+        "keepTalksLongerThanMs": 100,
+        "marginBeforeMs": 60,
+        "marginAfterMs": 80
+      }
+    },
+    {
+      "id": "measured",
+      "name": "Measured",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "removeLongerThanMs": 350,
+        "keepTalksLongerThanMs": 100,
+        "marginBeforeMs": 60,
+        "marginAfterMs": 80
+      }
+    },
+    {
+      "id": "paced",
+      "name": "Paced",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "removeLongerThanMs": 200,
+        "keepTalksLongerThanMs": 100,
+        "marginBeforeMs": 60,
+        "marginAfterMs": 80
+      }
+    },
+    {
+      "id": "energetic",
+      "name": "Energetic",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "removeLongerThanMs": 100,
+        "keepTalksLongerThanMs": 100,
+        "marginBeforeMs": 60,
+        "marginAfterMs": 80
+      }
+    },
+    {
+      "id": "jumpy",
+      "name": "Jumpy",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "removeLongerThanMs": 50,
+        "keepTalksLongerThanMs": 100,
+        "marginBeforeMs": 60,
+        "marginAfterMs": 80
+      }
+    }
+  ]
+}

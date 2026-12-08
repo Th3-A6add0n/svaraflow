@@ -1,0 +1,6 @@
+{
+  "language": "hinglish",
+  "notLineEnd": ["ke", "ki", "ka", "ko", "se", "mein", "par", "ne"],
+  "notLineStart": ["ke", "ki", "ka", "ko", "se", "mein", "par", "ne"],
+  "conjunctions": ["aur", "lekin", "magar", "ya", "toh", "phir", "kyunki", "jab", "jabki"]
+}

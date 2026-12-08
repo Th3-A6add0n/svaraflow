@@ -1,0 +1,10 @@
+{
+  "config": "zz_fixture",
+  "language": "zz",
+  "gap_s": 0.4,
+  "utterances": [
+    {"start": 0.4, "end": 0.7, "text": "abc"},
+    {"start": 1.1, "end": 1.5, "text": "defg"},
+    {"start": 1.9, "end": 2.4, "text": "hijkl"}
+  ]
+}

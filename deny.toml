@@ -1,0 +1,43 @@
+# Licence gate for the SvaraFlow Rust workspace (card T1 M7).
+#
+# The allow-list is the one in card T1 "How to work" item 5. MPL-2.0 is
+# accepted for unmodified crates (Symphonia and its format/codec crates).
+# The rustls crypto provider (aws-lc-rs / aws-lc-sys) additionally carries an
+# OpenSSL-style notice; the exception below records that and KIT-03 H-030
+# records the decision. The graph is limited to the three supported platforms
+# so UEFI-only transitive crates (r-efi, LGPL) are not part of the licence
+# gate.
+
+[graph]
+all-features = true
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+[licenses]
+version = 2
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "0BSD",
+    "Unlicense",
+    "CC0-1.0",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CDLA-Permissive-2.0",
+    "MPL-2.0",
+]
+
+[[licenses.exceptions]]
+name = "aws-lc-sys"
+allow = ["OpenSSL"]

@@ -1,0 +1,34 @@
+{
+  "language": "hi",
+  "settings": {
+    "style": "follow_speech",
+    "charsPerLine": 28,
+    "lines": 2,
+    "lineGapPct": 12.0,
+    "minGapBetweenCaptionsMs": 80,
+    "maxWordsPerCaption": 5,
+    "maxDurationMs": 3500,
+    "pauseMs": 200,
+    "maxCps": 20.0,
+    "minDurationMs": 300
+  },
+  "chunks": [
+    {
+      "id": "c1",
+      "hidden": false,
+      "locked": false,
+      "words": [
+        { "text": "आज", "startMs": 0, "endMs": 300, "estimated": false },
+        { "text": "हम", "startMs": 320, "endMs": 550, "estimated": false },
+        { "text": "के", "startMs": 560, "endMs": 650, "estimated": false },
+        { "text": "घर", "startMs": 700, "endMs": 950, "estimated": false },
+        { "text": "गए", "startMs": 970, "endMs": 1200, "estimated": false },
+        { "text": "और", "startMs": 1600, "endMs": 1750, "estimated": false },
+        { "text": "फिर", "startMs": 1770, "endMs": 1950, "estimated": false },
+        { "text": "हमने", "startMs": 1970, "endMs": 2250, "estimated": false },
+        { "text": "खाना", "startMs": 2270, "endMs": 2600, "estimated": false },
+        { "text": "खाया", "startMs": 2620, "endMs": 2900, "estimated": false }
+      ]
+    }
+  ]
+}

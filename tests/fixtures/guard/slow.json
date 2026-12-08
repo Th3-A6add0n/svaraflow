@@ -1,0 +1,8 @@
+{
+  "vadFoundSpeech": true,
+  "durationMs": 10000,
+  "script": "latin",
+  "segments": [
+    {"startMs": 0, "endMs": 500, "text": "hello", "noSpeechProbability": null, "tokens": []}
+  ]
+}

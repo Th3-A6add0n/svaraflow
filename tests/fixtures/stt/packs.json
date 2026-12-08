@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "packs": [
+    {
+      "id": "hinglish",
+      "modelFile": "ggml-hinglish-apex-q8_0.bin",
+      "language": "hinglish",
+      "alternateLanguage": "hi",
+      "maxWindowMs": 30000,
+      "guard": {
+        "maxNgramRepeats": 8,
+        "sameSegmentRepeats": 3,
+        "sameSegmentWindow": 12,
+        "sameSecondSegments": 3,
+        "minWordsPerSecond": 0.2,
+        "maxWordsPerSecond": 8.0,
+        "script": "latin"
+      }
+    },
+    {
+      "id": "global",
+      "modelFile": "ggml-large-v3-turbo-q8_0.bin",
+      "language": null,
+      "alternateLanguage": null,
+      "maxWindowMs": 30000,
+      "guard": {
+        "maxNgramRepeats": 8,
+        "sameSegmentRepeats": 3,
+        "sameSegmentWindow": 12,
+        "sameSecondSegments": 3,
+        "minWordsPerSecond": 0.2,
+        "maxWordsPerSecond": 12.0,
+        "script": "any"
+      }
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# Test hook whitelist
+
+Rule (04_REPO_LAYOUT section 3): every public test lives in a crate under
+`tests/` and uses only public APIs. A shipping module whose private logic
+cannot reasonably be tested from outside may carry exactly one compiled-out
+hook, `#[cfg(test)] #[path = "../../../tests/<name>.rs"] mod tests;`, and each
+use must be listed in the table below with a reason.
+
+`tools/check_layout.py` fails CI if a `#[cfg(test)]` appears in a shipping
+folder and is not on this list, or if a whitelisted file does not point its
+`#[path]` into `tests/`. `#[test]` is never allowed in a shipping folder.
+
+## Allowed hooks
+
+| File | Reason |
+|---|---|
+| _(none)_ | No hooks yet. |

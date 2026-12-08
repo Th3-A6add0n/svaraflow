@@ -1,0 +1,13 @@
+[package]
+name = "core-presets-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dev-dependencies]
+core-audio = { path = "../../crates/core-audio", features = ["testing"] }
+core-captions = { path = "../../crates/core-captions" }
+core-presets = { path = "../../crates/core-presets" }
+proptest = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

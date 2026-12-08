@@ -1,0 +1,33 @@
+{
+  "language": "en",
+  "settings": {
+    "style": "follow_speech",
+    "charsPerLine": 28,
+    "lines": 2,
+    "lineGapPct": 12.0,
+    "minGapBetweenCaptionsMs": 80,
+    "maxWordsPerCaption": 5,
+    "maxDurationMs": 3500,
+    "pauseMs": 200,
+    "maxCps": 30.0,
+    "minDurationMs": 300
+  },
+  "chunks": [
+    {
+      "id": "c1",
+      "hidden": false,
+      "locked": false,
+      "words": [
+        { "text": "The", "startMs": 0, "endMs": 150, "estimated": false },
+        { "text": "quick", "startMs": 170, "endMs": 380, "estimated": false },
+        { "text": "brown", "startMs": 400, "endMs": 620, "estimated": false },
+        { "text": "fox,", "startMs": 640, "endMs": 820, "estimated": false },
+        { "text": "jumps", "startMs": 1150, "endMs": 1350, "estimated": false },
+        { "text": "over", "startMs": 1370, "endMs": 1550, "estimated": false },
+        { "text": "the", "startMs": 1570, "endMs": 1650, "estimated": false },
+        { "text": "lazy", "startMs": 1670, "endMs": 1880, "estimated": false },
+        { "text": "dog.", "startMs": 1900, "endMs": 2100, "estimated": false }
+      ]
+    }
+  ]
+}

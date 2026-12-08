@@ -1,0 +1,8 @@
+{
+  "vadFoundSpeech": true,
+  "durationMs": 2400,
+  "script": "latin",
+  "segments": [
+    {"startMs": 0, "endMs": 2400, "text": " ha ha ha ha ha ha ha ha", "noSpeechProbability": null, "tokens": []}
+  ]
+}

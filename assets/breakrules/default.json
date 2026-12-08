@@ -1,0 +1,6 @@
+{
+  "language": "default",
+  "notLineEnd": [],
+  "notLineStart": [],
+  "conjunctions": ["and", "but", "or", "so", "because", "although", "while", "if", "when", "then"]
+}

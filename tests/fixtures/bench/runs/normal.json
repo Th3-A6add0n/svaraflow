@@ -1,0 +1,12 @@
+{
+  "transcription": [
+    {
+      "text": " Hello world.",
+      "tokens": [
+        {"text": " Hello", "offsets": {"from": 0, "to": 400}},
+        {"text": " world", "offsets": {"from": 400, "to": 800}},
+        {"text": ".", "offsets": {"from": 800, "to": 800}}
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+{
+  "language": "zh",
+  "settings": {
+    "style": "follow_speech",
+    "charsPerLine": 22,
+    "lines": 2,
+    "lineGapPct": 12.0,
+    "minGapBetweenCaptionsMs": 80,
+    "maxWordsPerCaption": 5,
+    "maxDurationMs": 3500,
+    "pauseMs": 200,
+    "maxCps": 20.0,
+    "minDurationMs": 300
+  },
+  "chunks": [
+    {
+      "id": "c1",
+      "hidden": false,
+      "locked": false,
+      "words": [
+        { "text": "你好世界", "startMs": 0, "endMs": 1000, "estimated": false },
+        { "text": "今天天气", "startMs": 1500, "endMs": 2500, "estimated": false },
+        { "text": "很好", "startMs": 2520, "endMs": 3000, "estimated": false }
+      ]
+    }
+  ]
+}

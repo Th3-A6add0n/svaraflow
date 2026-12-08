@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "packs": [
+    {
+      "id": "hinglish",
+      "name": "Hinglish",
+      "kind": "speech",
+      "engine": "whisper_cpp",
+      "files": [
+        {
+          "url": "https://example.com/models/hinglish-q8.bin",
+          "size": 874000000,
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "license": {
+        "name": "Apache-2.0",
+        "text": "Licensed under the Apache License, Version 2.0.",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0"
+      },
+      "attribution": "Sample manifest only; the real model and notices arrive in T6.",
+      "languages": ["hinglish"],
+      "minimumHardware": {
+        "ramMb": 4096,
+        "vramMb": 2048,
+        "diskMb": 1024
+      },
+      "default": true
+    },
+    {
+      "id": "global",
+      "name": "Global",
+      "kind": "speech",
+      "engine": "whisper_cpp",
+      "files": [
+        {
+          "url": "https://example.com/models/global-turbo-q8.bin",
+          "size": 874000000,
+          "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "license": {
+        "name": "MIT",
+        "text": "Sample licence text for the manifest fixture."
+      },
+      "attribution": "Sample manifest only; the real model and notices arrive in T6.",
+      "languages": ["en", "es", "fr"],
+      "minimumHardware": {
+        "ramMb": 4096,
+        "diskMb": 1024
+      },
+      "default": false
+    }
+  ]
+}

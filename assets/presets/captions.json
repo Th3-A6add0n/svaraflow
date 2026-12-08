@@ -1,0 +1,289 @@
+{
+  "kind": "captions",
+  "schemaVersion": 1,
+  "defaultId": "clean",
+  "presets": [
+    {
+      "id": "clean",
+      "name": "Clean",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "font": { "family": "Poppins", "colorHex": "#FFFFFF" },
+        "animation": {
+          "enabled": false,
+          "highlight": { "enabled": true, "colorHex": "#FF6EB4" },
+          "biggerFont": false,
+          "floating": false,
+          "box": {
+            "enabled": false,
+            "colorHex": "#000000",
+            "padXPct": 2.0,
+            "padYPct": 1.0,
+            "opacityPct": 70.0,
+            "radiusPct": 8.0
+          }
+        },
+        "transition": { "enabled": false, "zoomIn": false, "blurIn": false },
+        "format": {
+          "removePunctuation": false,
+          "uppercase": false,
+          "italic": false,
+          "glow": false
+        },
+        "outline": { "enabled": true, "colorHex": "#000000", "thicknessPx": 2.0 },
+        "box": {
+          "enabled": false,
+          "colorHex": "#000000",
+          "padXPct": 2.0,
+          "padYPct": 1.0,
+          "opacityPct": 70.0,
+          "radiusPct": 8.0
+        },
+        "layout": {
+          "fontSizePx": 64.0,
+          "lines": 2,
+          "maxWidthPct": 80.0,
+          "yPct": 80.0,
+          "safeZones": [],
+          "showBorders": false
+        }
+      }
+    },
+    {
+      "id": "bold",
+      "name": "Bold",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "font": { "family": "Inter", "colorHex": "#FFFFFF" },
+        "animation": {
+          "enabled": true,
+          "highlight": { "enabled": true, "colorHex": "#FF6EB4" },
+          "biggerFont": true,
+          "floating": false,
+          "box": {
+            "enabled": false,
+            "colorHex": "#000000",
+            "padXPct": 2.0,
+            "padYPct": 1.0,
+            "opacityPct": 70.0,
+            "radiusPct": 8.0
+          }
+        },
+        "transition": { "enabled": false, "zoomIn": false, "blurIn": false },
+        "format": {
+          "removePunctuation": false,
+          "uppercase": true,
+          "italic": false,
+          "glow": false
+        },
+        "outline": { "enabled": true, "colorHex": "#000000", "thicknessPx": 4.0 },
+        "box": {
+          "enabled": false,
+          "colorHex": "#000000",
+          "padXPct": 2.0,
+          "padYPct": 1.0,
+          "opacityPct": 70.0,
+          "radiusPct": 8.0
+        },
+        "layout": {
+          "fontSizePx": 72.0,
+          "lines": 2,
+          "maxWidthPct": 85.0,
+          "yPct": 78.0,
+          "safeZones": [],
+          "showBorders": false
+        }
+      }
+    },
+    {
+      "id": "karaoke",
+      "name": "Karaoke",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "font": { "family": "Poppins", "colorHex": "#FFFFFF" },
+        "animation": {
+          "enabled": true,
+          "highlight": { "enabled": true, "colorHex": "#FF6EB4" },
+          "biggerFont": false,
+          "floating": false,
+          "box": {
+            "enabled": false,
+            "colorHex": "#000000",
+            "padXPct": 2.0,
+            "padYPct": 1.0,
+            "opacityPct": 70.0,
+            "radiusPct": 8.0
+          }
+        },
+        "transition": { "enabled": false, "zoomIn": false, "blurIn": false },
+        "format": {
+          "removePunctuation": false,
+          "uppercase": false,
+          "italic": false,
+          "glow": false
+        },
+        "outline": { "enabled": true, "colorHex": "#000000", "thicknessPx": 2.0 },
+        "box": {
+          "enabled": false,
+          "colorHex": "#000000",
+          "padXPct": 2.0,
+          "padYPct": 1.0,
+          "opacityPct": 70.0,
+          "radiusPct": 8.0
+        },
+        "layout": {
+          "fontSizePx": 64.0,
+          "lines": 2,
+          "maxWidthPct": 80.0,
+          "yPct": 80.0,
+          "safeZones": [],
+          "showBorders": false
+        }
+      }
+    },
+    {
+      "id": "outline",
+      "name": "Outline",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "font": { "family": "Poppins", "colorHex": "#FFFFFF" },
+        "animation": {
+          "enabled": false,
+          "highlight": { "enabled": true, "colorHex": "#FF6EB4" },
+          "biggerFont": false,
+          "floating": false,
+          "box": {
+            "enabled": false,
+            "colorHex": "#000000",
+            "padXPct": 2.0,
+            "padYPct": 1.0,
+            "opacityPct": 70.0,
+            "radiusPct": 8.0
+          }
+        },
+        "transition": { "enabled": false, "zoomIn": false, "blurIn": false },
+        "format": {
+          "removePunctuation": false,
+          "uppercase": false,
+          "italic": false,
+          "glow": false
+        },
+        "outline": { "enabled": true, "colorHex": "#101820", "thicknessPx": 3.5 },
+        "box": {
+          "enabled": false,
+          "colorHex": "#000000",
+          "padXPct": 2.0,
+          "padYPct": 1.0,
+          "opacityPct": 70.0,
+          "radiusPct": 8.0
+        },
+        "layout": {
+          "fontSizePx": 64.0,
+          "lines": 2,
+          "maxWidthPct": 80.0,
+          "yPct": 80.0,
+          "safeZones": [],
+          "showBorders": false
+        }
+      }
+    },
+    {
+      "id": "boxed",
+      "name": "Boxed",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "font": { "family": "Poppins", "colorHex": "#FFFFFF" },
+        "animation": {
+          "enabled": false,
+          "highlight": { "enabled": true, "colorHex": "#FF6EB4" },
+          "biggerFont": false,
+          "floating": false,
+          "box": {
+            "enabled": false,
+            "colorHex": "#000000",
+            "padXPct": 2.0,
+            "padYPct": 1.0,
+            "opacityPct": 70.0,
+            "radiusPct": 8.0
+          }
+        },
+        "transition": { "enabled": false, "zoomIn": false, "blurIn": false },
+        "format": {
+          "removePunctuation": false,
+          "uppercase": false,
+          "italic": false,
+          "glow": false
+        },
+        "outline": { "enabled": false, "colorHex": "#000000", "thicknessPx": 2.0 },
+        "box": {
+          "enabled": true,
+          "colorHex": "#101010",
+          "padXPct": 3.0,
+          "padYPct": 1.5,
+          "opacityPct": 100.0,
+          "radiusPct": 12.0
+        },
+        "layout": {
+          "fontSizePx": 60.0,
+          "lines": 2,
+          "maxWidthPct": 78.0,
+          "yPct": 80.0,
+          "safeZones": [],
+          "showBorders": false
+        }
+      }
+    },
+    {
+      "id": "minimal",
+      "name": "Minimal",
+      "builtin": true,
+      "schemaVersion": 1,
+      "value": {
+        "font": { "family": "Inter", "colorHex": "#111111" },
+        "animation": {
+          "enabled": false,
+          "highlight": { "enabled": true, "colorHex": "#FF6EB4" },
+          "biggerFont": false,
+          "floating": false,
+          "box": {
+            "enabled": false,
+            "colorHex": "#000000",
+            "padXPct": 2.0,
+            "padYPct": 1.0,
+            "opacityPct": 70.0,
+            "radiusPct": 8.0
+          }
+        },
+        "transition": { "enabled": false, "zoomIn": false, "blurIn": false },
+        "format": {
+          "removePunctuation": false,
+          "uppercase": false,
+          "italic": false,
+          "glow": false
+        },
+        "outline": { "enabled": false, "colorHex": "#000000", "thicknessPx": 2.0 },
+        "box": {
+          "enabled": true,
+          "colorHex": "#F5F5F5",
+          "padXPct": 2.5,
+          "padYPct": 1.0,
+          "opacityPct": 100.0,
+          "radiusPct": 4.0
+        },
+        "layout": {
+          "fontSizePx": 56.0,
+          "lines": 1,
+          "maxWidthPct": 76.0,
+          "yPct": 82.0,
+          "safeZones": [],
+          "showBorders": false
+        }
+      }
+    }
+  ]
+}

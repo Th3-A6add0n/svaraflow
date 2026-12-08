@@ -1,0 +1,21 @@
+[package]
+name = "svaraflow-app"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["Th3 A6add0n"]
+description = "SvaraFlow desktop shell (Tauri 2)."
+
+# The shell embeds the built UI. It is its own workspace so that
+# `cargo build --workspace` (the five core crates) never depends on the UI build.
+[workspace]
+
+[lib]
+name = "svaraflow_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }

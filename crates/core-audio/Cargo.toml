@@ -1,0 +1,22 @@
+[package]
+name = "core-audio"
+description = "Audio decoding, resampling, mixing, VAD, silence detection and waveform data for SvaraFlow."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = ["vad"]
+# Test helpers used by `tests/`. Off in release builds.
+testing = []
+# Silero VAD through ONNX Runtime. On by default; the feature exists so a
+# minimal build can exclude the runtime when it is not needed.
+vad = ["dep:ort"]
+
+[dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "ndarray", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
+rubato = "0.16"
+serde = { version = "1", features = ["derive"] }
+symphonia = { version = "0.6", features = ["all"] }
+thiserror = "2"

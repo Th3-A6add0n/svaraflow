@@ -1,0 +1,19 @@
+{
+  "name": "svaraflow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "SvaraFlow desktop app: silences and captions for Premiere Pro and DaVinci Resolve.",
+  "license": "MIT",
+  "workspaces": [
+    "app/ui"
+  ],
+  "engines": {
+    "node": ">=20.19"
+  },
+  "scripts": {
+    "dev": "npm run dev --workspace @svaraflow/ui",
+    "build": "npm run build --workspace @svaraflow/ui",
+    "preview": "npm run preview --workspace @svaraflow/ui",
+    "typecheck": "npm run typecheck --workspace @svaraflow/ui"
+  }
+}

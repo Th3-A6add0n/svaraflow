@@ -1,0 +1,11 @@
+{
+  "vadFoundSpeech": true,
+  "durationMs": 4000,
+  "script": "latin",
+  "segments": [
+    {"startMs": 0, "endMs": 800, "text": " this is a repeated sentence.", "noSpeechProbability": null, "tokens": []},
+    {"startMs": 1000, "endMs": 1800, "text": " this is a repeated sentence.", "noSpeechProbability": null, "tokens": []},
+    {"startMs": 2000, "endMs": 2800, "text": " this is a repeated sentence.", "noSpeechProbability": null, "tokens": []},
+    {"startMs": 3000, "endMs": 3800, "text": " this is a repeated sentence.", "noSpeechProbability": null, "tokens": []}
+  ]
+}

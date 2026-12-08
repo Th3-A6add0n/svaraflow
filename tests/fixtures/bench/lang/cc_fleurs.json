@@ -1,0 +1,8 @@
+{
+  "config": "cc_fixture",
+  "language": "cc",
+  "gap_s": 0.4,
+  "utterances": [
+    {"start": 0.4, "end": 1.0, "text": "hello world"}
+  ]
+}

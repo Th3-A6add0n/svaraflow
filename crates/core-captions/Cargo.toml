@@ -1,0 +1,15 @@
+[package]
+name = "core-captions"
+description = "Transcript types, SRT import and export, edits, undo and caption flow for SvaraFlow."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+icu_segmenter = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+unicode-segmentation = "1"
+unicode-width = "0.2"

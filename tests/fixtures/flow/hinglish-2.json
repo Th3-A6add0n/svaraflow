@@ -1,0 +1,51 @@
+{
+  "language": "hinglish",
+  "settings": {
+    "style": "follow_speech",
+    "charsPerLine": 28,
+    "lines": 2,
+    "lineGapPct": 12.0,
+    "minGapBetweenCaptionsMs": 80,
+    "maxWordsPerCaption": 5,
+    "maxDurationMs": 3500,
+    "pauseMs": 200,
+    "maxCps": 20.0,
+    "minDurationMs": 300
+  },
+  "chunks": [
+    {
+      "id": "before",
+      "hidden": false,
+      "locked": false,
+      "words": [
+        { "text": "pehle", "startMs": 0, "endMs": 300, "estimated": false },
+        { "text": "hum", "startMs": 320, "endMs": 520, "estimated": false },
+        { "text": "yahan", "startMs": 540, "endMs": 850, "estimated": false },
+        { "text": "aaye", "startMs": 870, "endMs": 1100, "estimated": false }
+      ]
+    },
+    {
+      "id": "locked-1",
+      "hidden": false,
+      "locked": true,
+      "lines": [["yeh", "line"], ["locked", "hai"]],
+      "words": [
+        { "text": "yeh", "startMs": 1300, "endMs": 1500, "estimated": false },
+        { "text": "line", "startMs": 1520, "endMs": 1750, "estimated": false },
+        { "text": "locked", "startMs": 1770, "endMs": 2000, "estimated": false },
+        { "text": "hai", "startMs": 2020, "endMs": 2200, "estimated": false }
+      ]
+    },
+    {
+      "id": "after",
+      "hidden": false,
+      "locked": false,
+      "words": [
+        { "text": "ab", "startMs": 2500, "endMs": 2700, "estimated": false },
+        { "text": "aage", "startMs": 2720, "endMs": 3000, "estimated": false },
+        { "text": "badhte", "startMs": 3020, "endMs": 3300, "estimated": false },
+        { "text": "hain", "startMs": 3320, "endMs": 3500, "estimated": false }
+      ]
+    }
+  ]
+}

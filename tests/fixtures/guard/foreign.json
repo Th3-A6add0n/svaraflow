@@ -1,0 +1,8 @@
+{
+  "vadFoundSpeech": true,
+  "durationMs": 2000,
+  "script": "latin",
+  "segments": [
+    {"startMs": 0, "endMs": 1800, "text": " नमस्ते दुनिया", "noSpeechProbability": null, "tokens": []}
+  ]
+}
