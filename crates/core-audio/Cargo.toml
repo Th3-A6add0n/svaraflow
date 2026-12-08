@@ -15,8 +15,16 @@ testing = []
 vad = ["dep:ort"]
 
 [dependencies]
-ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "ndarray", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
 rubato = "0.16"
 serde = { version = "1", features = ["derive"] }
 symphonia = { version = "0.6", features = ["all"] }
 thiserror = "2"
+
+# ONNX Runtime has no prebuilt x86_64 macOS binary for ort 2.0.0-rc.15.
+# Intel Macs use the dynamic loader (the runtime is installed separately);
+# every other supported target downloads and links the pinned binaries.
+[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "ndarray", "load-dynamic", "tls-rustls", "api-31"] }
+
+[target.'cfg(not(all(target_os = "macos", target_arch = "x86_64")))'.dependencies]
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "ndarray", "download-binaries", "tls-rustls", "copy-dylibs", "api-31"] }
