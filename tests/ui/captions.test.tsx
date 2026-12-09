@@ -40,6 +40,35 @@ describe('Captions flow', () => {
     setBridge(null);
   });
 
+  it('asks the language question after auto detection and re-runs with the answer', async () => {
+    class QuestionBridge extends MockBridge {
+      runs = 0;
+
+      override async transcribe(
+        request: Parameters<MockBridge['transcribe']>[0],
+        handlers: Parameters<MockBridge['transcribe']>[1],
+      ) {
+        this.runs += 1;
+        const outcome = await super.transcribe(request, handlers);
+        return this.runs === 1
+          ? { ...outcome, languageQuestion: true, detectedLanguage: 'hi' }
+          : outcome;
+      }
+    }
+    const bridge = new QuestionBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: 'Hinglish (Roman)' }));
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Which language is this?' });
+    expect(within(dialog).getByText(/Detected: hi/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'English' }));
+    expect(
+      await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(bridge.runs).toBe(2);
+  });
+
   it('asks the Hindi/Urdu/English question and transcribes', async () => {
     const user = await openLanguage();
     expect(screen.getByText(/The detector returned/)).toBeInTheDocument();

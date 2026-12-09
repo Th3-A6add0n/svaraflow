@@ -1,0 +1,188 @@
+//! Tests for per-sequence transcript storage.
+
+use super::*;
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use core_captions::{Chunk, TranscriptSource, Word};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "svaraflow-transcripts-{name}-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn sample(id: &str, name: &str, created_at: &str) -> Transcript {
+    Transcript::new(
+        id,
+        name,
+        TranscriptSource::Generated,
+        "hinglish",
+        "hinglish",
+        created_at,
+        vec![Chunk::new(
+            "chunk-1",
+            vec![
+                Word::new("aaj", 0, 300, false),
+                Word::new("hum", 350, 600, false),
+            ],
+        )],
+    )
+}
+
+#[test]
+fn saves_lists_and_reads_a_transcript() {
+    let dir = temp_dir("round-trip");
+    let store = TranscriptStore::new(dir.clone());
+    let transcript = sample("t1", "Episode 12", "2026-12-09T00:00:00Z");
+    store.save("seq-1", &transcript).expect("save");
+    assert_eq!(store.list("seq-1"), vec![transcript.clone()]);
+    assert_eq!(store.get("seq-1", "t1").expect("get"), transcript);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn lists_newest_first() {
+    let dir = temp_dir("order");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save("seq-1", &sample("old", "Old", "2026-12-08T00:00:00Z"))
+        .expect("old");
+    store
+        .save("seq-1", &sample("new", "New", "2026-12-09T00:00:00Z"))
+        .expect("new");
+    let ids: Vec<String> = store
+        .list("seq-1")
+        .into_iter()
+        .map(|transcript| transcript.id)
+        .collect();
+    assert_eq!(ids, vec!["new", "old"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sequences_are_isolated() {
+    let dir = temp_dir("sequences");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save("seq-1", &sample("t1", "One", "2026-12-09T00:00:00Z"))
+        .expect("one");
+    store
+        .save("seq-2", &sample("t2", "Two", "2026-12-09T00:00:00Z"))
+        .expect("two");
+    assert_eq!(store.list("seq-1").len(), 1);
+    assert_eq!(store.list("seq-2").len(), 1);
+    assert_eq!(store.list("seq-1")[0].id, "t1");
+    assert_eq!(store.list("seq-2")[0].id, "t2");
+    assert!(store.get("seq-1", "t2").is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn renames_and_deletes() {
+    let dir = temp_dir("rename");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save("seq", &sample("t1", "Before", "2026-12-09T00:00:00Z"))
+        .expect("save");
+    let renamed = store.rename("seq", "t1", "After").expect("rename");
+    assert_eq!(renamed.name, "After");
+    assert_eq!(store.get("seq", "t1").expect("get").name, "After");
+    store.delete("seq", "t1").expect("delete");
+    assert!(store.list("seq").is_empty());
+    assert_eq!(
+        store.delete("seq", "t1").expect_err("missing").code,
+        "transcript_missing"
+    );
+    assert_eq!(
+        store.rename("seq", "t1", "  ").expect_err("empty").code,
+        "transcript_invalid"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn safe_keys_keep_every_file_inside_the_root() {
+    let dir = temp_dir("traversal");
+    let store = TranscriptStore::new(dir.join("transcripts"));
+    store
+        .save(
+            "../outside",
+            &sample("../../escape", "Escape", "2026-12-09T00:00:00Z"),
+        )
+        .expect("save");
+    let key = safe_key("../outside");
+    assert!(!key.contains('/') && !key.contains('\\') && !key.contains(".."));
+    let transcript = store
+        .get("../outside", "../../escape")
+        .expect("read sanitised id");
+    assert_eq!(transcript.id, "../../escape");
+    let files: Vec<PathBuf> = std::fs::read_dir(store.root())
+        .expect("root")
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(files.len(), 1);
+    assert!(files[0].starts_with(store.root()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn skips_corrupt_and_unknown_files() {
+    let dir = temp_dir("corrupt");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save("seq", &sample("good", "Good", "2026-12-09T00:00:00Z"))
+        .expect("save");
+    let sequence = dir.join(safe_key("seq"));
+    std::fs::write(sequence.join("broken.json"), "{ not json").expect("broken");
+    std::fs::write(sequence.join("notes.txt"), "ignore me").expect("text");
+    let list = store.list("seq");
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, "good");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn rejects_an_invalid_transcript() {
+    let dir = temp_dir("invalid");
+    let store = TranscriptStore::new(dir.clone());
+    let mut transcript = sample("t1", "Bad", "2026-12-09T00:00:00Z");
+    transcript.chunks.push(transcript.chunks[0].clone());
+    assert_eq!(
+        store.save("seq", &transcript).expect_err("invalid").code,
+        "transcript_invalid"
+    );
+    assert!(store.list("seq").is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn overwriting_replaces_the_document() {
+    let dir = temp_dir("overwrite");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save("seq", &sample("t1", "First", "2026-12-09T00:00:00Z"))
+        .expect("first");
+    store
+        .save("seq", &sample("t1", "Second", "2026-12-09T00:00:00Z"))
+        .expect("second");
+    assert_eq!(store.list("seq").len(), 1);
+    assert_eq!(store.get("seq", "t1").expect("get").name, "Second");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn empty_ids_use_the_default_segment() {
+    assert_eq!(safe_key(""), "default");
+    assert_eq!(safe_key("///"), "___");
+    assert!(safe_key(&"x".repeat(200)).len() <= 96);
+    assert_eq!(safe_key("valid-id_1"), "valid-id_1");
+}

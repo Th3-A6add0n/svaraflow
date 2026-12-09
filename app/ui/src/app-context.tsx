@@ -30,6 +30,19 @@ export interface Toast {
   kind: ToastKind;
 }
 
+export interface CaptionDraft {
+  transcript: Transcript | null;
+  language: string;
+  packId: string;
+  sequenceId?: string;
+  sequenceName?: string;
+  audioPath?: string;
+  backend?: 'cpu' | 'gpu';
+  gpuFallback?: string;
+  detectedLanguage?: string;
+  languageQuestion?: boolean;
+}
+
 interface AppContextValue {
   settings: Settings | null;
   settingsLoad: SettingsLoad | null;
@@ -48,10 +61,8 @@ interface AppContextValue {
   setSilenceSelection: (
     selection: { scope: ScopeMode; trackIds: string[]; range: Range | null } | null,
   ) => void;
-  captionDraft: { transcript: Transcript | null; language: string; packId: string } | null;
-  setCaptionDraft: (
-    draft: { transcript: Transcript | null; language: string; packId: string } | null,
-  ) => void;
+  captionDraft: CaptionDraft | null;
+  setCaptionDraft: (draft: CaptionDraft | null) => void;
   toast: Toast | null;
   notify: (message: string, kind?: ToastKind) => void;
   dismissToast: () => void;
@@ -77,11 +88,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     trackIds: string[];
     range: Range | null;
   } | null>(null);
-  const [captionDraft, setCaptionDraft] = useState<{
-    transcript: Transcript | null;
-    language: string;
-    packId: string;
-  } | null>(null);
+  const [captionDraft, setCaptionDraft] = useState<CaptionDraft | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [reduceMotion, setReduceMotionState] = useState(false);
   const toastTimer = useRef<number | null>(null);

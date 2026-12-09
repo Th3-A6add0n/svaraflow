@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,10 @@ pub struct AppState {
     pub pcm_cache: Mutex<HashMap<String, Arc<Vec<f32>>>>,
     /// Model catalog, folder and active downloads.
     pub models: crate::models::ModelState,
+    /// Per-sequence transcript storage.
+    pub transcripts: crate::transcripts::TranscriptStore,
+    /// Cancellation tokens for running transcriptions, keyed by job id.
+    pub jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 /// A structured error the UI can show without exposing internals.
@@ -110,7 +115,7 @@ pub struct BundledPresets {
     pub captions: serde_json::Value,
 }
 
-fn audio_error(error: core_audio::AudioError) -> AppError {
+pub(crate) fn audio_error(error: core_audio::AudioError) -> AppError {
     let code = match &error {
         core_audio::AudioError::MissingMedia(_) => "media_missing",
         core_audio::AudioError::Unsupported(_) => "media_unsupported",
@@ -284,17 +289,20 @@ pub fn export_srt(transcript: core_captions::Transcript) -> Result<String, AppEr
 /// Parse SRT text into a transcript.
 #[tauri::command]
 pub fn import_srt(
+    state: State<'_, AppState>,
     text: String,
     id: String,
     name: String,
     language: String,
     created_at: String,
+    sequence_id: String,
 ) -> Result<core_captions::Transcript, AppError> {
     let mut transcript = core_captions::transcript_from_srt(id, name, created_at, text.as_bytes())
         .map_err(caption_error)?;
     if !language.trim().is_empty() {
         transcript.language = language;
     }
+    state.transcripts.save(&sequence_id, &transcript)?;
     Ok(transcript)
 }
 
