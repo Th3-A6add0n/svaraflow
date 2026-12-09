@@ -156,7 +156,7 @@ export interface Bridge {
   downloadPack(id: string, handlers: PackDownloadHandlers): Promise<InstalledPack>;
   cancelPack(id: string): Promise<void>;
   deletePack(id: string): Promise<void>;
-  verifyPack(id: string): Promise<boolean>;
+  verifyPack(id: string): Promise<void>;
 }
 
 function nowIso(): string {
@@ -1113,9 +1113,13 @@ export class MockBridge implements Bridge {
     );
   }
 
-  async verifyPack(id: string): Promise<boolean> {
+  async verifyPack(id: string): Promise<void> {
     const installed = readJson<string[]>('svaraflow.packs', []);
-    return installed.includes(id);
+    if (!installed.includes(id)) {
+      const error = new Error('the pack is not installed') as Error & { code: string };
+      error.code = 'pack_missing';
+      throw error;
+    }
   }
 }
 
@@ -1396,8 +1400,8 @@ export class TauriBridge implements Bridge {
     await invoke('cancel_pack_download', { id });
   }
 
-  async verifyPack(id: string): Promise<boolean> {
-    return invoke<boolean>('verify_pack', { id });
+  async verifyPack(id: string): Promise<void> {
+    await invoke('verify_pack', { id });
   }
 }
 

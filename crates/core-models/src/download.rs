@@ -392,10 +392,18 @@ pub fn download(
         let outcome = attempt_once(file, &part, &meta, cancel, progress);
         match outcome {
             Ok(()) => {
+                if cancel.load(Ordering::Relaxed) {
+                    cleanup(&part, &meta);
+                    return Err(Error::Cancelled);
+                }
                 let actual = fs::metadata(&part).map(|value| value.len()).unwrap_or(0);
                 if actual != file.size {
                     last_error = format!("size mismatch: {} of {} bytes", actual, file.size);
                 } else {
+                    if cancel.load(Ordering::Relaxed) {
+                        cleanup(&part, &meta);
+                        return Err(Error::Cancelled);
+                    }
                     let actual_hash = sha256_file(&part)?;
                     if !actual_hash.eq_ignore_ascii_case(&file.sha256) {
                         cleanup(&part, &meta);
@@ -403,6 +411,10 @@ pub fn download(
                             expected: file.sha256.clone(),
                             actual: actual_hash,
                         });
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        cleanup(&part, &meta);
+                        return Err(Error::Cancelled);
                     }
                     install(&part, destination)?;
                     let _ = fs::remove_file(&meta);

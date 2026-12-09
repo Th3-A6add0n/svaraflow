@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -80,25 +80,39 @@ export function FirstRun() {
   const [mode, setMode] = useState<'auto' | 'manual'>('auto');
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [progress, setProgress] = useState<Record<string, ProgressInfo>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
   const [checking, setChecking] = useState(false);
   const [installing, setInstalling] = useState(false);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const initialised = useRef(false);
 
   useEffect(() => {
     void bridge().hostSetupInfo().then(setSetupInfo);
+  }, []);
+
+  useEffect(() => {
+    if (!settings || initialised.current) return;
+    initialised.current = true;
+    setMode(settings.models.autoDownload === false ? 'manual' : 'auto');
     void (async () => {
       const list = await bridge().listPacks();
       const states = await bridge().installedPacks();
       setPacks(list);
       setInstalled(states);
-      const defaults = new Set(
+      const recommended = new Set(
         list
-          .filter((pack) => pack.default || pack.kind === 'vad')
+          .filter(
+            (pack) =>
+              pack.default || pack.kind === 'vad' || pack.id === 'global',
+          )
           .map((pack) => pack.id),
       );
-      setSelected(defaults);
+      const saved = settings.models.selectedPacks.filter((id) =>
+        list.some((pack) => pack.id === id),
+      );
+      setSelected(saved.length > 0 ? new Set(saved) : recommended);
     })();
-  }, []);
+  }, [settings]);
 
   const speechPacks = useMemo(
     () => packs.filter((pack) => pack.kind === 'speech' || pack.kind === 'vad'),
@@ -110,12 +124,28 @@ export function FirstRun() {
     [installed],
   );
 
+  const autoIds = useMemo(
+    () =>
+      new Set(
+        speechPacks
+          .filter(
+            (pack) =>
+              pack.default || pack.kind === 'vad' || pack.id === 'global',
+          )
+          .map((pack) => pack.id),
+      ),
+    [speechPacks],
+  );
+
+  const chosenIds = mode === 'auto' ? autoIds : selected;
+  const hasErrors = Object.keys(errors).length > 0;
+
   const totalBytes = useMemo(
     () =>
       speechPacks
-        .filter((pack) => selected.has(pack.id))
+        .filter((pack) => chosenIds.has(pack.id))
         .reduce((sum, pack) => sum + pack.files.reduce((sub, file) => sub + file.size, 0), 0),
-    [speechPacks, selected],
+    [speechPacks, chosenIds],
   );
 
   const premiere = hosts.find((host) => host.id === 'premiere');
@@ -154,12 +184,14 @@ export function FirstRun() {
 
   const downloadModels = async () => {
     const pending = speechPacks.filter(
-      (pack) => selected.has(pack.id) && !installedIds.has(pack.id),
+      (pack) => chosenIds.has(pack.id) && !installedIds.has(pack.id),
     );
+    setErrors({});
     if (pending.length === 0) {
       setStep(4);
       return;
     }
+    let failures = 0;
     for (const pack of pending) {
       setDownloading(pack.id);
       try {
@@ -173,13 +205,20 @@ export function FirstRun() {
           state,
         ]);
       } catch (error) {
-        notify(`Download of ${pack.name} failed: ${describeError(error)}`, 'error');
-        setDownloading(null);
-        return;
+        failures += 1;
+        const message = describeError(error);
+        setErrors((current) => ({ ...current, [pack.id]: message }));
+        notify(`Download of ${pack.name} failed: ${message}`, 'error');
+      } finally {
+        setProgress((current) => {
+          const next = { ...current };
+          delete next[pack.id];
+          return next;
+        });
       }
     }
     setDownloading(null);
-    setStep(4);
+    if (failures === 0) setStep(4);
   };
 
   const finish = async () => {
@@ -345,6 +384,7 @@ export function FirstRun() {
                 { value: 'manual', label: 'Manual' },
               ]}
               onChange={setMode}
+              disabled={downloading !== null}
             />
             <p className="wizard__meta">
               {mode === 'auto'
@@ -355,15 +395,19 @@ export function FirstRun() {
               {speechPacks.map((pack) => {
                 const size = pack.files.reduce((sum, file) => sum + file.size, 0);
                 const isInstalled = installedIds.has(pack.id);
-                const isSelected = mode === 'auto' ? pack.default || selected.has(pack.id) : selected.has(pack.id);
+                const isSelected = mode === 'auto' ? autoIds.has(pack.id) : selected.has(pack.id);
                 const download = progress[pack.id];
+                const sharedRuntime =
+                  pack.kind === 'vad' ||
+                  pack.languages.length === 0 ||
+                  (pack.languages.length === 1 && pack.languages[0] === 'shared');
                 const languageCount = pack.languages.length;
                 return (
                   <div className="pack-picker__row" key={pack.id}>
                     <Toggle
                       label={`${pack.name} · ${formatBytes(size)}`}
                       checked={isSelected || isInstalled}
-                      disabled={isInstalled}
+                      disabled={isInstalled || mode === 'auto' || downloading !== null}
                       onChange={(checked) => {
                         setSelected((current) => {
                           const next = new Set(current);
@@ -375,7 +419,7 @@ export function FirstRun() {
                     />
                     <span className="pack-picker__meta">
                       {pack.license.name} ·{' '}
-                      {languageCount === 0
+                      {sharedRuntime
                         ? 'shared runtime'
                         : `${languageCount} ${languageCount === 1 ? 'language' : 'languages'}`}
                     </span>
@@ -395,6 +439,11 @@ export function FirstRun() {
                       />
                     ) : isInstalled ? (
                       <span className="status-pill status-pill--success">Installed</span>
+                    ) : null}
+                    {errors[pack.id] ? (
+                      <Banner kind="error" title={`${pack.name} failed`}>
+                        {errors[pack.id]}
+                      </Banner>
                     ) : null}
                   </div>
                 );
@@ -448,14 +497,42 @@ export function FirstRun() {
             </Button>
           ) : null}
           {step === 3 ? (
-            <Button
-              variant="primary"
-              loading={downloading !== null}
-              onClick={() => void downloadModels()}
-            >
-              <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
-              {mode === 'auto' ? 'Download and continue' : 'Download selected'}
-            </Button>
+            <>
+              <Button
+                variant="ghost"
+                disabled={downloading !== null}
+                onClick={() => {
+                  setErrors({});
+                  setStep(4);
+                }}
+              >
+                Skip for now
+              </Button>
+              {hasErrors ? (
+                <Button
+                  variant="secondary"
+                  disabled={downloading !== null}
+                  onClick={() => void downloadModels()}
+                >
+                  Retry failed
+                </Button>
+              ) : null}
+              <Button
+                variant="primary"
+                loading={downloading !== null}
+                onClick={() => {
+                  if (hasErrors) setStep(4);
+                  else void downloadModels();
+                }}
+              >
+                <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
+                {hasErrors
+                  ? 'Continue'
+                  : mode === 'auto'
+                    ? 'Download and continue'
+                    : 'Download selected'}
+              </Button>
+            </>
           ) : null}
           {step === 4 ? (
             <Button variant="primary" onClick={() => void finish()}>

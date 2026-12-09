@@ -312,10 +312,9 @@ export interface PackManifest {
 
 export interface InstalledPack {
   id: string;
-  state: 'installed' | 'missing' | 'downloading' | 'verifying' | 'error';
+  state: 'installed' | 'missing' | 'downloading';
   bytes: number;
   totalBytes: number;
-  error?: string;
 }
 
 export interface RunRecord {

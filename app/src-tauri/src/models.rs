@@ -25,14 +25,28 @@ pub const PLACEHOLDER_REPO: &str = "AUTHOR_HF_REPO";
 
 /// Files the product engines open for the packs shipped in T3b. The catalog URL
 /// may point at a differently named conversion; these are the names the STT and
-/// VAD paths use. Unknown packs fall back to the URL's last segment.
-pub fn known_file_names(pack_id: &str) -> &'static [&'static str] {
+/// VAD paths use. Speech names come from `core-stt` so app and engine cannot
+/// drift; unknown packs fall back to a derived, collision-free name.
+pub fn known_file_names(pack_id: &str) -> Vec<String> {
     match pack_id {
-        "hinglish" => &["ggml-hinglish-apex-q8_0.bin"],
-        "global" => &["ggml-large-v3-turbo-q8_0.bin"],
-        "silero-v6" => &["silero_vad_v6.onnx"],
-        _ => &[],
+        "hinglish" => vec![core_stt::SttPack::hinglish().model_file],
+        "global" => vec![core_stt::SttPack::global(None).model_file],
+        "silero-v6" => vec!["silero_vad_v6.onnx".to_string()],
+        _ => Vec::new(),
     }
+}
+
+/// Resolve the private data folder for data-dependent local runs and tests:
+/// `SVARA_DATA` when it points at a folder, else `<manifest>/../../../svara-data`.
+#[cfg(test)]
+pub fn data_dir(manifest_dir: &Path) -> PathBuf {
+    if let Some(configured) = std::env::var_os("SVARA_DATA") {
+        let path = PathBuf::from(configured);
+        if path.is_dir() {
+            return path;
+        }
+    }
+    manifest_dir.join("../../../svara-data")
 }
 
 /// Parse and validate the embedded catalog.
@@ -65,9 +79,16 @@ pub fn resolve_models_dir(
 /// The file name used on disk for one file of a pack.
 pub fn file_target_name(pack: &PackManifest, file: &PackFile, index: usize) -> String {
     if let Some(name) = known_file_names(&pack.id).get(index) {
-        return (*name).to_string();
+        return name.clone();
     }
-    url_file_name(&file.url)
+    url_file_name(&file.url).unwrap_or_else(|| fallback_file_name(&pack.id, index))
+}
+
+/// A stable name for a pack whose URL has no safe last segment. It includes the
+/// pack id and file index so two files can never collide on `model.bin`.
+pub fn fallback_file_name(pack_id: &str, index: usize) -> String {
+    let pack = safe_file_name(pack_id).unwrap_or_else(|| "pack".to_string());
+    format!("{pack}-{index}.bin")
 }
 
 /// Accept one URL-derived file name only when it is a single safe component.
@@ -76,7 +97,7 @@ pub fn file_target_name(pack: &PackManifest, file: &PackFile, index: usize) -> S
 /// empty, longer than 128 bytes, start with a dot, end with a dot or space,
 /// be `.` or `..`, contain a path separator or drive prefix, or collide with
 /// a reserved Windows device name. Anything else is rejected and the caller
-/// falls back to `model.bin`.
+/// falls back to a derived pack-and-index name.
 pub fn safe_file_name(name: &str) -> Option<String> {
     if name.is_empty() || name.len() > 128 {
         return None;
@@ -108,10 +129,10 @@ fn is_reserved_windows_name(stem: &str) -> bool {
             && stem.as_bytes()[3] != b'0')
 }
 
-fn url_file_name(url: &str) -> String {
+fn url_file_name(url: &str) -> Option<String> {
     let trimmed = url.split(['?', '#']).next().unwrap_or(url);
     let name = trimmed.rsplit(['/', '\\']).next().unwrap_or_default();
-    safe_file_name(name).unwrap_or_else(|| "model.bin".to_string())
+    safe_file_name(name)
 }
 
 /// The licence notice written next to a verified model file.
@@ -164,9 +185,6 @@ pub struct PackStatus {
     pub bytes: u64,
     /// Bytes expected by the manifest.
     pub total_bytes: u64,
-    /// Error text when `state` is `error`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 /// Progress sent to the UI while a pack downloads.
@@ -196,7 +214,9 @@ pub struct ModelState {
     /// Validated catalog.
     pub catalog: PackCatalog,
     /// Cancellation tokens for active downloads, keyed by pack id.
-    pub downloads: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    pub downloads: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+    /// Per-pack generation counters so a late install cannot undo a delete.
+    pub generations: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl ModelState {
@@ -205,14 +225,36 @@ impl ModelState {
         Self {
             models_dir,
             catalog,
-            downloads: Mutex::new(HashMap::new()),
+            downloads: Arc::new(Mutex::new(HashMap::new())),
+            generations: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Current generation for a pack.
+    pub fn generation(&self, id: &str) -> u64 {
+        self.generations
+            .lock()
+            .ok()
+            .and_then(|map| map.get(id).copied())
+            .unwrap_or(0)
+    }
+
+    /// Advance the generation for a pack and return the new value.
+    pub fn bump_generation(&self, id: &str) -> u64 {
+        if let Ok(mut map) = self.generations.lock() {
+            let next = map.get(id).copied().unwrap_or(0).saturating_add(1);
+            map.insert(id.to_string(), next);
+            return next;
+        }
+        0
     }
 }
 
 /// Total bytes a pack needs.
 pub fn pack_bytes(pack: &PackManifest) -> u64 {
-    pack.files.iter().map(|file| file.size).sum()
+    pack.files
+        .iter()
+        .fold(0_u64, |total, file| total.saturating_add(file.size))
 }
 
 /// Installed state for one pack. A file counts only when its size matches the
@@ -240,7 +282,6 @@ pub fn pack_status(models_dir: &Path, pack: &PackManifest, downloading: bool) ->
         state: state.to_string(),
         bytes,
         total_bytes: total,
-        error: None,
     }
 }
 
@@ -263,11 +304,15 @@ pub fn installed_status(state: &ModelState) -> Vec<PackStatus> {
 
 fn download_error(error: core_models::Error) -> AppError {
     use core_models::Error;
+    if let Error::Io(source) = &error {
+        if source.kind() == std::io::ErrorKind::StorageFull {
+            return AppError::new("disk_full", error.to_string());
+        }
+    }
     match error {
         Error::Cancelled => AppError::new("download_cancelled", error.to_string()),
-        Error::ChecksumMismatch { .. } | Error::SizeMismatch { .. } => {
-            AppError::new("pack_checksum", error.to_string())
-        }
+        Error::ChecksumMismatch { .. } => AppError::new("pack_checksum", error.to_string()),
+        Error::SizeMismatch { .. } => AppError::new("pack_size", error.to_string()),
         Error::DiskFull { .. } => AppError::new("disk_full", error.to_string()),
         Error::InvalidManifest(_) | Error::InvalidUrl(_) => {
             AppError::new("pack_catalog", error.to_string())
@@ -302,11 +347,22 @@ pub fn download_pack_files(
             let percent = u8::try_from(overall.saturating_mul(100) / total_bytes)
                 .unwrap_or(100)
                 .min(99);
+            let (stage, message) = if update.downloaded >= update.total {
+                (
+                    "verifying",
+                    format!("Checking SHA-256 · file {} of {total_files}", index + 1),
+                )
+            } else {
+                (
+                    "downloading",
+                    format!("Downloading file {} of {total_files}", index + 1),
+                )
+            };
             progress(ModelProgress {
                 pack_id: pack.id.clone(),
-                stage: "downloading".to_string(),
+                stage: stage.to_string(),
                 percent,
-                message: format!("Downloading file {} of {total_files}", index + 1),
+                message,
                 eta_ms: None,
                 detail: Some(format!("{} / {} bytes", overall, total_bytes)),
             });
@@ -316,11 +372,11 @@ pub fn download_pack_files(
         done_bytes = done_bytes.saturating_add(file.size);
         progress(ModelProgress {
             pack_id: pack.id.clone(),
-            stage: "verifying".to_string(),
+            stage: "installed".to_string(),
             percent: u8::try_from(done_bytes.saturating_mul(100) / total_bytes)
                 .unwrap_or(100)
                 .min(100),
-            message: format!("Checking SHA-256 · file {} of {total_files}", index + 1),
+            message: format!("Installed file {} of {total_files}", index + 1),
             eta_ms: None,
             detail: None,
         });
@@ -328,34 +384,89 @@ pub fn download_pack_files(
     Ok(())
 }
 
-/// Verify every file of a pack against its manifest hash.
-pub fn verify_pack_files(models_dir: &Path, pack: &PackManifest) -> bool {
+/// Verify every file of a pack against its manifest size and hash.
+///
+/// Errors are structured: `pack_missing` (absent file), `pack_size` (wrong
+/// size), `pack_checksum` (wrong hash) or `pack_verify` (the file could not be
+/// read). The command maps these to the UI instead of a generic `false`.
+pub fn verify_pack_files(models_dir: &Path, pack: &PackManifest) -> Result<(), AppError> {
     for (index, file) in pack.files.iter().enumerate() {
         let path = target_path(models_dir, pack, index);
-        match std::fs::metadata(&path) {
-            Ok(metadata) if metadata.len() == file.size => {}
-            _ => return false,
+        let metadata = match std::fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(AppError::new(
+                    "pack_missing",
+                    format!("{} is missing", path.display()),
+                ));
+            }
+            Err(error) => {
+                return Err(AppError::new(
+                    "pack_verify",
+                    format!("cannot read {}: {error}", path.display()),
+                ));
+            }
+        };
+        if metadata.len() != file.size {
+            return Err(AppError::new(
+                "pack_size",
+                format!(
+                    "{} is {} bytes, expected {}",
+                    path.display(),
+                    metadata.len(),
+                    file.size
+                ),
+            ));
         }
         match core_models::sha256_file(&path) {
             Ok(hash) if hash.eq_ignore_ascii_case(&file.sha256) => {}
-            _ => return false,
+            Ok(_) => {
+                return Err(AppError::new(
+                    "pack_checksum",
+                    format!("{} failed its SHA-256 check", path.display()),
+                ));
+            }
+            Err(error) => {
+                return Err(AppError::new(
+                    "pack_verify",
+                    format!("cannot hash {}: {error}", path.display()),
+                ));
+            }
         }
     }
-    true
+    Ok(())
 }
 
-fn remove_if_exists(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    let _ = std::fs::remove_file(format!("{}.part", path.display()));
-    let _ = std::fs::remove_file(format!("{}.part.json", path.display()));
-    let _ = std::fs::remove_file(format!("{}.LICENSE.txt", path.display()));
+fn remove_file_if_exists(path: &Path) -> Result<(), AppError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(AppError::new(
+            "pack_delete",
+            format!("cannot delete {}: {error}", path.display()),
+        )),
+    }
+}
+
+fn remove_if_exists(path: &Path) -> Result<(), AppError> {
+    remove_file_if_exists(path)?;
+    remove_file_if_exists(Path::new(&format!("{}.part", path.display())))?;
+    remove_file_if_exists(Path::new(&format!("{}.part.json", path.display())))?;
+    remove_file_if_exists(Path::new(&format!("{}.LICENSE.txt", path.display())))?;
+    remove_file_if_exists(Path::new(&format!("{}.old", path.display())))?;
+    Ok(())
 }
 
 /// Delete every file of a pack, including partial downloads.
-pub fn delete_pack_files(models_dir: &Path, pack: &PackManifest) {
+///
+/// A file that cannot be removed (read-only, locked or a directory) returns a
+/// `pack_delete` error; the caller never reports a silent success.
+pub fn delete_pack_files(models_dir: &Path, pack: &PackManifest) -> Result<(), AppError> {
     for (index, _file) in pack.files.iter().enumerate() {
-        remove_if_exists(&target_path(models_dir, pack, index));
+        let path = target_path(models_dir, pack, index);
+        remove_if_exists(&path)?;
     }
+    Ok(())
 }
 
 /// Every catalog URL that still uses the author-host placeholder. Used by the
@@ -411,6 +522,7 @@ pub async fn download_pack(
     let models_dir = state.models.models_dir.clone();
     let pack_for_worker = pack.clone();
     let app_for_worker = app.clone();
+    let generation = state.models.generation(&id);
     let joined = tauri::async_runtime::spawn_blocking(move || {
         download_pack_files(&models_dir, &pack_for_worker, &cancel, &mut |progress| {
             let _ = app_for_worker.emit("pack-progress", &progress);
@@ -421,7 +533,33 @@ pub async fn download_pack(
         downloads.remove(&id);
     }
     joined.map_err(|error| AppError::new("worker_failed", error.to_string()))??;
+    settle_download(
+        &state.models.models_dir,
+        &pack,
+        generation,
+        state.models.generation(&id),
+    )?;
     Ok(pack_status(&state.models.models_dir, &pack, false))
+}
+
+/// Discard a finished transfer when the pack was deleted while it ran.
+///
+/// The delete bumps the generation first, so a late install that lands after
+/// the delete cannot survive: this removes it again and reports cancellation.
+pub fn settle_download(
+    models_dir: &Path,
+    pack: &PackManifest,
+    started_generation: u64,
+    current_generation: u64,
+) -> Result<(), AppError> {
+    if started_generation == current_generation {
+        return Ok(());
+    }
+    let _ = delete_pack_files(models_dir, pack);
+    Err(AppError::new(
+        "download_cancelled",
+        "the pack was deleted while it was downloading",
+    ))
 }
 
 /// Ask an active download to stop.
@@ -437,7 +575,7 @@ pub fn cancel_pack_download(state: State<'_, AppState>, id: String) -> Result<()
 
 /// Check every file against its SHA-256 without downloading anything.
 #[tauri::command]
-pub async fn verify_pack(state: State<'_, AppState>, id: String) -> Result<bool, AppError> {
+pub async fn verify_pack(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
     let pack = state
         .models
         .catalog
@@ -447,46 +585,48 @@ pub async fn verify_pack(state: State<'_, AppState>, id: String) -> Result<bool,
     let models_dir = state.models.models_dir.clone();
     tauri::async_runtime::spawn_blocking(move || verify_pack_files(&models_dir, &pack))
         .await
-        .map_err(|error| AppError::new("worker_failed", error.to_string()))
+        .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 /// Delete one pack's files, including a partial download.
 #[tauri::command]
-pub fn delete_pack(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+pub async fn delete_pack(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
     let pack = state
         .models
         .catalog
         .find(&id)
         .cloned()
         .ok_or_else(|| AppError::new("pack_unknown", format!("unknown pack {id}")))?;
-    let active = if let Ok(downloads) = state.models.downloads.lock() {
+    state.models.bump_generation(&id);
+    if let Ok(downloads) = state.models.downloads.lock() {
         if let Some(token) = downloads.get(&id) {
             token.store(true, Ordering::Relaxed);
-            true
-        } else {
-            false
         }
-    } else {
-        false
-    };
-    if active {
-        // The worker removes its token after the transfer loop; wait so a
-        // late install cannot recreate a file the user just deleted.
-        for _ in 0..500 {
-            let still = state
-                .models
-                .downloads
+    }
+    let downloads = state.models.downloads.clone();
+    let models_dir = state.models.models_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut still = true;
+        for _ in 0..3000 {
+            still = downloads
                 .lock()
-                .map(|downloads| downloads.contains_key(&id))
+                .map(|map| map.contains_key(&id))
                 .unwrap_or(false);
             if !still {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-    }
-    delete_pack_files(&state.models.models_dir, &pack);
-    Ok(())
+        if still {
+            return Err(AppError::new(
+                "download_busy",
+                format!("{id} did not stop downloading; try again"),
+            ));
+        }
+        delete_pack_files(&models_dir, &pack)
+    })
+    .await
+    .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 #[cfg(test)]

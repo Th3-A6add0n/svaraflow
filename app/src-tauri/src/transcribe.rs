@@ -146,7 +146,8 @@ fn backend_label(backend: BackendUsed) -> &'static str {
 }
 
 fn model_path(models_dir: &Path, pack_id: &str) -> Result<PathBuf, AppError> {
-    let Some(name) = models::known_file_names(pack_id).first() else {
+    let names = models::known_file_names(pack_id);
+    let Some(name) = names.first() else {
         return Err(AppError::new(
             "pack_unsupported",
             format!("pack {pack_id} has no known model file"),
@@ -282,13 +283,15 @@ fn verify_installed(models_dir: &Path, pack_id: &str) -> Result<(), AppError> {
     let pack = catalog
         .find(pack_id)
         .ok_or_else(|| AppError::new("pack_unknown", format!("unknown pack {pack_id}")))?;
-    if !models::verify_pack_files(models_dir, pack) {
-        return Err(AppError::new(
-            "pack_checksum",
-            format!("the {pack_id} pack is damaged; download it again"),
-        ));
-    }
-    Ok(())
+    models::verify_pack_files(models_dir, pack).map_err(|error| {
+        AppError::new(
+            error.code,
+            format!(
+                "the {pack_id} pack is damaged; download it again: {}",
+                error.message
+            ),
+        )
+    })
 }
 
 /// The command path without Tauri: decode, load the engine and VAD, run the
