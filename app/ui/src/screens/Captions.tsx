@@ -344,7 +344,7 @@ function CaptionsLanguage() {
         </div>
       </header>
 
-      <Card title="Language" help="Auto runs detection first; Pick shows all 22 v1 entries.">
+      <Card title="Language" help="Auto asks before decoding when the mixture is ambiguous; Pick shows all 22 v1 entries.">
         <SegmentedControl<'auto' | 'pick'>
           label="Language mode"
           value={mode}
