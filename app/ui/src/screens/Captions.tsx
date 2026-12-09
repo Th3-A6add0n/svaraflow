@@ -306,6 +306,7 @@ function CaptionsLanguage() {
   const [questionAnswered, setQuestionAnswered] = useState(false);
   const [transcripts, setTranscripts] = useState<Transcript[]>([]);
   const [listIssue, setListIssue] = useState<string | null>(null);
+  const [srtError, setSrtError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [imported, setImported] = useState<Transcript | null>(
     captionDraft?.transcript ?? null,
@@ -361,7 +362,9 @@ function CaptionsLanguage() {
       await loadTranscripts();
       notify(`Imported ${file.name}. Word timings are estimated.`, 'success');
     } catch (error) {
-      notify(`SRT import failed: ${describeError(error)}`, 'error');
+      const message = `SRT import failed: ${describeError(error)}`;
+      setSrtError(message);
+      notify(message, 'error');
     }
   };
 
@@ -520,6 +523,11 @@ function CaptionsLanguage() {
             }}
           />
         </label>
+        {srtError ? (
+          <Banner kind="error" title={COPY.captions.actionFailed}>
+            {srtError}
+          </Banner>
+        ) : null}
         {imported ? (
           <p className="flow-meta">
             <FileText size={14} strokeWidth={1.75} aria-hidden="true" /> {imported.name} ·{' '}
@@ -1011,7 +1019,9 @@ function CaptionsSettings() {
       notify(COPY.captions.savedAsACustomPreset, 'success');
       return true;
     } catch (error) {
-      notify(`Preset save failed: ${describeError(error)}`, 'error');
+      const message = `Preset save failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
       return false;
     }
   };
@@ -1034,7 +1044,9 @@ function CaptionsSettings() {
       replaceUserPresets(saved.presets);
       notify(`Imported ${imported.length} preset${imported.length === 1 ? '' : 's'}.`, 'success');
     } catch (error) {
-      notify(`Preset import failed: ${describeError(error)}`, 'error');
+      const message = `Preset import failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -1057,7 +1069,9 @@ function CaptionsSettings() {
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      notify(`Preset export failed: ${describeError(error)}`, 'error');
+      const message = `Preset export failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -1078,7 +1092,9 @@ function CaptionsSettings() {
       }
       notify(COPY.captions.presetDeleted, 'info');
     } catch (error) {
-      notify(`Preset delete failed: ${describeError(error)}`, 'error');
+      const message = `Preset delete failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 

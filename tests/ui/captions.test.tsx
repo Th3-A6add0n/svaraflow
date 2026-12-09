@@ -460,7 +460,7 @@ describe('Captions residuals', () => {
     await user.click(within(dialog).getByRole('tab', { name: 'Text format' }));
     await user.click(within(dialog).getByRole('switch', { name: 'Uppercase' }));
     await user.click(within(dialog).getByRole('button', { name: 'Apply and save as preset' }));
-    expect(await screen.findByText(/Preset save failed/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Preset save failed/)).length).toBeGreaterThan(0);
     expect(screen.getByRole('dialog', { name: 'Caption style' })).toBeInTheDocument();
     expect(screen.queryByText('Style applied.')).not.toBeInTheDocument();
   });
