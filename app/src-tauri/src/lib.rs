@@ -39,6 +39,7 @@ pub fn run() {
             app.manage(AppState {
                 settings_path: config_dir.join("settings.json"),
                 bridge,
+                installer: Arc::new(core_host::MockInstaller::new()),
             });
             Ok(())
         })
@@ -57,6 +58,9 @@ pub fn run() {
             commands::bundled_presets,
             commands::file_exists,
             host::detect_hosts,
+            host::host_setup_info,
+            host::install_premiere_bridge,
+            host::check_resolve_scripting,
             host::host_connection,
             host::sequence_get,
             host::scope_get,

@@ -15,6 +15,7 @@
       "testedMajors": [21],
       "testedVersions": ["21.2.1"],
       "minSupportedMajor": 20,
+      "setupHint": "Resolve > Preferences > System > General > External scripting using > Local",
       "note": "Studio 21.2.1 is tested; other versions from 20 are untested."
     }
   ]

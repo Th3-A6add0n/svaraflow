@@ -65,6 +65,9 @@ export interface Bridge {
 
   detectHosts(): Promise<DetectedHost[]>;
   hostConnection(): Promise<HostConnection>;
+  hostSetupInfo(): Promise<{ premiereReady: string; resolveScripting: string }>;
+  installPremiereBridge(): Promise<void>;
+  checkResolveScripting(): Promise<boolean>;
   sequenceGet(): Promise<SequenceInfo>;
   scopeGet(mode: ScopeMode): Promise<ScopeSelection>;
   audioMap(trackIds: string[]): Promise<AudioMap>;
@@ -451,19 +454,21 @@ export class MockBridge implements Bridge {
   }
 
   async detectHosts(): Promise<DetectedHost[]> {
+    const premiereInstalled = localStorage.getItem('svaraflow.premiere-installed') === '1';
+    const resolveChecked = localStorage.getItem('svaraflow.resolve-checked') === '1';
     return [
       {
         id: 'premiere',
         name: 'Adobe Premiere Pro',
         version: '26.5.2',
-        status: 'ready',
+        status: premiereInstalled ? 'ready' : 'needsSetup',
         note: 'Tested version.',
       },
       {
         id: 'resolve',
         name: 'DaVinci Resolve Studio',
         version: '21.2.1',
-        status: 'ready',
+        status: resolveChecked ? 'ready' : 'needsSetup',
         note: 'Tested version.',
       },
     ];
@@ -472,6 +477,23 @@ export class MockBridge implements Bridge {
   async hostConnection(): Promise<HostConnection> {
     const hosts = await this.detectHosts();
     return { connected: true, host: hosts[0] };
+  }
+
+  async hostSetupInfo(): Promise<{ premiereReady: string; resolveScripting: string }> {
+    return {
+      premiereReady: 'Restart Premiere Pro after the bridge is installed.',
+      resolveScripting:
+        'Resolve > Preferences > System > General > External scripting using > Local',
+    };
+  }
+
+  async installPremiereBridge(): Promise<void> {
+    localStorage.setItem('svaraflow.premiere-installed', '1');
+  }
+
+  async checkResolveScripting(): Promise<boolean> {
+    localStorage.setItem('svaraflow.resolve-checked', '1');
+    return true;
   }
 
   async sequenceGet(): Promise<SequenceInfo> {
@@ -688,7 +710,10 @@ export class MockBridge implements Bridge {
       handlers.onProgress({
         stage: percent === 100 ? 'verifying' : 'downloading',
         percent,
-        message: percent === 100 ? 'Checking SHA-256' : 'Downloading',
+        message:
+          percent === 100
+            ? `Checking SHA-256 · file 1 of ${pack.files.length}`
+            : `Downloading file 1 of ${pack.files.length}`,
       });
       if (!this.instant) {
         await new Promise((resolve) => setTimeout(resolve, 25));
@@ -738,6 +763,18 @@ export class TauriBridge implements Bridge {
 
   async hostConnection(): Promise<HostConnection> {
     return invoke<HostConnection>('host_connection');
+  }
+
+  async hostSetupInfo(): Promise<{ premiereReady: string; resolveScripting: string }> {
+    return invoke('host_setup_info');
+  }
+
+  async installPremiereBridge(): Promise<void> {
+    await invoke('install_premiere_bridge');
+  }
+
+  async checkResolveScripting(): Promise<boolean> {
+    return invoke<boolean>('check_resolve_scripting');
   }
 
   async sequenceGet(): Promise<SequenceInfo> {

@@ -19,6 +19,8 @@ pub struct AppState {
     pub settings_path: PathBuf,
     /// The loopback bridge server, when it started.
     pub bridge: Option<Arc<core_host::BridgeServer>>,
+    /// Mock host setup actions until T7 installs the real bridge.
+    pub installer: Arc<core_host::MockInstaller>,
 }
 
 /// A structured error the UI can show without exposing internals.
