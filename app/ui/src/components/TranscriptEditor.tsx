@@ -276,6 +276,13 @@ export function TranscriptEditor({
     const onKey = (event: KeyboardEvent) => {
       const modifier = event.ctrlKey || event.metaKey;
       if (!modifier) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        if (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') {
+          return;
+        }
+      }
       if (event.key.toLowerCase() === 's') {
         event.preventDefault();
         onSave(working);
@@ -405,7 +412,7 @@ export function TranscriptEditor({
                   <Trash2 size={14} strokeWidth={1.75} />
                 </button>
               </div>
-              <div className="transcript-editor__words">
+              <div className="transcript-editor__words" dir={language === 'ar' || language === 'ur' ? 'rtl' : 'ltr'}>
                 {chunk.words.map((word, index) => (
                   <span key={`${word.text}-${index}`} className="transcript-editor__word">
                     {index > 0 ? (

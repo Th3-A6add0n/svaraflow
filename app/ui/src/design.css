@@ -155,7 +155,6 @@
   width: 100%;
   min-width: 0;
   border: 0;
-  outline: 0;
   background: transparent;
   color: var(--text);
   font-variant-numeric: tabular-nums;
@@ -874,7 +873,7 @@
   left: var(--space-4);
   height: 160px;
   color: var(--faint);
-  font-size: 10px;
+  font-size: 13px;
   pointer-events: none;
 }
 

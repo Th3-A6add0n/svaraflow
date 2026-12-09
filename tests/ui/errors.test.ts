@@ -4,7 +4,7 @@ import { describeError, ERROR_MESSAGES, errorMessage } from '../../app/ui/src/er
 
 describe('bridge error messages', () => {
   it('maps every known code to a sentence without placeholders', () => {
-    expect(Object.keys(ERROR_MESSAGES).length).toBeGreaterThanOrEqual(25);
+    expect(Object.keys(ERROR_MESSAGES).length).toBeGreaterThanOrEqual(29);
     for (const [code, message] of Object.entries(ERROR_MESSAGES)) {
       expect(message.length, code).toBeGreaterThan(10);
       expect(message, code).not.toContain('undefined');

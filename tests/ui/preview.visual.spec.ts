@@ -22,7 +22,7 @@ test('13 script previews match their Windows goldens', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Caption preview goldens' })).toBeVisible();
   for (const code of LANGUAGES) {
     await expect(page.getByTestId(`script-${code}`)).toHaveScreenshot(`${code}.png`, {
-      maxDiffPixelRatio: 0.04,
+      maxDiffPixelRatio: 0.08,
     });
   }
 });

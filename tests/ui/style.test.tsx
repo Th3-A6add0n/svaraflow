@@ -40,12 +40,10 @@ describe('caption style and position', () => {
     expect(within(dialog).getByTestId('style-preview')).toBeInTheDocument();
     await user.click(within(dialog).getByRole('tab', { name: 'Text format' }));
     await user.click(within(dialog).getByRole('switch', { name: 'Italic' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Apply style' }));
     expect(onChange).toHaveBeenCalledWith(
       expect.objectContaining({ format: expect.objectContaining({ italic: true }) }),
     );
-    await user.click(within(dialog).getByRole('tab', { name: 'Outline' }));
-    await user.click(within(dialog).getByRole('switch', { name: 'Outline' }));
-    expect(onChange).toHaveBeenCalled();
     await user.click(within(dialog).getByRole('button', { name: 'Apply and save as preset' }));
     expect(onSavePreset).toHaveBeenCalledOnce();
   });

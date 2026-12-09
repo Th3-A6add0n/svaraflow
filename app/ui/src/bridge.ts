@@ -78,7 +78,7 @@ export interface Bridge {
   backupCreate(): Promise<string>;
   cutApply(backupId: string, ranges: Range[]): Promise<{ applied: number; elapsedMs: number }>;
   restore(backupId: string): Promise<void>;
-  captionsApply(plan: { chunks: Chunk[] }): Promise<{ applied: number; elapsedMs: number }>;
+  captionsApply(plan: { sequenceId: string; chunks: Chunk[] }): Promise<{ applied: number; elapsedMs: number }>;
   runHistory(): Promise<RunRecord[]>;
 
   bundledPresets(): Promise<PresetDocuments>;
@@ -280,9 +280,9 @@ function mockAnalyze(settings: SilenceSettings): SilenceResult {
   for (const range of remove) {
     const start = Math.min(
       range.endMs,
-      range.startMs + settings.marginAfterMs,
+      range.startMs + settings.marginBeforeMs,
     );
-    const end = Math.max(start, range.endMs - settings.marginBeforeMs);
+    const end = Math.max(start, range.endMs - settings.marginAfterMs);
     if (end - start >= settings.removeLongerThanMs) {
       if (start > cursor) keep.push({ startMs: cursor, endMs: start });
       trimmed.push({ startMs: start, endMs: end });
@@ -589,7 +589,7 @@ export class MockBridge implements Bridge {
   }
 
   async captionsApply(
-    plan: { chunks: Chunk[] },
+    plan: { sequenceId: string; chunks: Chunk[] },
   ): Promise<{ applied: number; elapsedMs: number }> {
     const runs = readJson<RunRecord[]>('svaraflow.runs', []);
     runs.unshift({
@@ -829,7 +829,8 @@ export class TauriBridge implements Bridge {
   }
 
   async backupCreate(): Promise<string> {
-    return invoke<string>('backup_create');
+    const info = await invoke<{ backupId: string; sequenceName: string }>('backup_create');
+    return info.backupId;
   }
 
   async cutApply(
@@ -844,9 +845,14 @@ export class TauriBridge implements Bridge {
   }
 
   async captionsApply(
-    plan: { chunks: Chunk[] },
+    plan: { sequenceId: string; chunks: Chunk[] },
   ): Promise<{ applied: number; elapsedMs: number }> {
-    return invoke('captions_apply', { plan });
+    return invoke('captions_apply', {
+      plan: {
+        sequenceId: plan.sequenceId,
+        chunks: plan.chunks,
+      },
+    });
   }
 
   async runHistory(): Promise<RunRecord[]> {

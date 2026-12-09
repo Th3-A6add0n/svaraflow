@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
 import { MockBridge, setBridge } from '../../app/ui/src/bridge';
@@ -65,6 +65,7 @@ describe('Settings screen', () => {
     await user.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Close', exact: true }),
     );
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await user.click(screen.getByRole('button', { name: 'Reset settings' }));
     await waitFor(() => {
       const stored = JSON.parse(localStorage.getItem('svaraflow.settings') ?? '{}');

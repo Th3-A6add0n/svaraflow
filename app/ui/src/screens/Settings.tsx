@@ -4,7 +4,7 @@ import { FolderOpen, RotateCcw, Wand2 } from 'lucide-react';
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { readTextFile } from '../file';
-import type { AppInfo, InstalledPack, Settings as SettingsValue } from '../types';
+import type { AppInfo, HostStatus, InstalledPack, Settings as SettingsValue } from '../types';
 import {
   Banner,
   Button,
@@ -15,6 +15,13 @@ import {
   TextField,
   Toggle,
 } from '../ui';
+
+const STATUS_LABEL: Record<HostStatus, string> = {
+  ready: 'Ready',
+  needsSetup: 'Needs setup',
+  untested: 'Untested',
+  unsupported: 'Unsupported',
+};
 
 export function Settings() {
   const { settings, saveSettings, reloadSettings, navigate, notify, hosts, reduceMotion } =
@@ -47,6 +54,7 @@ export function Settings() {
   };
 
   const reset = async () => {
+    if (!window.confirm('Reset every setting to its default?')) return;
     const next = await bridge().settingsReset();
     setDraft(next);
     await reloadSettings();
@@ -197,7 +205,7 @@ export function Settings() {
             {hosts.map((host) => (
               <li key={host.id}>
                 <strong>{host.name}</strong> {host.version}
-                <span className="settings__host-status">{host.status}</span>
+                <span className="settings__host-status">{STATUS_LABEL[host.status]}</span>
               </li>
             ))}
           </ul>

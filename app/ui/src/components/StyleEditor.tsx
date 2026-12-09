@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { CaptionStyle, Chunk } from '../types';
 import {
@@ -66,7 +66,7 @@ export interface StyleEditorProps {
 
 export function StyleEditor({
   open,
-  style,
+  style: initialStyle,
   language,
   chunks,
   onChange,
@@ -75,7 +75,11 @@ export function StyleEditor({
   onSavePreset,
 }: StyleEditorProps) {
   const [tab, setTab] = useState('font');
-  const patch = (next: Partial<CaptionStyle>) => onChange({ ...style, ...next });
+  const [draft, setDraft] = useState(initialStyle);
+  useEffect(() => {
+    if (open) setDraft(initialStyle);
+  }, [open, initialStyle]);
+  const patch = (next: Partial<CaptionStyle>) => setDraft({ ...draft, ...next });
 
   return (
     <Modal
@@ -91,19 +95,19 @@ export function StyleEditor({
           <Button
             variant="secondary"
             onClick={() => {
-              onSavePreset(style);
+              onSavePreset(draft);
               onApply();
             }}
           >
             Apply and save as preset
           </Button>
-          <Button variant="primary" onClick={onApply}>
+          <Button variant="primary" onClick={() => { onChange(draft); onApply(); }}>
             Apply style
           </Button>
         </>
       }
     >
-      <CaptionPreview style={style} chunks={chunks} language={language} testId="style-preview" />
+      <CaptionPreview style={draft} chunks={chunks} language={language} testId="style-preview" />
       <Tabs
         tabs={[
           { id: 'font', label: 'Font' },
@@ -121,14 +125,14 @@ export function StyleEditor({
           <>
             <Select
               label="Font family"
-              value={style.font.family}
+              value={draft.font.family}
               options={FONT_CHOICES.map((family) => ({ value: family, label: family }))}
-              onChange={(family) => patch({ font: { ...style.font, family } })}
+              onChange={(family) => patch({ font: { ...draft.font, family } })}
             />
             <ColorField
               label="Text colour"
-              value={style.font.colorHex}
-              onChange={(colorHex) => patch({ font: { ...style.font, colorHex } })}
+              value={draft.font.colorHex}
+              onChange={(colorHex) => patch({ font: { ...draft.font, colorHex } })}
             />
           </>
         ) : null}
@@ -136,44 +140,44 @@ export function StyleEditor({
           <>
             <Toggle
               label="Animation master switch"
-              checked={style.animation.enabled}
-              onChange={(enabled) => patch({ animation: { ...style.animation, enabled } })}
+              checked={draft.animation.enabled}
+              onChange={(enabled) => patch({ animation: { ...draft.animation, enabled } })}
             />
             <Toggle
               label="Coloured word highlight"
-              checked={style.animation.highlight.enabled}
+              checked={draft.animation.highlight.enabled}
               onChange={(enabled) =>
                 patch({
                   animation: {
-                    ...style.animation,
-                    highlight: { ...style.animation.highlight, enabled },
+                    ...draft.animation,
+                    highlight: { ...draft.animation.highlight, enabled },
                   },
                 })
               }
             />
             <ColorField
               label="Highlight colour"
-              value={style.animation.highlight.colorHex}
+              value={draft.animation.highlight.colorHex}
               onChange={(colorHex) =>
                 patch({
                   animation: {
-                    ...style.animation,
-                    highlight: { ...style.animation.highlight, colorHex },
+                    ...draft.animation,
+                    highlight: { ...draft.animation.highlight, colorHex },
                   },
                 })
               }
             />
             <Toggle
               label="Bigger font"
-              checked={style.animation.biggerFont}
+              checked={draft.animation.biggerFont}
               onChange={(biggerFont) =>
-                patch({ animation: { ...style.animation, biggerFont } })
+                patch({ animation: { ...draft.animation, biggerFont } })
               }
             />
             <Toggle
               label="Floating text"
-              checked={style.animation.floating}
-              onChange={(floating) => patch({ animation: { ...style.animation, floating } })}
+              checked={draft.animation.floating}
+              onChange={(floating) => patch({ animation: { ...draft.animation, floating } })}
             />
           </>
         ) : null}
@@ -181,18 +185,18 @@ export function StyleEditor({
           <>
             <Toggle
               label="Transition master switch"
-              checked={style.transition.enabled}
-              onChange={(enabled) => patch({ transition: { ...style.transition, enabled } })}
+              checked={draft.transition.enabled}
+              onChange={(enabled) => patch({ transition: { ...draft.transition, enabled } })}
             />
             <Toggle
               label="Zoom in"
-              checked={style.transition.zoomIn}
-              onChange={(zoomIn) => patch({ transition: { ...style.transition, zoomIn } })}
+              checked={draft.transition.zoomIn}
+              onChange={(zoomIn) => patch({ transition: { ...draft.transition, zoomIn } })}
             />
             <Toggle
               label="Blur in"
-              checked={style.transition.blurIn}
-              onChange={(blurIn) => patch({ transition: { ...style.transition, blurIn } })}
+              checked={draft.transition.blurIn}
+              onChange={(blurIn) => patch({ transition: { ...draft.transition, blurIn } })}
             />
           </>
         ) : null}
@@ -200,25 +204,25 @@ export function StyleEditor({
           <>
             <Toggle
               label="Remove punctuation"
-              checked={style.format.removePunctuation}
+              checked={draft.format.removePunctuation}
               onChange={(removePunctuation) =>
-                patch({ format: { ...style.format, removePunctuation } })
+                patch({ format: { ...draft.format, removePunctuation } })
               }
             />
             <Toggle
               label="Uppercase"
-              checked={style.format.uppercase}
-              onChange={(uppercase) => patch({ format: { ...style.format, uppercase } })}
+              checked={draft.format.uppercase}
+              onChange={(uppercase) => patch({ format: { ...draft.format, uppercase } })}
             />
             <Toggle
               label="Italic"
-              checked={style.format.italic}
-              onChange={(italic) => patch({ format: { ...style.format, italic } })}
+              checked={draft.format.italic}
+              onChange={(italic) => patch({ format: { ...draft.format, italic } })}
             />
             <Toggle
               label="Glow"
-              checked={style.format.glow}
-              onChange={(glow) => patch({ format: { ...style.format, glow } })}
+              checked={draft.format.glow}
+              onChange={(glow) => patch({ format: { ...draft.format, glow } })}
             />
           </>
         ) : null}
@@ -226,23 +230,23 @@ export function StyleEditor({
           <>
             <Toggle
               label="Outline"
-              checked={style.outline.enabled}
-              onChange={(enabled) => patch({ outline: { ...style.outline, enabled } })}
+              checked={draft.outline.enabled}
+              onChange={(enabled) => patch({ outline: { ...draft.outline, enabled } })}
             />
             <ColorField
               label="Outline colour"
-              value={style.outline.colorHex}
-              onChange={(colorHex) => patch({ outline: { ...style.outline, colorHex } })}
+              value={draft.outline.colorHex}
+              onChange={(colorHex) => patch({ outline: { ...draft.outline, colorHex } })}
             />
             <NumberField
               label="Thickness"
-              value={style.outline.thicknessPx}
+              value={draft.outline.thicknessPx}
               min={0}
               max={20}
               step={0.5}
               unit="px"
               onValueChange={(thicknessPx) =>
-                patch({ outline: { ...style.outline, thicknessPx } })
+                patch({ outline: { ...draft.outline, thicknessPx } })
               }
             />
           </>
@@ -251,46 +255,46 @@ export function StyleEditor({
           <>
             <Toggle
               label="Text box"
-              checked={style.box.enabled}
-              onChange={(enabled) => patch({ box: { ...style.box, enabled } })}
+              checked={draft.box.enabled}
+              onChange={(enabled) => patch({ box: { ...draft.box, enabled } })}
             />
             <ColorField
               label="Box colour"
-              value={style.box.colorHex}
-              onChange={(colorHex) => patch({ box: { ...style.box, colorHex } })}
+              value={draft.box.colorHex}
+              onChange={(colorHex) => patch({ box: { ...draft.box, colorHex } })}
             />
             <div className="flow-grid flow-grid--two">
               <NumberField
                 label="Horizontal padding"
-                value={style.box.padXPct}
+                value={draft.box.padXPct}
                 min={0}
                 max={40}
                 unit="%"
-                onValueChange={(padXPct) => patch({ box: { ...style.box, padXPct } })}
+                onValueChange={(padXPct) => patch({ box: { ...draft.box, padXPct } })}
               />
               <NumberField
                 label="Vertical padding"
-                value={style.box.padYPct}
+                value={draft.box.padYPct}
                 min={0}
                 max={40}
                 unit="%"
-                onValueChange={(padYPct) => patch({ box: { ...style.box, padYPct } })}
+                onValueChange={(padYPct) => patch({ box: { ...draft.box, padYPct } })}
               />
               <NumberField
                 label="Opacity"
-                value={style.box.opacityPct}
+                value={draft.box.opacityPct}
                 min={0}
                 max={100}
                 unit="%"
-                onValueChange={(opacityPct) => patch({ box: { ...style.box, opacityPct } })}
+                onValueChange={(opacityPct) => patch({ box: { ...draft.box, opacityPct } })}
               />
               <NumberField
                 label="Corner radius"
-                value={style.box.radiusPct}
+                value={draft.box.radiusPct}
                 min={0}
                 max={50}
                 unit="%"
-                onValueChange={(radiusPct) => patch({ box: { ...style.box, radiusPct } })}
+                onValueChange={(radiusPct) => patch({ box: { ...draft.box, radiusPct } })}
               />
             </div>
           </>
@@ -408,3 +412,5 @@ export function PositionSize({
     </Modal>
   );
 }
+
+

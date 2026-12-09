@@ -11,7 +11,8 @@ mod commands;
 mod host;
 mod settings;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager};
 
@@ -40,6 +41,7 @@ pub fn run() {
                 settings_path: config_dir.join("settings.json"),
                 bridge,
                 installer: Arc::new(core_host::MockInstaller::new()),
+                pcm_cache: Mutex::new(HashMap::new()),
             });
             Ok(())
         })

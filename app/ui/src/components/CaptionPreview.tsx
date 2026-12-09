@@ -63,10 +63,12 @@ export function CaptionPreview({
       ? word.text.replace(/[.,!?;:'"()[\]{}<>…—–\-।॥“”‘’]/g, '').trim() || word.text
       : word.text,
   }));
-  const fontFamily = SCRIPT_FONTS[language] ?? `${style.font.family}, "Inter", system-ui, sans-serif`;
+  const fontFamily = `${style.font.family}, ${
+    SCRIPT_FONTS[language] ?? '"Inter", system-ui, sans-serif'
+  }`;
   const rtl = RTL.has(language);
+  const noSpace = language === 'zh' || language === 'ja' || language === 'th';
   const lines = chunk?.lines;
-  const text = words.map((word) => word.text).join(' ');
   const box = style.box;
   const outline = style.outline;
   const animation = style.animation;
@@ -113,7 +115,7 @@ export function CaptionPreview({
           maxWidth: `${style.layout.maxWidthPct}%`,
           fontFamily,
           color: style.font.colorHex,
-          fontSize: `${Math.max(14, style.layout.fontSizePx / 2)}px`,
+          fontSize: `${Math.max(14, style.layout.fontSizePx)}px`,
           lineHeight: style.layout.lines > 1 ? 1.22 : 1.1,
           backgroundColor: box.enabled
             ? `${box.colorHex}${Math.round((box.opacityPct / 100) * 255)
@@ -139,7 +141,7 @@ export function CaptionPreview({
       >
         {lines
           ? lines.map((line, index) => (
-              <div key={index}>{line.join(' ')}</div>
+              <div key={index}>{line.join(noSpace ? '' : ' ')}</div>
             ))
           : words.map((word, index) => (
               <span
@@ -151,12 +153,10 @@ export function CaptionPreview({
                 }
               >
                 {word.text}
-                {index < words.length - 1 ? ' ' : ''}
+                {!noSpace && index < words.length - 1 ? ' ' : ''}
               </span>
             ))}
       </div>
-      {text && style.format.removePunctuation ? (
-        <span className="sr-only">{text.replace(/[.,!?;:'"()[\]{}]/g, '')}</span>
-      ) : null}    </div>
+    </div>
   );
 }

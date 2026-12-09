@@ -365,7 +365,15 @@ function CaptionsLanguage() {
         title="Import SRT"
         help="Imported words are timed approximately and tagged Unknown."
       >
-        <label className="drop-zone">
+        <label
+          className="drop-zone"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault();
+            const file = event.dataTransfer.files[0];
+            if (file) void importSrt(file);
+          }}
+        >
           <Upload size={20} strokeWidth={1.75} aria-hidden="true" />
           <span>Drop an SRT file here or choose one</span>
           <input
@@ -633,7 +641,7 @@ function CaptionsSettings() {
     setRunProgress(15);
     await new Promise((resolve) => setTimeout(resolve, 250));
     setRunProgress(55);
-    await bridge().captionsApply({ chunks });
+    await bridge().captionsApply({ sequenceId: sequence?.id ?? 'current', chunks });
     await new Promise((resolve) => setTimeout(resolve, 250));
     setRunProgress(100);
     setRunOpen(false);
@@ -784,6 +792,24 @@ function CaptionsSettings() {
             max={2_000}
             unit="ms"
             onValueChange={(pauseMs) => setFlowSettings({ ...flowSettings, pauseMs })}
+          />
+          <NumberField
+            label="Line gap"
+            value={flowSettings.lineGapPct}
+            min={0}
+            max={100}
+            unit="%"
+            onValueChange={(lineGapPct) => setFlowSettings({ ...flowSettings, lineGapPct })}
+          />
+          <NumberField
+            label="Gap between captions"
+            value={flowSettings.minGapBetweenCaptionsMs}
+            min={0}
+            max={2_000}
+            unit="ms"
+            onValueChange={(minGapBetweenCaptionsMs) =>
+              setFlowSettings({ ...flowSettings, minGapBetweenCaptionsMs })
+            }
           />
         </div>
         <div className="flow-preview">

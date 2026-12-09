@@ -152,7 +152,9 @@ export function NumberField({
       setLocalError(null);
     }
     setText(String(clamped));
-    onValueChange(clamped);
+    if (clamped !== value) {
+      onValueChange(clamped);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -240,6 +242,7 @@ export function TextField({
           value={value}
           placeholder={placeholder}
           disabled={disabled}
+          aria-label={label}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : help ? `${id}-help` : undefined}
           onChange={(event) => onChange(event.target.value)}

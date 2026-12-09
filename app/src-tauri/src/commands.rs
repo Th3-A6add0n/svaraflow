@@ -5,8 +5,9 @@
 //! can translate. Long operations run on a blocking worker so the window
 //! stays responsive and can be cancelled.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -21,6 +22,8 @@ pub struct AppState {
     pub bridge: Option<Arc<core_host::BridgeServer>>,
     /// Mock host setup actions until T7 installs the real bridge.
     pub installer: Arc<core_host::MockInstaller>,
+    /// Decoded 16 kHz PCM keyed by path and modification time.
+    pub pcm_cache: Mutex<HashMap<String, Arc<Vec<f32>>>>,
 }
 
 /// A structured error the UI can show without exposing internals.
@@ -114,6 +117,30 @@ fn audio_error(error: core_audio::AudioError) -> AppError {
     AppError::new(code, error.to_string())
 }
 
+fn cache_key(path: &Path) -> String {
+    let modified = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    format!("{}:{modified}", path.display())
+}
+
+fn cached_pcm(state: &State<'_, AppState>, path: &Path) -> Option<Arc<Vec<f32>>> {
+    state
+        .pcm_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&cache_key(path)).cloned())
+}
+
+fn store_pcm(state: &State<'_, AppState>, path: &Path, pcm: Arc<Vec<f32>>) {
+    if let Ok(mut cache) = state.pcm_cache.lock() {
+        cache.insert(cache_key(path), pcm);
+    }
+}
+
 fn caption_error(error: core_captions::Error) -> AppError {
     AppError::new("transcript_invalid", error.to_string())
 }
@@ -156,46 +183,74 @@ pub fn configured_backend(state: State<'_, AppState>) -> Result<core_stt::Backen
 /// Decode a media file and analyse its silences.
 #[tauri::command]
 pub async fn analyze_silence_file(
+    state: State<'_, AppState>,
     path: String,
     settings: core_audio::SilenceSettings,
 ) -> Result<core_audio::SilenceResult, AppError> {
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let pcm = core_audio::decode_mono_16k(std::path::Path::new(&path)).map_err(audio_error)?;
-        core_audio::analyze(&pcm, &settings).map_err(audio_error)
-    })
-    .await
-    .map_err(|error| AppError::new("worker_failed", error.to_string()))?;
-    result
+    let media = Path::new(&path).to_path_buf();
+    let pcm = if let Some(pcm) = cached_pcm(&state, &media) {
+        pcm
+    } else {
+        let decoded = tauri::async_runtime::spawn_blocking({
+            let media = media.clone();
+            move || {
+                core_audio::decode_mono_16k(&media)
+                    .map(Arc::new)
+                    .map_err(audio_error)
+            }
+        })
+        .await
+        .map_err(|error| AppError::new("worker_failed", error.to_string()))??;
+        store_pcm(&state, &media, decoded.clone());
+        decoded
+    };
+    core_audio::analyze(&pcm, &settings).map_err(audio_error)
 }
 
 /// Decode a media file and return waveform peaks and the dB frame series.
 #[tauri::command]
-pub async fn waveform_file(path: String, window_ms: u32) -> Result<WaveformData, AppError> {
+pub async fn waveform_file(
+    state: State<'_, AppState>,
+    path: String,
+    window_ms: u32,
+) -> Result<WaveformData, AppError> {
     let window_ms = window_ms.clamp(5, 200);
-    tauri::async_runtime::spawn_blocking(move || {
-        let pcm = core_audio::decode_mono_16k(Path::new(&path)).map_err(audio_error)?;
-        let duration_ms = (pcm.len() as u64 * 1000) / u64::from(core_audio::TARGET_SAMPLE_RATE);
-        let peaks = core_audio::peak_windows(&pcm, core_audio::TARGET_SAMPLE_RATE, window_ms)
-            .into_iter()
-            .map(|peak| WavePeak {
-                start_ms: peak.start_ms,
-                min: peak.min,
-                max: peak.max,
-            })
-            .collect();
-        let db_frames = core_audio::rms_db_frames(&pcm, core_audio::TARGET_SAMPLE_RATE)
-            .into_iter()
-            .map(|frame| frame.db)
-            .collect();
-        Ok(WaveformData {
-            duration_ms,
-            peaks,
-            db_frames,
-            frame_ms: core_audio::FRAME_MS,
+    let media = Path::new(&path).to_path_buf();
+    let pcm = if let Some(pcm) = cached_pcm(&state, &media) {
+        pcm
+    } else {
+        let decoded = tauri::async_runtime::spawn_blocking({
+            let media = media.clone();
+            move || {
+                core_audio::decode_mono_16k(&media)
+                    .map(Arc::new)
+                    .map_err(audio_error)
+            }
         })
+        .await
+        .map_err(|error| AppError::new("worker_failed", error.to_string()))??;
+        store_pcm(&state, &media, decoded.clone());
+        decoded
+    };
+    let duration_ms = (pcm.len() as u64 * 1000) / u64::from(core_audio::TARGET_SAMPLE_RATE);
+    let peaks = core_audio::peak_windows(&pcm, core_audio::TARGET_SAMPLE_RATE, window_ms)
+        .into_iter()
+        .map(|peak| WavePeak {
+            start_ms: peak.start_ms,
+            min: peak.min,
+            max: peak.max,
+        })
+        .collect();
+    let db_frames = core_audio::rms_db_frames(&pcm, core_audio::TARGET_SAMPLE_RATE)
+        .into_iter()
+        .map(|frame| frame.db)
+        .collect();
+    Ok(WaveformData {
+        duration_ms,
+        peaks,
+        db_frames,
+        frame_ms: core_audio::FRAME_MS,
     })
-    .await
-    .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 /// Re-flow a transcript with the language's break rules.

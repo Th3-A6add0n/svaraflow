@@ -273,6 +273,7 @@ function SettingsStep() {
     elapsedMs: number;
     backupId: string;
   } | null>(null);
+  const [restored, setRestored] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const trackKey = selection.trackIds.join('|');
 
@@ -345,8 +346,18 @@ function SettingsStep() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const tag = (event.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
       if (event.code === 'Space') {
         event.preventDefault();
         setPlaying((value) => !value);
@@ -360,6 +371,23 @@ function SettingsStep() {
     () => [...(presets?.presets ?? []), ...customPresets],
     [presets, customPresets],
   );
+
+  const displayPresets = useMemo(() => {
+    if (presetId !== 'custom') return allPresets;
+    const custom: Preset<SilenceTiming> = {
+      id: 'custom',
+      name: 'Custom',
+      builtin: false,
+      schemaVersion: 1,
+      value: {
+        removeLongerThanMs: settings.removeLongerThanMs,
+        keepTalksLongerThanMs: settings.keepTalksLongerThanMs,
+        marginBeforeMs: settings.marginBeforeMs,
+        marginAfterMs: settings.marginAfterMs,
+      },
+    };
+    return [...allPresets, custom];
+  }, [allPresets, presetId, settings]);
 
   const requestAnalysis = (next: SilenceSettings) => {
     setSettings(next);
@@ -420,7 +448,7 @@ function SettingsStep() {
     const bundle: PresetDocuments['silence'] = {
       kind: 'silence',
       schemaVersion: 1,
-      defaultId: presetId,
+      defaultId: presetId === 'custom' ? undefined : presetId,
       presets: allPresets,
     };
     const blob = new Blob([JSON.stringify(bundle, null, 2)], {
@@ -447,6 +475,9 @@ function SettingsStep() {
   ]);
   const range = selection.range ?? { startMs: 0, endMs: duration };
   const percent = result ? percentSaved(result.savedMs, duration) : 0;
+  const lockedSelected = (sequence?.tracks ?? []).some(
+    (track) => selection.trackIds.includes(track.id) && track.locked,
+  );
 
   return (
     <main className="content flow-page">
@@ -462,6 +493,12 @@ function SettingsStep() {
           Re-analysis {analysisMs.toFixed(1)} ms from cached frames
         </span>
       </header>
+
+      {lockedSelected ? (
+        <Banner kind="warning" title="Locked track selected">
+          The host reports a locked track in scope. The run is still allowed.
+        </Banner>
+      ) : null}
 
       <Card title="Preview" help="Silences are red; the green edges are the keep margins.">
         <WaveformView
@@ -546,7 +583,7 @@ function SettingsStep() {
             }
           />
           <div className="preset-row">
-            {allPresets.map((preset) => (
+            {displayPresets.map((preset) => (
               <Chip
                 key={preset.id}
                 label={preset.name}
@@ -661,6 +698,7 @@ function SettingsStep() {
         onFinished={(info) => {
           setRunOpen(false);
           setFinished(info);
+          setRestored(false);
         }}
         notify={notify}
       />
@@ -690,14 +728,15 @@ function SettingsStep() {
             <div className="flow-row">
               <Button
                 variant="secondary"
+                disabled={restored}
                 onClick={async () => {
                   await bridge().restore(finished.backupId);
+                  setRestored(true);
                   notify('Backup restored.', 'success');
-                  setFinished(null);
                 }}
               >
                 <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
-                Restore backup
+                {restored ? 'Backup restored' : 'Restore backup'}
               </Button>
               <Button
                 variant="ghost"
@@ -733,8 +772,11 @@ function RunDialog({
 }) {
   const [stage, setStage] = useState<'idle' | 'analysing' | 'backing' | 'cutting' | 'done'>('idle');
   const [percent, setPercent] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [failed, setFailed] = useState<string | null>(null);
   const [backupId, setBackupId] = useState<string | null>(null);
   const cancelled = useRef(false);
+  const restored = useRef(false);
   const started = useRef(0);
   const onFinishedRef = useRef(onFinished);
   onFinishedRef.current = onFinished;
@@ -749,40 +791,57 @@ function RunDialog({
       return;
     }
     cancelled.current = false;
+    restored.current = false;
+    setFailed(null);
+    setElapsed(0);
     started.current = performance.now();
     void (async () => {
-      setStage('analysing');
-      setPercent(8);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      if (cancelled.current) return;
-      setStage('backing');
-      setPercent(30);
-      const backup = await bridge().backupCreate();
-      setBackupId(backup);
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      if (cancelled.current) return;
-      setStage('cutting');
-      setPercent(55);
-      const ranges = resultRef.current?.remove ?? [];
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      if (cancelled.current) {
-        await bridge().restore(backup);
-        return;
+      try {
+        setStage('analysing');
+        setPercent(8);
+        setElapsed(0);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (cancelled.current) return;
+        setStage('backing');
+        setPercent(30);
+        setElapsed(0.3);
+        const backup = await bridge().backupCreate();
+        setBackupId(backup);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (cancelled.current) return;
+        setStage('cutting');
+        setPercent(55);
+        setElapsed(0.55);
+        const ranges = resultRef.current?.remove ?? [];
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (cancelled.current) return;
+        await bridge().cutApply(backup, ranges);
+        if (cancelled.current) {
+          if (!restored.current) {
+            restored.current = true;
+            await bridge().restore(backup);
+          }
+          return;
+        }
+        setPercent(100);
+        setElapsed(Number(((performance.now() - started.current) / 1000).toFixed(1)));
+        setStage('done');
+        onFinishedRef.current({
+          savedMs: resultRef.current?.savedMs ?? 0,
+          elapsedMs: performance.now() - started.current,
+          backupId: backup,
+        });
+      } catch (error) {
+        setFailed(describeError(error));
+        setStage('idle');
       }
-      await bridge().cutApply(backup, ranges);
-      setPercent(100);
-      setStage('done');
-      onFinishedRef.current({
-        savedMs: resultRef.current?.savedMs ?? 0,
-        elapsedMs: performance.now() - started.current,
-        backupId: backup,
-      });
     })();
   }, [open]);
 
   const cancel = async () => {
     cancelled.current = true;
-    if (stage === 'cutting' && backupId) {
+    if (stage === 'cutting' && backupId && !restored.current) {
+      restored.current = true;
       await bridge().restore(backupId);
       notify('Cancelled during cutting: the backup was restored.', 'warning');
     } else {
@@ -827,9 +886,14 @@ function RunDialog({
       <Progress label={labels[stage]} value={percent} />
       <p className="flow-meta">
         {settings.removeLongerThanMs} ms minimum silence ·{' '}
-        {result?.remove.length ?? 0} cuts. Cancel during cutting restores the
-        backup automatically.
+        {result?.remove.length ?? 0} cuts · {elapsed.toFixed(1)} s elapsed.
+        Cancel during cutting restores the backup automatically.
       </p>
+      {failed ? (
+        <Banner kind="error" title="The run stopped">
+          {failed}
+        </Banner>
+      ) : null}
     </Modal>
   );
 }
