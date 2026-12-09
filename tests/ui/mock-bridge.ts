@@ -1165,4 +1165,3 @@ export class MockBridge implements Bridge {
     }
   }
 }
-

@@ -18,6 +18,10 @@ function dataDir(): string {
 }
 
 test('gallery at 1280 and 960', async ({ page }) => {
+  test.info().annotations.push({
+    type: 'capture-only',
+    description: 'Screenshots are reviewed by eye; there is no pixel baseline.',
+  });
   const out = join(dataDir(), 'bench-out', 'screens');
   mkdirSync(out, { recursive: true });
 

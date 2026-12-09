@@ -58,6 +58,20 @@ describe('accessibility guards', () => {
     expectNamedButtons();
   });
 
+  it('gives every button in Captions sections and the packs screen a name', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'What are we fixing today?' });
+    await user.click(screen.getByText('Open Captions'));
+    await screen.findByRole('heading', { name: 'Captions · Sections' });
+    expectNamedButtons();
+    await user.click(screen.getAllByRole('button', { name: 'Settings', exact: true })[0]);
+    await screen.findByRole('heading', { name: 'Settings' });
+    await user.click(screen.getByRole('button', { name: 'Manage packs' }));
+    await screen.findByRole('heading', { name: 'Language packs' });
+    expectNamedButtons();
+  });
+
   it('keeps the reduced-motion attribute on the document', async () => {
     const user = userEvent.setup();
     render(<App />);

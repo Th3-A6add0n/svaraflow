@@ -38,11 +38,34 @@ describe('caption style and position', () => {
     );
     const dialog = screen.getByRole('dialog', { name: 'Caption style' });
     expect(within(dialog).getByTestId('style-preview')).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('tab', { name: 'Font' }));
+    expect(within(dialog).getByRole('combobox', { name: 'Font family' })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('tab', { name: 'Animation' }));
+    await user.click(within(dialog).getByRole('switch', { name: 'Animation master switch' }));
+    await user.click(within(dialog).getByRole('tab', { name: 'Transition' }));
+    await user.click(within(dialog).getByRole('switch', { name: 'Transition master switch' }));
+    await user.click(within(dialog).getByRole('tab', { name: 'Outline' }));
+    const thickness = within(dialog).getByRole('spinbutton', { name: 'Thickness' });
+    await user.clear(thickness);
+    await user.type(thickness, '3');
+    await user.tab();
+    await user.click(within(dialog).getByRole('tab', { name: 'Text box' }));
+    const padding = within(dialog).getByRole('spinbutton', { name: 'Horizontal padding' });
+    await user.clear(padding);
+    await user.type(padding, '10');
+    await user.tab();
     await user.click(within(dialog).getByRole('tab', { name: 'Text format' }));
     await user.click(within(dialog).getByRole('switch', { name: 'Italic' }));
     await user.click(within(dialog).getByRole('button', { name: 'Apply style' }));
     expect(onChange).toHaveBeenCalledWith(
-      expect.objectContaining({ format: expect.objectContaining({ italic: true }) }),
+      expect.objectContaining({
+        animation: expect.objectContaining({ enabled: true }),
+        transition: expect.objectContaining({ enabled: true }),
+        outline: expect.objectContaining({ thicknessPx: 3 }),
+        box: expect.objectContaining({ padXPct: 10 }),
+        format: expect.objectContaining({ italic: true }),
+      }),
     );
     await user.click(within(dialog).getByRole('button', { name: 'Apply and save as preset' }));
     expect(onSavePreset).toHaveBeenCalledOnce();
