@@ -97,6 +97,8 @@ describe('Silences flow', () => {
   });
 
   it('runs the cut, shows the finish dialog and can restore from history', async () => {
+    // The run dialog has four staged delays; a hosted Linux runner needs more
+    // than the default 5 s.
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     await user.click(screen.getByRole('button', { name: 'Validate sections' }));
@@ -114,7 +116,7 @@ describe('Silences flow', () => {
     expect(await screen.findByText('Previous runs')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Restore' }));
     expect(await screen.findByText(/Restored/)).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('cancels before cutting without a finish dialog', async () => {
     const user = await openSilences();
