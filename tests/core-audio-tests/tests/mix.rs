@@ -3,6 +3,7 @@
 mod common;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use core_audio::testing::WavFormat;
 use core_audio::{mix, AudioError, ClipSpec, Range};
@@ -426,4 +427,93 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn a_map_with_more_than_the_clip_budget_is_rejected() {
+    let clips: Vec<ClipSpec> = (0..513)
+        .map(|index| ClipSpec {
+            path: PathBuf::from(format!("missing-{index}.wav")),
+            src_in_ms: 0,
+            src_out_ms: 1000,
+            timeline_start_ms: 0,
+            speed: 1.0,
+            enabled: true,
+            gain_db: 0.0,
+        })
+        .collect();
+    let error = mix(
+        &clips,
+        Range {
+            start_ms: 0,
+            end_ms: 1000,
+        },
+    )
+    .expect_err("clip budget");
+    assert!(error.to_string().contains("512"), "{error}");
+}
+
+#[test]
+fn the_total_source_frame_budget_is_enforced_without_decoding() {
+    let day_ms = 24 * 60 * 60 * 1000;
+    let clips: Vec<ClipSpec> = (0..5)
+        .map(|index| ClipSpec {
+            path: PathBuf::from(format!("fake-{index}.wav")),
+            src_in_ms: 0,
+            src_out_ms: day_ms,
+            timeline_start_ms: 0,
+            speed: 1.0,
+            enabled: true,
+            gain_db: 0.0,
+        })
+        .collect();
+    let error = core_audio::mix_with(
+        &clips,
+        Range {
+            start_ms: 0,
+            end_ms: 1000,
+        },
+        |_| Ok(Arc::new(Vec::new())),
+    )
+    .expect_err("source budget");
+    assert!(error.to_string().contains("source limit"), "{error}");
+}
+
+#[test]
+fn mix_with_decodes_each_path_once() {
+    let mut decodes = 0_u32;
+    let clips = vec![
+        ClipSpec {
+            path: PathBuf::from("same.wav"),
+            src_in_ms: 0,
+            src_out_ms: 1000,
+            timeline_start_ms: 0,
+            speed: 1.0,
+            enabled: true,
+            gain_db: 0.0,
+        },
+        ClipSpec {
+            path: PathBuf::from("same.wav"),
+            src_in_ms: 0,
+            src_out_ms: 1000,
+            timeline_start_ms: 500,
+            speed: 1.0,
+            enabled: true,
+            gain_db: -6.0,
+        },
+    ];
+    let result = core_audio::mix_with(
+        &clips,
+        Range {
+            start_ms: 0,
+            end_ms: 1000,
+        },
+        |_| {
+            decodes += 1;
+            Ok(Arc::new(vec![0.1; 16_000]))
+        },
+    )
+    .expect("mix");
+    assert_eq!(decodes, 1);
+    assert_eq!(result.samples.len(), 16_000);
 }

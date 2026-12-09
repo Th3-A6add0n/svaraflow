@@ -24,3 +24,4 @@ folder and is not on this list, or if a whitelisted file does not point its
 | `app/src-tauri/src/playback.rs` | Tests WAV encoding, preview rendering, the empty-map error and the ignored real-audio equality check through the private module. |
 | `app/src-tauri/src/fsutil.rs` | Tests the shared atomic writer, unique temporary names, cleanup after a failed rename and Unix 0600 modes through the private module. |
 | `app/src-tauri/src/lib.rs` | Tests that development-only host wiring (mock installer, demo host) is absent from release builds. |
+| `app/src-tauri/src/commands.rs` | Tests the cached mix path, source metadata invalidation and the waveform peak budget through the private module. |

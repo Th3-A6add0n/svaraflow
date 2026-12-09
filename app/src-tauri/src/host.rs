@@ -256,12 +256,11 @@ pub async fn captions_apply(
         .map_err(bridge_error)
 }
 
-/// Run history for the demo host; real host history arrives with T5.
+/// Run history for the demo host; empty while a real bridge is connected.
 #[tauri::command]
-pub fn run_history(state: State<'_, AppState>) -> Vec<RunRecord> {
-    state
-        .demo
-        .as_ref()
+pub async fn run_history(state: State<'_, AppState>) -> Result<Vec<RunRecord>, AppError> {
+    Ok(demo_for(&state)
+        .await
         .map(|demo| demo.run_history())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }

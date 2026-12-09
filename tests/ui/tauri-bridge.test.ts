@@ -93,7 +93,19 @@ describe('Tauri command names and arguments', () => {
       ],
       { startMs: 0, endMs: 1000 },
     );
-    expect(url).toBe(`asset://${drive}/data/preview.wav`);
+    expect(url).toMatch(/^asset:\/\/.+preview\.wav\?v=\d+$/);
     expect(invokeMock).toHaveBeenCalledWith('render_playback', expect.any(Object));
+  });
+
+  it('returns a new asset URL for each render so a stale file cannot be cached', async () => {
+    const drive = String.fromCharCode(67) + ':';
+    const bridge = new TauriBridge();
+    invokeMock.mockResolvedValueOnce(`${drive}/data/preview-1.wav` as never);
+    const first = await bridge.playbackUrl([], { startMs: 0, endMs: 1000 });
+    invokeMock.mockResolvedValueOnce(`${drive}/data/preview-2.wav` as never);
+    const second = await bridge.playbackUrl([], { startMs: 0, endMs: 1000 });
+    expect(first).not.toBe(second);
+    expect(first).toMatch(/\?v=\d+$/);
+    expect(second).toMatch(/\?v=\d+$/);
   });
 });

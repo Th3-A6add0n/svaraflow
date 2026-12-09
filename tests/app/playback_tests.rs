@@ -199,6 +199,56 @@ fn real_waveform_and_silence_match_direct_core_audio_calls() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn concurrent_renders_write_distinct_files() {
+    let dir = temp_dir("concurrent");
+    let source = dir.join("tone.wav");
+    write_sine(&source, 1);
+    let out = dir.join("out");
+    let clips = vec![clip(&source, 1000)];
+    let range = Range {
+        start_ms: 0,
+        end_ms: 1000,
+    };
+    let handles: Vec<_> = (0..2)
+        .map(|_| {
+            let clips = clips.clone();
+            let out = out.clone();
+            std::thread::spawn(move || render(&clips, range, &out).expect("render"))
+        })
+        .collect();
+    let paths: Vec<_> = handles
+        .into_iter()
+        .map(|handle| handle.join().expect("join"))
+        .collect();
+    assert_ne!(paths[0], paths[1]);
+    for path in &paths {
+        assert!(path.is_file());
+        assert_eq!(
+            core_audio::decode_mono_16k(path).expect("decode").len(),
+            16_000
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_missing_playback_source_reports_media_missing() {
+    let dir = temp_dir("missing");
+    let missing = dir.join("gone.wav");
+    let error = render(
+        &[clip(&missing, 1000)],
+        Range {
+            start_ms: 0,
+            end_ms: 1000,
+        },
+        &dir.join("out"),
+    )
+    .expect_err("missing media");
+    assert_eq!(error.code, "media_missing");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_playback_files_keep_owner_only_mode_after_first_render_and_overwrite() {

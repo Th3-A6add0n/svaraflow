@@ -10,6 +10,7 @@ import {
 
 import { bridge } from './bridge';
 import type {
+  ClipSpec,
   DetectedHost,
   HostConnection,
   Range,
@@ -36,6 +37,8 @@ export interface CaptionDraft {
   sequenceId?: string;
   sequenceName?: string;
   audioPath?: string;
+  clips?: ClipSpec[];
+  range?: Range;
   backend?: 'cpu' | 'gpu';
   gpuFallback?: string;
   detectedLanguage?: string;
@@ -56,9 +59,9 @@ interface AppContextValue {
   refreshHosts: () => Promise<void>;
   sequence: SequenceInfo | null;
   setSequence: (sequence: SequenceInfo | null) => void;
-  silenceSelection: { scope: ScopeMode; trackIds: string[]; range: Range | null } | null;
+  silenceSelection: { scope: ScopeMode; trackIds: string[]; ranges: Range[] } | null;
   setSilenceSelection: (
-    selection: { scope: ScopeMode; trackIds: string[]; range: Range | null } | null,
+    selection: { scope: ScopeMode; trackIds: string[]; ranges: Range[] } | null,
   ) => void;
   captionDraft: CaptionDraft | null;
   setCaptionDraft: (draft: CaptionDraft | null) => void;
@@ -87,7 +90,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [silenceSelection, setSilenceSelection] = useState<{
     scope: ScopeMode;
     trackIds: string[];
-    range: Range | null;
+    ranges: Range[];
   } | null>(null);
   const [captionDraft, setCaptionDraft] = useState<CaptionDraft | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);

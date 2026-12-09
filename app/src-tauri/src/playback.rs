@@ -53,8 +53,7 @@ pub fn render(clips: &[ClipSpec], range: Range, directory: &Path) -> Result<Path
             "the host returned no audio clips for the selected tracks",
         ));
     }
-    let mix = core_audio::mix(clips, range)
-        .map_err(|error| AppError::new("audio_decode", error.to_string()))?;
+    let mix = core_audio::mix(clips, range).map_err(crate::commands::audio_error)?;
     let bytes = wav_bytes(&mix.samples, mix.sample_rate);
     let path = directory.join(format!(
         "preview-{}-{}.wav",

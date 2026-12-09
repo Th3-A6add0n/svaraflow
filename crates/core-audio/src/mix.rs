@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,13 @@ pub struct MixResult {
 /// Upper bound on a single mix or clip, about 24 hours at 16 kHz.
 const MAX_FRAMES: usize = TARGET_SAMPLE_RATE as usize * 60 * 60 * 24;
 
+/// Upper bound on the clips in one map. A hostile host cannot make the app
+/// decode an unbounded number of files in one call.
+pub const MAX_CLIPS: usize = 512;
+
+/// Upper bound on the total source frames one call may decode.
+const MAX_TOTAL_SOURCE_FRAMES: usize = MAX_FRAMES * 4;
+
 /// Slower and faster speeds outside this range are rejected as invalid.
 const MIN_SPEED: f64 = 0.01;
 const MAX_SPEED: f64 = 100.0;
@@ -73,10 +81,28 @@ fn ms_to_samples(ms: u64) -> Result<usize> {
 /// clips can exceed 1.0 by design. Disabled clips and clips that fall
 /// outside the range contribute nothing.
 pub fn mix(clips: &[ClipSpec], range: Range) -> Result<MixResult> {
+    mix_with(clips, range, |path| decode_mono_16k(path).map(Arc::new))
+}
+
+/// Mix like [`mix`], but decode through the caller's cache.
+///
+/// `decode` is called at most once per distinct path in one call. The app
+/// passes its shared PCM cache so waveform, analysis and playback reuse one
+/// decode. The callback must return mono 16 kHz samples, in the same shape as
+/// [`decode_mono_16k`].
+pub fn mix_with<F>(clips: &[ClipSpec], range: Range, mut decode: F) -> Result<MixResult>
+where
+    F: FnMut(&std::path::Path) -> Result<Arc<Vec<f32>>>,
+{
     if range.end_ms < range.start_ms {
         return Err(AudioError::Invalid(
             "range end is before its start".to_string(),
         ));
+    }
+    if clips.len() > MAX_CLIPS {
+        return Err(AudioError::Invalid(format!(
+            "the clip map has more than {MAX_CLIPS} clips"
+        )));
     }
     let frame_count = ms_to_samples(range.end_ms - range.start_ms)?;
     if frame_count > MAX_FRAMES {
@@ -102,7 +128,8 @@ pub fn mix(clips: &[ClipSpec], range: Range) -> Result<MixResult> {
     let range_start = i128::from(range.start_ms) * i128::from(crate::TARGET_SAMPLE_RATE / 1000);
     let range_end = i128::from(range.end_ms) * i128::from(crate::TARGET_SAMPLE_RATE / 1000);
 
-    let mut cache: HashMap<PathBuf, Vec<f32>> = HashMap::new();
+    let mut cache: HashMap<PathBuf, Arc<Vec<f32>>> = HashMap::new();
+    let mut total_source_frames = 0_usize;
 
     for clip in clips.iter().filter(|clip| clip.enabled) {
         if !clip.speed.is_finite() || !(MIN_SPEED..=MAX_SPEED).contains(&clip.speed) {
@@ -140,6 +167,12 @@ pub fn mix(clips: &[ClipSpec], range: Range) -> Result<MixResult> {
                 "clip is longer than the 24 hour mix limit".to_string(),
             ));
         }
+        total_source_frames = total_source_frames.saturating_add(source_frames);
+        if total_source_frames > MAX_TOTAL_SOURCE_FRAMES {
+            return Err(AudioError::Invalid(
+                "the clip map decodes more than the 4 x 24 hour source limit".to_string(),
+            ));
+        }
         let clip_frames = ((source_frames as f64) / clip.speed).round() as usize;
         if clip_frames > MAX_FRAMES {
             return Err(AudioError::Invalid(
@@ -151,7 +184,7 @@ pub fn mix(clips: &[ClipSpec], range: Range) -> Result<MixResult> {
         }
 
         if !cache.contains_key(&clip.path) {
-            let samples = decode_mono_16k(&clip.path)?;
+            let samples = decode(&clip.path)?;
             cache.insert(clip.path.clone(), samples);
         }
         let source = cache

@@ -50,6 +50,8 @@ const MOCK_DURATION_MS = 90_000;
 
 export interface TranscribeRequest {
   audioPath: string;
+  clips?: ClipSpec[];
+  range?: Range;
   language: string;
   packId: string;
   sequenceId: string;
@@ -1175,7 +1177,9 @@ export class TauriBridge implements Bridge {
 
   async playbackUrl(clips: ClipSpec[], range: Range): Promise<string | null> {
     const path = await invoke<string>('render_playback', { clips, range });
-    return convertFileSrc(path);
+    const url = convertFileSrc(path);
+    const separator = url.includes('?') ? '&' : '?';
+    return `${url}${separator}v=${Date.now()}`;
   }
 
   async backupCreate(): Promise<string> {

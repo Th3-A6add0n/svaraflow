@@ -8,7 +8,6 @@ use std::time::Instant;
 
 use core_captions::Word;
 use core_stt::{Segment, Token, WindowResult};
-
 struct FakeDetector;
 
 #[allow(clippy::single_range_in_vec_init)]
@@ -66,6 +65,8 @@ impl SttEngine for FakeEngine {
 fn sample_request() -> TranscribeRequest {
     TranscribeRequest {
         audio_path: "audio.wav".to_string(),
+        clips: Vec::new(),
+        range: None,
         language: "hinglish".to_string(),
         pack_id: "hinglish".to_string(),
         sequence_id: "seq".to_string(),
@@ -246,4 +247,87 @@ fn transcribes_the_48_second_clip_with_the_real_pack() {
     assert!(!outcome.transcript.chunks.is_empty());
     assert_eq!(store.list("author-48s").len(), 1);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn caption_pcm_mixes_two_trimmed_clips_and_reports_the_scope_offset() {
+    let dir = std::env::temp_dir().join(format!(
+        "svaraflow-caption-pcm-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let first = dir.join("first.wav");
+    let second = dir.join("second.wav");
+    let tone = |frequency: f32| -> Vec<u8> {
+        let samples: Vec<f32> = (0..16_000)
+            .map(|index| {
+                (index as f32 * frequency * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.2
+            })
+            .collect();
+        crate::playback::wav_bytes(&samples, 16_000)
+    };
+    std::fs::write(&first, tone(440.0)).expect("first");
+    std::fs::write(&second, tone(660.0)).expect("second");
+    let clips = vec![
+        core_audio::ClipSpec {
+            path: first,
+            src_in_ms: 100,
+            src_out_ms: 600,
+            timeline_start_ms: 5_000,
+            speed: 1.0,
+            enabled: true,
+            gain_db: 0.0,
+        },
+        core_audio::ClipSpec {
+            path: second,
+            src_in_ms: 200,
+            src_out_ms: 700,
+            timeline_start_ms: 6_000,
+            speed: 1.0,
+            enabled: true,
+            gain_db: -3.0,
+        },
+    ];
+    let range = core_audio::Range {
+        start_ms: 5_000,
+        end_ms: 7_000,
+    };
+    let (pcm, offset) = caption_pcm("", &clips, Some(range)).expect("mix");
+    assert_eq!(offset, 5_000);
+    let direct = core_audio::mix(&clips, range).expect("direct").samples;
+    assert_eq!(pcm, direct);
+    assert_eq!(pcm.len(), 32_000);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn offset_transcript_shifts_words_and_display_times() {
+    let mut chunk = core_captions::Chunk::new(
+        "c1",
+        vec![
+            Word::new("hello", 0, 400, false),
+            Word::new("world", 450, 900, false),
+        ],
+    );
+    chunk.display_start_ms = Some(0);
+    chunk.display_end_ms = Some(900);
+    let mut transcript = core_captions::Transcript::new(
+        "t1",
+        "Take",
+        core_captions::TranscriptSource::Generated,
+        "hinglish",
+        "hinglish",
+        "2026-12-09T00:00:00Z",
+        vec![chunk],
+    );
+    offset_transcript(&mut transcript, 5_000);
+    assert_eq!(transcript.chunks[0].words[0].start_ms, 5_000);
+    assert_eq!(transcript.chunks[0].words[1].end_ms, 5_900);
+    assert_eq!(transcript.chunks[0].display_start_ms, Some(5_000));
+    assert_eq!(transcript.chunks[0].display_end_ms, Some(5_900));
+    transcript.validate().expect("shifted transcript is valid");
 }

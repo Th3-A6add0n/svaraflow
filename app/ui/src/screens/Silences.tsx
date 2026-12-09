@@ -18,6 +18,12 @@ import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
 import { hostDifference, stateCopy } from '../strings';
+import {
+  absoluteRemovals,
+  advancePlayhead,
+  marginBands,
+  mergeAnalyses,
+} from '../timeline';
 import type {
   ClipSpec,
   Preset,
@@ -83,6 +89,11 @@ function SectionsStep() {
   const [trackIds, setTrackIds] = useState<string[]>(
     sequence?.tracks.map((track) => track.id) ?? [],
   );
+  const [available, setAvailable] = useState<{
+    ranges: Range[];
+    trackIds: string[];
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [restoring, setRestoring] = useState<string | null>(null);
 
@@ -98,19 +109,60 @@ function SectionsStep() {
     }
   }, [sequence]);
 
+  useEffect(() => {
+    setAvailable(null);
+    if (!scope) return;
+    let alive = true;
+    setChecking(true);
+    void (async () => {
+      try {
+        const selection = await bridge().scopeGet(scope);
+        if (!alive) return;
+        if (selection.ranges.length === 0) {
+          notify('The host returned no selected range.', 'warning');
+          return;
+        }
+        if (selection.trackIds.length === 0) {
+          notify('The host returned no audio tracks for this scope.', 'warning');
+          return;
+        }
+        const map = await bridge().audioMap(selection.trackIds);
+        if (!alive) return;
+        if (map.clips.length === 0) {
+          notify('The selected tracks have no audio.', 'warning');
+          return;
+        }
+        setAvailable({ ranges: selection.ranges, trackIds: selection.trackIds });
+        setTrackIds(selection.trackIds);
+      } catch (error) {
+        if (alive) notify(`Scope check failed: ${describeError(error)}`, 'error');
+      } finally {
+        if (alive) setChecking(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [scope, notify]);
+
   const selectedTracks = (sequence?.tracks ?? []).filter((track) =>
     trackIds.includes(track.id),
   );
   const locked = selectedTracks.some((track) => track.locked);
-  const canValidate = scope !== null && trackIds.length > 0;
+  const canValidate = scope !== null && available !== null && trackIds.length > 0;
+  const selectedDuration = available
+    ? available.ranges.reduce(
+        (total, range) => total + (range.endMs - range.startMs),
+        0,
+      )
+    : 0;
 
   const validate = async () => {
-    if (!scope || !canValidate) return;
-    const selection = await bridge().scopeGet(scope);
+    if (!scope || !available) return;
     setSilenceSelection({
       scope,
-      trackIds,
-      range: selection.ranges[0] ?? null,
+      trackIds: available.trackIds,
+      ranges: available.ranges,
     });
     navigate('silences-settings');
   };
@@ -175,9 +227,19 @@ function SectionsStep() {
         <p className="flow-meta">
           {scope === null
             ? 'Choose one of the three scopes to continue.'
-            : `${formatDuration(
-                scope === 'inout' ? 37_000 : 90_000,
-              )} selected in ${scope === 'entire' ? 'the entire timeline' : scope === 'inout' ? 'the in/out range' : 'the selected clips'}`}
+            : checking
+              ? 'Checking the host selection…'
+              : available
+                ? `${formatDuration(selectedDuration)} selected in ${
+                    available.ranges.length > 1
+                      ? `${available.ranges.length} ranges`
+                      : scope === 'entire'
+                        ? 'the entire timeline'
+                        : scope === 'inout'
+                          ? 'the in/out range'
+                          : 'the selected clips'
+                  }`
+                : 'No range or audio was found for this scope.'}
         </p>
         <div className="flow-legend" aria-label="Track legend">
           <span><i className="legend-swatch legend-swatch--analysed" /> Analysed</span>
@@ -272,13 +334,16 @@ function SettingsStep() {
   const selection = silenceSelection ?? {
     scope: 'entire' as ScopeMode,
     trackIds: sequence?.tracks.map((track) => track.id) ?? [],
-    range: null as Range | null,
+    ranges: [] as Range[],
   };
+  const ranges = selection.ranges;
+  const baseStart = ranges[0]?.startMs ?? 0;
+  const baseEnd = ranges[ranges.length - 1]?.endMs ?? 0;
+  const span = Math.max(1, baseEnd - baseStart);
 
   const [settings, setSettings] = useState<SilenceSettings>(defaultSettings());
   const [result, setResult] = useState<SilenceResult | null>(null);
   const [wave, setWave] = useState<WaveformData | null>(null);
-  const [mapDuration, setMapDuration] = useState(0);
   const [clips, setClips] = useState<ClipSpec[]>([]);
   const [analysisMs, setAnalysisMs] = useState(0);
   const [presets, setPresets] = useState<PresetDocuments['silence'] | null>(null);
@@ -295,11 +360,17 @@ function SettingsStep() {
     backupId: string;
   } | null>(null);
   const [restored, setRestored] = useState(false);
+  const [analysedKey, setAnalysedKey] = useState('');
   const fileInput = useRef<HTMLInputElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const toggleRef = useRef<() => void>(() => undefined);
   const trackKey = selection.trackIds.join('|');
-  const rangeKey = `${selection.range?.startMs ?? 0}-${selection.range?.endMs ?? 0}`;
+  const rangeKey = ranges
+    .map((range) => `${range.startMs}-${range.endMs}`)
+    .join(',');
+  const settingsKey = JSON.stringify(settings);
+  const currentKey = `${trackKey}|${rangeKey}|${settingsKey}`;
+  const duration = span;
 
   useEffect(() => {
     void (async () => {
@@ -328,39 +399,68 @@ function SettingsStep() {
   }, []);
 
   useEffect(() => {
+    let alive = true;
     void (async () => {
-      const map = await bridge().audioMap(selection.trackIds);
-      setClips(map.clips);
-      setMapDuration(map.durationMs);
-      const range = selection.range ?? {
-        startMs: 0,
-        endMs: map.durationMs,
-      };
-      if (map.clips.length > 0) {
-        setWave(await bridge().waveformMap(map.clips, range, 20));
+      try {
+        const map = await bridge().audioMap(selection.trackIds);
+        if (!alive) return;
+        setClips(map.clips);
+        if (map.clips.length === 0) {
+          setWave(null);
+          setResult(null);
+          notify('The selected tracks have no audio.', 'warning');
+          return;
+        }
+        const range = ranges.length
+          ? { startMs: baseStart, endMs: Math.max(baseStart + 1, baseEnd) }
+          : { startMs: 0, endMs: map.durationMs };
+        const next = await bridge().waveformMap(map.clips, range, 20);
+        if (alive) setWave(next);
+      } catch (error) {
+        if (!alive) return;
+        setWave(null);
+        setResult(null);
+        setClips([]);
+        notify(`The waveform could not be drawn: ${describeError(error)}`, 'error');
       }
     })();
-    // The key changes only when the selected tracks or range change.
+    // The key changes only when the selected tracks or ranges change.
+    return () => {
+      alive = false;
+    };
   }, [trackKey, rangeKey]);
 
-  const duration = wave?.durationMs ?? mapDuration ?? 90_000;
-
   useEffect(() => {
-    if (clips.length === 0) return;
+    if (clips.length === 0 || ranges.length === 0) {
+      setResult(null);
+      setAnalysedKey('');
+      return;
+    }
     let alive = true;
-    const range = selection.range ?? { startMs: 0, endMs: mapDuration || duration };
     const timer = window.setTimeout(async () => {
       const started = performance.now();
-      const next = await bridge().analyzeSilenceMap(clips, range, settings);
-      if (!alive) return;
-      setResult(next);
-      setAnalysisMs(performance.now() - started);
+      try {
+        const parts = [];
+        for (const range of ranges) {
+          const next = await bridge().analyzeSilenceMap(clips, range, settings);
+          parts.push({ result: next, startMs: range.startMs });
+        }
+        if (!alive) return;
+        setResult(mergeAnalyses(parts));
+        setAnalysedKey(currentKey);
+        setAnalysisMs(performance.now() - started);
+      } catch (error) {
+        if (!alive) return;
+        setResult(null);
+        setAnalysedKey('');
+        notify(`Analysis failed: ${describeError(error)}`, 'error');
+      }
     }, 80);
     return () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [clips, rangeKey, settings, mapDuration, duration]);
+  }, [clips, rangeKey, settingsKey, currentKey]);
 
   const togglePlay = async () => {
     if (playing) {
@@ -368,12 +468,13 @@ function SettingsStep() {
       setPlaying(false);
       return;
     }
-    if (!audioRef.current) {
+    if (playhead >= duration) setPlayhead(0);
+    if (!audioRef.current && clips.length > 0) {
       try {
-        const url = await bridge().playbackUrl(
-          clips,
-          selection.range ?? { startMs: 0, endMs: duration },
-        );
+        const url = await bridge().playbackUrl(clips, {
+          startMs: baseStart,
+          endMs: Math.max(baseStart + 1, baseEnd),
+        });
         if (url) {
           const audio = new Audio(url);
           audio.preload = 'auto';
@@ -382,61 +483,58 @@ function SettingsStep() {
         }
       } catch (error) {
         notify(`Playback failed: ${describeError(error)}`, 'error');
+        setPlaying(false);
+        return;
       }
     }
     if (audioRef.current) {
-      audioRef.current.currentTime = playhead / 1000;
+      audioRef.current.currentTime = (playhead >= duration ? 0 : playhead) / 1000;
       audioRef.current.playbackRate = speed;
       try {
         await audioRef.current.play();
-      } catch {
-        // Autoplay policy may reject until the user gesture is trusted; the
-        // simulated playhead still moves and the next click retries.
+      } catch (error) {
+        notify(`Playback could not start: ${describeError(error)}`, 'error');
+        setPlaying(false);
+        return;
       }
     }
     setPlaying(true);
   };
 
   const seek = (ms: number) => {
-    setPlayhead(ms);
-    if (audioRef.current) audioRef.current.currentTime = ms / 1000;
+    const next = Math.max(0, Math.min(duration, ms));
+    setPlayhead(next);
+    if (audioRef.current) audioRef.current.currentTime = next / 1000;
   };
 
   useEffect(() => {
     if (!playing) return;
     const audio = audioRef.current;
+    const removals = skipSilences && result ? result.remove : [];
+    const step = 50 * speed;
     const timer = window.setInterval(() => {
       if (audio) {
         let next = audio.currentTime * 1000;
-        if (skipSilences && result) {
-          const inside = result.remove.find(
-            (range) => next >= range.startMs && next < range.endMs,
-          );
-          if (inside) {
-            audio.currentTime = inside.endMs / 1000;
-            next = inside.endMs;
-          }
+        const advanced = advancePlayhead(next, step, removals, duration);
+        if (advanced !== next + step) {
+          audio.currentTime = advanced / 1000;
+          next = advanced;
         }
         if (audio.ended || next >= duration) {
           audio.pause();
+          audio.currentTime = 0;
           setPlaying(false);
-          setPlayhead(duration);
+          setPlayhead(0);
           return;
         }
         setPlayhead(next);
         return;
       }
       setPlayhead((current) => {
-        let next = current + 50 * speed;
-        if (skipSilences && result) {
-          const inside = result.remove.find(
-            (range) => next >= range.startMs && next < range.endMs,
-          );
-          if (inside) next = inside.endMs;
-        }
+        const next = advancePlayhead(current, step, removals, duration);
         if (next >= duration) {
           setPlaying(false);
-          return duration;
+          return 0;
         }
         return next;
       });
@@ -593,17 +691,10 @@ function SettingsStep() {
   };
 
   const remove = result?.remove ?? [];
-  const margins: Range[] = remove.flatMap((range) => [
-    {
-      startMs: Math.max(0, range.startMs - settings.marginBeforeMs),
-      endMs: range.startMs,
-    },
-    {
-      startMs: range.endMs,
-      endMs: Math.min(duration, range.endMs + settings.marginAfterMs),
-    },
-  ]);
-  const range = selection.range ?? { startMs: 0, endMs: duration };
+  const margins = marginBands(remove, settings, duration);
+  const hostRemovals = absoluteRemovals(remove, baseStart);
+  const range = { startMs: 0, endMs: duration };
+  const stale = analysedKey !== currentKey;
   const percent = result ? percentSaved(result.savedMs, duration) : 0;
   const lockedSelected = (sequence?.tracks ?? []).some(
     (track) => selection.trackIds.includes(track.id) && track.locked,
@@ -803,12 +894,14 @@ function SettingsStep() {
 
       <footer className="flow-actions">
         <span className="flow-actions__hint">
-          {result ? `${formatSaved(result.savedMs)} will be removed.` : 'Analysing…'}
+          {result && !stale
+            ? `${formatSaved(result.savedMs)} will be removed.`
+            : 'Analysing…'}
         </span>
         <RangeStrip durationMs={duration} range={range} playheadMs={playhead} />
         <Button
           variant="primary"
-          disabled={!result || remove.length === 0}
+          disabled={!result || stale || hostRemovals.length === 0}
           onClick={() => setRunOpen(true)}
         >
           <Scissors size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -820,6 +913,7 @@ function SettingsStep() {
         open={runOpen}
         settings={settings}
         result={result}
+        removals={hostRemovals}
         onClose={() => setRunOpen(false)}
         onCancelled={() => {
           setRunOpen(false);
@@ -887,6 +981,7 @@ function RunDialog({
   open,
   settings,
   result,
+  removals,
   onClose,
   onCancelled,
   onFinished,
@@ -895,6 +990,7 @@ function RunDialog({
   open: boolean;
   settings: SilenceSettings;
   result: SilenceResult | null;
+  removals: Range[];
   onClose: () => void;
   onCancelled: () => void;
   onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
@@ -904,7 +1000,7 @@ function RunDialog({
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [failed, setFailed] = useState<string | null>(null);
-  const [backupId, setBackupId] = useState<string | null>(null);
+  const backupRef = useRef<string | null>(null);
   const cancelled = useRef(false);
   const restored = useRef(false);
   const started = useRef(0);
@@ -917,7 +1013,7 @@ function RunDialog({
     if (!open) {
       setStage('idle');
       setPercent(0);
-      setBackupId(null);
+      backupRef.current = null;
       return;
     }
     cancelled.current = false;
@@ -936,13 +1032,13 @@ function RunDialog({
         setPercent(30);
         setElapsed(0.3);
         const backup = await bridge().backupCreate();
-        setBackupId(backup);
+        backupRef.current = backup;
         await new Promise((resolve) => setTimeout(resolve, 250));
         if (cancelled.current) return;
         setStage('cutting');
         setPercent(55);
         setElapsed(0.55);
-        const ranges = resultRef.current?.remove ?? [];
+        const ranges = removals;
         await new Promise((resolve) => setTimeout(resolve, 350));
         if (cancelled.current) return;
         await bridge().cutApply(backup, ranges);
@@ -962,6 +1058,15 @@ function RunDialog({
           backupId: backup,
         });
       } catch (error) {
+        if (backupRef.current && !restored.current) {
+          restored.current = true;
+          try {
+            await bridge().restore(backupRef.current);
+            notify('The cut failed: the backup was restored.', 'warning');
+          } catch {
+            notify('The cut failed and the backup could not be restored.', 'error');
+          }
+        }
         const code = (error as { code?: string }).code;
         setFailed(
           code === 'host_disconnected'
@@ -979,9 +1084,10 @@ function RunDialog({
 
   const cancel = async () => {
     cancelled.current = true;
-    if (stage === 'cutting' && backupId && !restored.current) {
+    const backup = backupRef.current;
+    if (stage === 'cutting' && backup && !restored.current) {
       restored.current = true;
-      await bridge().restore(backupId);
+      await bridge().restore(backup);
       notify('Cancelled during cutting: the backup was restored.', 'warning');
     } else {
       onCancelled();
@@ -1036,5 +1142,3 @@ function RunDialog({
     </Modal>
   );
 }
-
-
