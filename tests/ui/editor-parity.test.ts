@@ -47,4 +47,53 @@ describe('editor test double parity', () => {
     expect(view.transcript.chunks[1].words[0].text).toBe(data.expected.editedText);
     await bridge.editorClose(view.sessionId);
   });
+
+  it('records no undo step for commands that change nothing', async () => {
+    const bridge = new MockBridge({ instant: true });
+    const data = fixture();
+    const opened = await bridge.editorOpen(data.transcript);
+    const commands: EditorCommand[] = [
+      { kind: 'findReplace', query: 'zzz', replacement: 'x', matchCase: false },
+      { kind: 'splitByCharacters', characters: ',' },
+      { kind: 'mergeNearby', gapMs: 0 },
+    ];
+    for (const command of commands) {
+      const next = await bridge.editorApply(opened.sessionId, command);
+      expect(next.changed).toBe(0);
+      expect(next.undoLen).toBe(0);
+      expect(next.canUndo).toBe(false);
+    }
+    await bridge.editorClose(opened.sessionId);
+  });
+
+  it('merges a three-chunk run like the Rust core', async () => {
+    const bridge = new MockBridge({ instant: true });
+    const data = fixture();
+    const transcript: Transcript = {
+      ...data.transcript,
+      chunks: [0, 1, 2].map((index) => ({
+        id: `m${index + 1}`,
+        hidden: false,
+        locked: false,
+        words: [
+          {
+            text: `w${index + 1}`,
+            startMs: index * 100,
+            endMs: index * 100 + 50,
+            estimated: false,
+          },
+        ],
+      })),
+    };
+    const opened = await bridge.editorOpen(transcript);
+    const next = await bridge.editorApply(opened.sessionId, {
+      kind: 'mergeNearby',
+      gapMs: 400,
+    });
+    expect(next.changed).toBe(2);
+    expect(next.transcript.chunks).toHaveLength(1);
+    expect(next.transcript.chunks[0].locked).toBe(true);
+    expect(next.undoLen).toBe(1);
+    await bridge.editorClose(next.sessionId);
+  });
 });

@@ -356,15 +356,17 @@ function mockEditorCommand(session: MockEditorSession, command: EditorCommand): 
       const before = snapshot();
       const merged: Chunk[] = [];
       let mergedAway = 0;
+      let mergedInto: Chunk | null = null;
       for (const chunk of session.transcript.chunks) {
         const previous = merged[merged.length - 1];
         const distance =
           previous && previous.words.length > 0 && chunk.words.length > 0
             ? chunk.words[0].startMs - previous.words[previous.words.length - 1].endMs
             : Number.POSITIVE_INFINITY;
+        const unlockedByThisMerge = previous === mergedInto;
         if (
           previous &&
-          !previous.locked &&
+          (!previous.locked || unlockedByThisMerge) &&
           !chunk.locked &&
           !previous.hidden &&
           !chunk.hidden &&
@@ -376,8 +378,10 @@ function mockEditorCommand(session: MockEditorSession, command: EditorCommand): 
           previous.locked = true;
           clearLayout(previous);
           mergedAway += 1;
+          mergedInto = previous;
         } else {
           merged.push({ ...chunk });
+          mergedInto = null;
         }
       }
       if (mergedAway === 0) return 0;

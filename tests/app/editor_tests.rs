@@ -257,6 +257,36 @@ fn merge_hide_lock_and_rename_work() {
 }
 
 #[test]
+fn merge_nearby_matches_the_three_chunk_core_run() {
+    let transcript = Transcript::new(
+        "merge",
+        "Merge",
+        TranscriptSource::Generated,
+        "hinglish",
+        "hinglish",
+        "2026-12-09T00:00:00Z",
+        vec![
+            Chunk::new("m1", vec![Word::new("w1", 0, 50, false)]),
+            Chunk::new("m2", vec![Word::new("w2", 100, 150, false)]),
+            Chunk::new("m3", vec![Word::new("w3", 200, 250, false)]),
+        ],
+    );
+    let store = EditorStore::new();
+    let view = open_session(&store, transcript).expect("open");
+    let next = apply_session(
+        &store,
+        &view.session_id,
+        EditorCommand::MergeNearby { gap_ms: Some(400) },
+    )
+    .expect("merge");
+    assert_eq!(next.changed, 2);
+    assert_eq!(next.transcript.chunks.len(), 1);
+    assert!(next.transcript.chunks[0].locked);
+    assert_eq!(next.undo_len, 1);
+    close_session(&store, &view.session_id).expect("close");
+}
+
+#[test]
 fn a_missing_session_is_a_typed_error() {
     assert_eq!(missing("editor-99").code, "editor_missing");
 }
