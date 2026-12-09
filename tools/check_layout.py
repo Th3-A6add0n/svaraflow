@@ -294,7 +294,7 @@ def check(
             )
         if (
             rel_posix.name in FORBIDDEN_NAMES
-            or rel_posix.name.startswith(".env.")
+            or rel_posix.name.startswith(".env")
         ) and not rel.startswith("tests/fixtures/"):
             violations.append(f"{rel}: secret-shaped file name in a tracked file")
 

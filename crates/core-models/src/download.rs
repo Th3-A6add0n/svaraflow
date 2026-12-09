@@ -330,6 +330,41 @@ fn attempt_once(
     Ok(())
 }
 
+/// Verify a completed part file and install it.
+///
+/// `after_hash` runs after the SHA-256 is computed and before the post-hash
+/// cancellation check. The product passes an empty closure; the regression
+/// test uses it to flip `cancel` at exactly that boundary.
+pub fn verify_and_install(
+    file: &PackFile,
+    part: &Path,
+    destination: &Path,
+    meta: &Path,
+    cancel: &AtomicBool,
+    after_hash: &mut dyn FnMut(),
+) -> Result<()> {
+    let actual_hash = sha256_file(part)?;
+    after_hash();
+    if cancel.load(Ordering::Relaxed) {
+        cleanup(part, meta);
+        return Err(Error::Cancelled);
+    }
+    if !actual_hash.eq_ignore_ascii_case(&file.sha256) {
+        cleanup(part, meta);
+        return Err(Error::ChecksumMismatch {
+            expected: file.sha256.clone(),
+            actual: actual_hash,
+        });
+    }
+    if cancel.load(Ordering::Relaxed) {
+        cleanup(part, meta);
+        return Err(Error::Cancelled);
+    }
+    install(part, destination)?;
+    let _ = fs::remove_file(meta);
+    Ok(())
+}
+
 fn install(part: &Path, destination: &Path) -> Result<()> {
     if !destination.exists() {
         fs::rename(part, destination)?;
@@ -400,24 +435,7 @@ pub fn download(
                 if actual != file.size {
                     last_error = format!("size mismatch: {} of {} bytes", actual, file.size);
                 } else {
-                    if cancel.load(Ordering::Relaxed) {
-                        cleanup(&part, &meta);
-                        return Err(Error::Cancelled);
-                    }
-                    let actual_hash = sha256_file(&part)?;
-                    if !actual_hash.eq_ignore_ascii_case(&file.sha256) {
-                        cleanup(&part, &meta);
-                        return Err(Error::ChecksumMismatch {
-                            expected: file.sha256.clone(),
-                            actual: actual_hash,
-                        });
-                    }
-                    if cancel.load(Ordering::Relaxed) {
-                        cleanup(&part, &meta);
-                        return Err(Error::Cancelled);
-                    }
-                    install(&part, destination)?;
-                    let _ = fs::remove_file(&meta);
+                    verify_and_install(file, &part, destination, &meta, cancel, &mut || {})?;
                     return Ok(());
                 }
             }
