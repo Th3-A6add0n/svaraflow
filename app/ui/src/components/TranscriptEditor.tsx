@@ -10,6 +10,7 @@ import {
   Modal,
   NumberField,
   TextField,
+  Toggle,
 } from '../ui';
 import { CaptionPreview } from './CaptionPreview';
 
@@ -50,6 +51,7 @@ export function TranscriptEditor({
   const [editing, setEditing] = useState<{ chunkId: string; index: number } | null>(null);
   const [query, setQuery] = useState('');
   const [replacement, setReplacement] = useState('');
+  const [matchCase, setMatchCase] = useState(false);
   const [characters, setCharacters] = useState('. , ?');
   const [mergeGap, setMergeGap] = useState(400);
 
@@ -170,13 +172,21 @@ export function TranscriptEditor({
   const findReplace = () => {
     if (!query) return;
     let count = 0;
+    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    let expression: RegExp;
+    try {
+      expression = new RegExp(escaped, matchCase ? 'g' : 'gi');
+    } catch {
+      return;
+    }
     const chunks = working.chunks.map((chunk) => ({
       ...chunk,
       locked: true,
       words: chunk.words.map((word) => {
-        if (!word.text.includes(query)) return word;
-        count += 1;
-        return { ...word, text: word.text.split(query).join(replacement) };
+        const matches = word.text.match(expression);
+        if (!matches) return word;
+        count += matches.length;
+        return { ...word, text: word.text.replace(expression, replacement) };
       }),
     }));
     if (count > 0) commit({ ...working, chunks });
@@ -328,6 +338,7 @@ export function TranscriptEditor({
           <Button variant="secondary" onClick={findReplace}>
             Replace
           </Button>
+          <Toggle label="Match case" checked={matchCase} onChange={setMatchCase} />
         </div>
         <div className="transcript-toolbar__actions">
           <Button variant="ghost" onClick={() => void copyTranscript()}>

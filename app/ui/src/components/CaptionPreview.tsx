@@ -57,7 +57,12 @@ export function CaptionPreview({
   testId = 'caption-preview',
 }: CaptionPreviewProps) {
   const chunk = chunks[0];
-  const words = chunk?.words ?? [];
+  const words = (chunk?.words ?? []).map((word) => ({
+    ...word,
+    text: style.format.removePunctuation
+      ? word.text.replace(/[.,!?;:'"()[\]{}<>…—–\-।॥“”‘’]/g, '').trim() || word.text
+      : word.text,
+  }));
   const fontFamily = SCRIPT_FONTS[language] ?? `${style.font.family}, "Inter", system-ui, sans-serif`;
   const rtl = RTL.has(language);
   const lines = chunk?.lines;
@@ -140,7 +145,7 @@ export function CaptionPreview({
               <span
                 key={`${word.text}-${index}`}
                 style={
-                  animation.highlight.enabled && index === 0
+                  animation.enabled && animation.highlight.enabled && index === 0
                     ? { color: animation.highlight.colorHex }
                     : undefined
                 }
@@ -152,7 +157,6 @@ export function CaptionPreview({
       </div>
       {text && style.format.removePunctuation ? (
         <span className="sr-only">{text.replace(/[.,!?;:'"()[\]{}]/g, '')}</span>
-      ) : null}
-    </div>
+      ) : null}    </div>
   );
 }

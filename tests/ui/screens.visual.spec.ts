@@ -50,6 +50,7 @@ test('home, first run and packs screens', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
   await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await capture(page, 'settings');
   await page.getByRole('button', { name: 'Manage packs' }).click();
   await expect(page.getByRole('heading', { name: 'Language packs' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Hinglish' })).toBeVisible();
@@ -132,4 +133,19 @@ test('home, first run and packs screens', async ({ page }) => {
   await page.getByRole('button', { name: /Transcribe/ }).click();
   await expect(page.getByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 })).toBeVisible();
   await capture(page, 'captions-settings');
+  await page.getByRole('button', { name: 'Edit style' }).click();
+  await expect(page.getByRole('dialog', { name: 'Caption style' })).toBeVisible();
+  await page.waitForTimeout(400);
+  await capture(page, 'style-editor');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Position & size' }).click();
+  await expect(page.getByRole('dialog', { name: 'Position and size' })).toBeVisible();
+  await page.waitForTimeout(400);
+  await capture(page, 'position-size');
+  await page.getByRole('dialog').getByRole('button', { name: 'Done' }).click();
+  await page.getByRole('button', { name: 'Edit transcript' }).click();
+  await expect(page.getByRole('dialog', { name: 'Transcript editor' })).toBeVisible();
+  await page.waitForTimeout(400);
+  await capture(page, 'transcript-editor');
+  await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
 });

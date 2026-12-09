@@ -647,9 +647,11 @@
 }
 
 .modal {
+  display: flex;
+  flex-direction: column;
   width: min(560px, 100%);
   max-height: calc(100vh - 2 * var(--space-24));
-  overflow: auto;
+  overflow: hidden;
   border: 1px solid var(--border);
   border-radius: var(--radius-modal);
   background: var(--raised);
@@ -667,6 +669,7 @@
 
 .modal__header {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-16);
@@ -682,11 +685,14 @@
 }
 
 .modal__body {
+  flex: 1;
+  overflow: auto;
   padding: var(--space-24);
 }
 
 .modal__footer {
   display: flex;
+  flex: none;
   justify-content: flex-end;
   gap: var(--space-8);
   padding: var(--space-16) var(--space-24);

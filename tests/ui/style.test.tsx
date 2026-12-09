@@ -79,6 +79,7 @@ describe('caption style and position', () => {
     const style = defaultStyle();
     style.format.uppercase = true;
     style.format.italic = true;
+    style.animation.enabled = true;
     style.animation.highlight.enabled = true;
     style.animation.highlight.colorHex = '#5FD8C4';
     render(<CaptionPreview style={style} chunks={chunks} language="hi" testId="preview" />);
