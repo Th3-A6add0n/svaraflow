@@ -25,6 +25,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
+            let data_dir = app.path().app_data_dir()?;
             let bridge = tauri::async_runtime::block_on(core_host::BridgeServer::start(
                 config_dir.join("bridge.json"),
             ))
@@ -46,7 +47,7 @@ pub fn run() {
             #[cfg(not(debug_assertions))]
             let dev_data: Option<PathBuf> = None;
             let models_dir = models::resolve_models_dir(
-                &config_dir,
+                &data_dir,
                 data_override.as_deref(),
                 dev_data.as_deref(),
             );
