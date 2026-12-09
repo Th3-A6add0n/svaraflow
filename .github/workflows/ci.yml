@@ -31,8 +31,6 @@ jobs:
     name: Checks (Ubuntu)
     runs-on: ubuntu-latest
     timeout-minutes: 40
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -65,18 +63,27 @@ jobs:
       - name: Rust format
         run: cargo fmt --all -- --check
       - name: Rust clippy
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust docs
-        run: cargo doc --workspace --no-deps
         env:
+          RUSTC_WRAPPER: sccache
           RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
       - name: Rust tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --workspace
       - name: Test workspace format
         run: cargo fmt --manifest-path tests/Cargo.toml --all -- --check
       - name: Test workspace clippy
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo clippy --manifest-path tests/Cargo.toml --all-targets -- -D warnings
       - name: Test workspace tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --manifest-path tests/Cargo.toml
       - name: Licence gate
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
@@ -112,12 +119,20 @@ jobs:
       - name: Tauri shell format
         run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
       - name: Tauri shell clippy
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
       - name: Tauri shell tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --manifest-path app/src-tauri/Cargo.toml
       - name: Release host gating
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --release --manifest-path app/src-tauri/Cargo.toml dev_hosts_exist_only_in_development_builds
       - name: Tauri shell build
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo build --manifest-path app/src-tauri/Cargo.toml
 
   windows:
@@ -125,7 +140,6 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     env:
-      RUSTC_WRAPPER: sccache
       PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/playwright-browsers
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -148,8 +162,12 @@ jobs:
           path: playwright-browsers
           key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
       - name: Rust tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --workspace
       - name: Test workspace tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --manifest-path tests/Cargo.toml
       - name: Install UI dependencies
         run: npm ci
@@ -160,8 +178,12 @@ jobs:
       - name: UI visual screenshots
         run: npm run test:visual
       - name: Tauri shell tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --manifest-path app/src-tauri/Cargo.toml
       - name: Build Tauri shell
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo build --manifest-path app/src-tauri/Cargo.toml
 
   macos:
@@ -176,8 +198,6 @@ jobs:
             arch: arm64
           - os: macos-15-intel
             arch: x86_64
-    env:
-      RUSTC_WRAPPER: sccache
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -190,8 +210,14 @@ jobs:
       - name: Rust format
         run: cargo fmt --all -- --check
       - name: Rust clippy
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --workspace
       - name: Test workspace tests
+        env:
+          RUSTC_WRAPPER: sccache
         run: cargo test --manifest-path tests/Cargo.toml
