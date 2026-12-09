@@ -6,6 +6,7 @@
 //! stays responsive and can be cancelled.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -16,6 +17,8 @@ use crate::settings::{self, Settings, SettingsLoad};
 pub struct AppState {
     /// Where the settings document lives.
     pub settings_path: PathBuf,
+    /// The loopback bridge server, when it started.
+    pub bridge: Option<Arc<core_host::BridgeServer>>,
 }
 
 /// A structured error the UI can show without exposing internals.
@@ -155,7 +158,7 @@ pub async fn analyze_silence_file(
     settings: core_audio::SilenceSettings,
 ) -> Result<core_audio::SilenceResult, AppError> {
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let pcm = core_audio::decode_mono_16k(Path::new(&path)).map_err(audio_error)?;
+        let pcm = core_audio::decode_mono_16k(std::path::Path::new(&path)).map_err(audio_error)?;
         core_audio::analyze(&pcm, &settings).map_err(audio_error)
     })
     .await
