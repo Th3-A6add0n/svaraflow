@@ -13,7 +13,8 @@ export function Packs() {
   const [packs, setPacks] = useState<PackManifest[]>([]);
   const [states, setStates] = useState<InstalledPack[]>([]);
   const [progress, setProgress] = useState<Record<string, ProgressInfo>>({});
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busy, setBusy] = useState<Set<string>>(new Set());
+  const [downloads, setDownloads] = useState<Set<string>>(new Set());
 
   const reload = async () => {
     setPacks(await bridge().listPacks());
@@ -26,8 +27,26 @@ export function Packs() {
 
   const stateFor = (id: string) => states.find((state) => state.id === id);
 
+  const markBusy = (id: string) =>
+    setBusy((current) => new Set(current).add(id));
+  const clearBusy = (id: string) =>
+    setBusy((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+  const markDownloading = (id: string) =>
+    setDownloads((current) => new Set(current).add(id));
+  const clearDownloading = (id: string) =>
+    setDownloads((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+
   const download = async (pack: PackManifest) => {
-    setBusy(pack.id);
+    markBusy(pack.id);
+    markDownloading(pack.id);
     try {
       const state = await bridge().downloadPack(pack.id, {
         onProgress: (event) => {
@@ -48,7 +67,8 @@ export function Packs() {
         code === 'download_cancelled' ? 'info' : 'error',
       );
     } finally {
-      setBusy(null);
+      clearDownloading(pack.id);
+      clearBusy(pack.id);
       setProgress((current) => {
         const next = { ...current };
         delete next[pack.id];
@@ -61,7 +81,7 @@ export function Packs() {
     if (!window.confirm(`Delete the ${pack.name} pack? Downloading it again needs the network.`)) {
       return;
     }
-    setBusy(pack.id);
+    markBusy(pack.id);
     try {
       await bridge().deletePack(pack.id);
       await reload();
@@ -69,7 +89,7 @@ export function Packs() {
     } catch (error) {
       notify(`Delete failed: ${describeError(error)}`, 'error');
     } finally {
-      setBusy(null);
+      clearBusy(pack.id);
     }
   };
 
@@ -79,15 +99,24 @@ export function Packs() {
   };
 
   const verify = async (pack: PackManifest) => {
-    setBusy(pack.id);
+    markBusy(pack.id);
     try {
-      const ok = await bridge().verifyPack(pack.id);
-      notify(
-        ok ? `${pack.name} passed its checksum check.` : `${pack.name} is missing or damaged.`,
-        ok ? 'success' : 'error',
-      );
+      await bridge().verifyPack(pack.id);
+      notify(`${pack.name} passed its checksum check.`, 'success');
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (
+        code === 'pack_missing' ||
+        code === 'pack_size' ||
+        code === 'pack_checksum' ||
+        code === 'pack_verify'
+      ) {
+        notify(`${pack.name} is missing or damaged. ${describeError(error)}`, 'error');
+      } else {
+        notify(`Verify failed: ${describeError(error)}`, 'error');
+      }
     } finally {
-      setBusy(null);
+      clearBusy(pack.id);
     }
   };
 
@@ -143,7 +172,7 @@ export function Packs() {
                 SHA-256 before use.
               </p>
               <div className="packs__actions">
-                {busy === pack.id ? (
+                {downloads.has(pack.id) ? (
                   <Button variant="secondary" onClick={() => void cancel(pack)}>
                     Cancel
                   </Button>
@@ -153,7 +182,7 @@ export function Packs() {
                     <span className="status-pill status-pill--success">Installed</span>
                     <Button
                       variant="secondary"
-                      disabled={busy === pack.id}
+                      disabled={busy.has(pack.id)}
                       onClick={() => void verify(pack)}
                     >
                       <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -161,7 +190,7 @@ export function Packs() {
                     </Button>
                     <Button
                       variant="secondary"
-                      disabled={busy === pack.id}
+                      disabled={busy.has(pack.id)}
                       onClick={() => void download(pack)}
                     >
                       <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -169,17 +198,17 @@ export function Packs() {
                     </Button>
                     <Button
                       variant="danger"
-                      disabled={busy === pack.id}
+                      disabled={busy.has(pack.id)}
                       onClick={() => void remove(pack)}
                     >
                       <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
                       Delete
                     </Button>
                   </>
-                ) : (
+                ) : downloads.has(pack.id) ? null : (
                   <Button
                     variant="primary"
-                    loading={busy === pack.id}
+                    loading={busy.has(pack.id)}
                     onClick={() => void download(pack)}
                   >
                     <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -192,7 +221,7 @@ export function Packs() {
         })}
         {packs.length === 0 ? (
           <Banner kind="info" title="No packs available">
-            The pack catalog is empty. Reinstall the app or add a pack file.
+            The pack catalog is empty. Reinstall the app.
           </Banner>
         ) : null}
       </div>

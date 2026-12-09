@@ -15,7 +15,28 @@ describe('Pack command layer', () => {
       }
     }
     const hinglish = packs.find((pack) => pack.id === 'hinglish');
-    expect(hinglish?.files[0].url).toContain('AUTHOR_HF_REPO');
+    const apex = hinglish?.files[0];
+    expect(apex?.sha256).toBe(
+      'bef6d9d571e9e7bd3cd2ebba8b2d5c9cc4731e210d6750ae6a9c621a87e60d4c',
+    );
+    expect(apex?.size).toBe(874_188_075);
+    if (apex?.url.includes('AUTHOR_HF_REPO')) {
+      expect(apex.url).toBe(
+        'https://huggingface.co/AUTHOR_HF_REPO/resolve/main/ggml-hinglish-apex-q8_0.bin',
+      );
+    } else {
+      // A future author-hosted URL must serve the exact file; the public
+      // Marquestra mirror is third-party and is not accepted here.
+      expect(apex?.url).toMatch(
+        /^https:\/\/huggingface\.co\/[^/]+\/[^/]+\/resolve\/main\/ggml-hinglish-apex-q8_0\.bin$/,
+      );
+      expect(apex?.url.toLowerCase()).not.toContain('marquestra');
+    }
+    const otherPlaceholders = packs
+      .filter((pack) => pack.id !== 'hinglish')
+      .flatMap((pack) => pack.files)
+      .filter((file) => file.url.includes('AUTHOR_HF_REPO'));
+    expect(otherPlaceholders).toEqual([]);
   });
 
   it('cancels an in-flight download and leaves the pack missing', async () => {

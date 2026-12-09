@@ -141,7 +141,7 @@ fn an_empty_clip_map_is_rejected() {
 #[test]
 #[ignore = "needs the private data folder with the 48 s author clip"]
 fn real_waveform_and_silence_match_direct_core_audio_calls() {
-    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../svara-data");
+    let data = crate::models::data_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
     let source = data.join("audio/test-48s-m.wav");
     assert!(source.is_file(), "missing {}", source.display());
     let pcm = core_audio::decode_mono_16k(&source).expect("decode");

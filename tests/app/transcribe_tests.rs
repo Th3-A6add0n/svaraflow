@@ -3,7 +3,6 @@
 use super::*;
 
 use std::ops::Range;
-use std::path::PathBuf;
 use std::time::Instant;
 
 use core_captions::Word;
@@ -193,7 +192,7 @@ fn cancellation_is_reported_with_its_own_code() {
 #[test]
 #[ignore = "needs the private data folder with the real Apex Q8 model, Silero v6 and the 48 s clip"]
 fn transcribes_the_48_second_clip_with_the_real_pack() {
-    let data = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../svara-data");
+    let data = crate::models::data_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));
     let audio = data.join("audio/test-48s-m.wav");
     assert!(audio.is_file(), "missing {}", audio.display());
     let models = data.join("models");
