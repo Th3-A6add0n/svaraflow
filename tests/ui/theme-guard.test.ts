@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   assertThemeContrast,
@@ -8,9 +8,7 @@ import {
   type Tokens,
 } from './theme-guard';
 
-const tokensPath = fileURLToPath(
-  new URL('../../app/ui/src/tokens.json', import.meta.url),
-);
+const tokensPath = resolve(process.cwd(), 'src/tokens.json');
 const tokens = JSON.parse(readFileSync(tokensPath, 'utf8')) as Tokens;
 
 describe('ThemeGuard', () => {
