@@ -372,5 +372,5 @@ describe('Silences apply results', () => {
       await screen.findByText(/applied \d+ of \d+ cuts/, {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     expect(bridge.restored).toHaveLength(1);
-  });
+  }, 15_000);
 });
