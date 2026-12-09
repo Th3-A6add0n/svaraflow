@@ -35,6 +35,10 @@ pub struct AppState {
     pub editor_store: crate::editor::EditorStore,
     /// Folder for user preset bundles.
     pub presets_dir: PathBuf,
+    /// Optional demo host used when no real bridge client is connected.
+    pub demo: Option<Arc<crate::demo::DemoHost>>,
+    /// Folder for rendered playback WAV files.
+    pub playback_dir: PathBuf,
 }
 
 /// A structured error the UI can show without exposing internals.
@@ -126,6 +130,31 @@ pub(crate) fn audio_error(error: core_audio::AudioError) -> AppError {
         _ => "audio_decode",
     };
     AppError::new(code, error.to_string())
+}
+
+/// Build the waveform payload from decoded 16 kHz PCM. Shared by the command
+/// and the local playback check.
+pub(crate) fn waveform_data(pcm: &[f32], window_ms: u32) -> WaveformData {
+    let window_ms = window_ms.clamp(5, 200);
+    let duration_ms = (pcm.len() as u64 * 1000) / u64::from(core_audio::TARGET_SAMPLE_RATE);
+    let peaks = core_audio::peak_windows(pcm, core_audio::TARGET_SAMPLE_RATE, window_ms)
+        .into_iter()
+        .map(|peak| WavePeak {
+            start_ms: peak.start_ms,
+            min: peak.min,
+            max: peak.max,
+        })
+        .collect();
+    let db_frames = core_audio::rms_db_frames(pcm, core_audio::TARGET_SAMPLE_RATE)
+        .into_iter()
+        .map(|frame| frame.db)
+        .collect();
+    WaveformData {
+        duration_ms,
+        peaks,
+        db_frames,
+        frame_ms: core_audio::FRAME_MS,
+    }
 }
 
 fn cache_key(path: &Path) -> String {
@@ -243,25 +272,7 @@ pub async fn waveform_file(
         store_pcm(&state, &media, decoded.clone());
         decoded
     };
-    let duration_ms = (pcm.len() as u64 * 1000) / u64::from(core_audio::TARGET_SAMPLE_RATE);
-    let peaks = core_audio::peak_windows(&pcm, core_audio::TARGET_SAMPLE_RATE, window_ms)
-        .into_iter()
-        .map(|peak| WavePeak {
-            start_ms: peak.start_ms,
-            min: peak.min,
-            max: peak.max,
-        })
-        .collect();
-    let db_frames = core_audio::rms_db_frames(&pcm, core_audio::TARGET_SAMPLE_RATE)
-        .into_iter()
-        .map(|frame| frame.db)
-        .collect();
-    Ok(WaveformData {
-        duration_ms,
-        peaks,
-        db_frames,
-        frame_ms: core_audio::FRAME_MS,
-    })
+    Ok(waveform_data(&pcm, window_ms))
 }
 
 /// Re-flow a transcript with the language's break rules.

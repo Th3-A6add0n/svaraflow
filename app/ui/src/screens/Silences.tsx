@@ -18,6 +18,7 @@ import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
 import type {
+  ClipSpec,
   Preset,
   PresetDocuments,
   Range,
@@ -260,6 +261,7 @@ function SettingsStep() {
   const [result, setResult] = useState<SilenceResult | null>(null);
   const [wave, setWave] = useState<WaveformData | null>(null);
   const [audioPath, setAudioPath] = useState<string | null>(null);
+  const [clips, setClips] = useState<ClipSpec[]>([]);
   const [analysisMs, setAnalysisMs] = useState(0);
   const [presets, setPresets] = useState<PresetDocuments['silence'] | null>(null);
   const [presetId, setPresetId] = useState('jumpy');
@@ -276,6 +278,8 @@ function SettingsStep() {
   } | null>(null);
   const [restored, setRestored] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const toggleRef = useRef<() => void>(() => undefined);
   const trackKey = selection.trackIds.join('|');
 
   useEffect(() => {
@@ -305,6 +309,7 @@ function SettingsStep() {
       const map = await bridge().audioMap(selection.trackIds);
       const path = map.clips[0]?.path ?? 'mock://audio.wav';
       setAudioPath(path);
+      setClips(map.clips);
       setWave(await bridge().waveform(path, 20));
     })();
     // The key changes only when the selected tracks change.
@@ -328,9 +333,70 @@ function SettingsStep() {
 
   const duration = wave?.durationMs ?? 90_000;
 
+  const togglePlay = async () => {
+    if (playing) {
+      audioRef.current?.pause();
+      setPlaying(false);
+      return;
+    }
+    if (!audioRef.current) {
+      try {
+        const url = await bridge().playbackUrl(
+          clips,
+          selection.range ?? { startMs: 0, endMs: duration },
+        );
+        if (url) {
+          const audio = new Audio(url);
+          audio.preload = 'auto';
+          audio.playbackRate = speed;
+          audioRef.current = audio;
+        }
+      } catch (error) {
+        notify(`Playback failed: ${describeError(error)}`, 'error');
+      }
+    }
+    if (audioRef.current) {
+      audioRef.current.currentTime = playhead / 1000;
+      audioRef.current.playbackRate = speed;
+      try {
+        await audioRef.current.play();
+      } catch {
+        // Autoplay policy may reject until the user gesture is trusted; the
+        // simulated playhead still moves and the next click retries.
+      }
+    }
+    setPlaying(true);
+  };
+
+  const seek = (ms: number) => {
+    setPlayhead(ms);
+    if (audioRef.current) audioRef.current.currentTime = ms / 1000;
+  };
+
   useEffect(() => {
     if (!playing) return;
+    const audio = audioRef.current;
     const timer = window.setInterval(() => {
+      if (audio) {
+        let next = audio.currentTime * 1000;
+        if (skipSilences && result) {
+          const inside = result.remove.find(
+            (range) => next >= range.startMs && next < range.endMs,
+          );
+          if (inside) {
+            audio.currentTime = inside.endMs / 1000;
+            next = inside.endMs;
+          }
+        }
+        if (audio.ended || next >= duration) {
+          audio.pause();
+          setPlaying(false);
+          setPlayhead(duration);
+          return;
+        }
+        setPlayhead(next);
+        return;
+      }
       setPlayhead((current) => {
         let next = current + 50 * speed;
         if (skipSilences && result) {
@@ -350,6 +416,19 @@ function SettingsStep() {
   }, [playing, speed, skipSilences, result, duration]);
 
   useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = speed;
+  }, [speed]);
+
+  toggleRef.current = () => void togglePlay();
+
+  useEffect(() => {
+    return () => {
+      audioRef.current?.pause();
+      audioRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       const tag = target?.tagName;
@@ -365,7 +444,7 @@ function SettingsStep() {
       }
       if (event.code === 'Space') {
         event.preventDefault();
-        setPlaying((value) => !value);
+        toggleRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -527,13 +606,13 @@ function SettingsStep() {
             requestAnalysis({ ...settings, auto: false, thresholdDb })
           }
           playheadMs={playhead}
-          onSeek={setPlayhead}
+          onSeek={seek}
         />
         <div className="player">
           <Button
             variant="secondary"
             aria-label={playing ? 'Pause preview' : 'Play preview'}
-            onClick={() => setPlaying((value) => !value)}
+            onClick={() => void togglePlay()}
           >
             {playing ? (
               <Pause size={16} strokeWidth={1.75} aria-hidden="true" />

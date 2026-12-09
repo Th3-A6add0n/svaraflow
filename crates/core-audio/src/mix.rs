@@ -20,7 +20,8 @@ pub struct Range {
 }
 
 /// One audio clip as the host bridge reports it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ClipSpec {
     /// Source media path.
     pub path: PathBuf,
