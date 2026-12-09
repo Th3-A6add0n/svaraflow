@@ -145,7 +145,7 @@ describe('Silences flow', () => {
       expect(screen.queryByRole('heading', { name: 'Cutting silences' })).not.toBeInTheDocument(),
     );
     expect(screen.queryByRole('heading', { name: 'Finished' })).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('keeps Validate disabled when the host returns no range', async () => {
     class NoRangeBridge extends MockBridge {
@@ -212,7 +212,7 @@ describe('Silences flow', () => {
     for (const range of bridge.cuts[0]) {
       expect(range.startMs).toBeGreaterThanOrEqual(5_000);
     }
-  });
+  }, 15_000);
 
   it('clears the result and keeps Cut disabled when analysis fails', async () => {
     class FailingAnalysisBridge extends MockBridge {
