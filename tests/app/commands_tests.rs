@@ -152,3 +152,40 @@ fn a_malformed_srt_reports_the_parser_line() {
     assert_eq!(app.code, "srt_invalid");
     assert!(app.message.contains("line 1"), "{}", app.message);
 }
+
+#[test]
+fn flow_rejects_an_invalid_transcript_before_running() {
+    let mut transcript = core_captions::Transcript::new(
+        "t1",
+        "Broken",
+        core_captions::TranscriptSource::Generated,
+        "hinglish",
+        "hinglish",
+        "2026-12-09T00:00:00Z",
+        vec![core_captions::Chunk::new(
+            "c1",
+            vec![core_captions::Word::new("overlap", 500, 400, false)],
+        )],
+    );
+    transcript.chunks[0].words[0].end_ms = 400;
+    let error = flow_transcript(
+        transcript,
+        "hinglish".to_string(),
+        core_captions::FlowSettings::default(),
+    )
+    .expect_err("invalid transcript");
+    assert_eq!(error.code, "transcript_invalid");
+}
+
+#[test]
+fn bundled_presets_are_validated_through_the_codec() {
+    let bundled = bundled_presets().expect("bundled presets");
+    assert_eq!(bundled.silence["kind"], "silence");
+    assert_eq!(bundled.captions["kind"], "captions");
+    assert!(bundled.silence["presets"]
+        .as_array()
+        .is_some_and(|list| !list.is_empty()));
+    assert!(bundled.captions["presets"]
+        .as_array()
+        .is_some_and(|list| !list.is_empty()));
+}

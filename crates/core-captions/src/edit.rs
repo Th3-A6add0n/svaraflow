@@ -344,6 +344,11 @@ impl Editor {
         }
         let left = self.transcript.chunks[left_index].clone();
         let right = self.transcript.chunks[right_index].clone();
+        if left.hidden || right.hidden {
+            return Err(Error::InvalidEdit(
+                "hidden chunks are barriers and cannot be joined".to_string(),
+            ));
+        }
         let mut merged = left.clone();
         merged.words.extend(right.words.iter().cloned());
         merged.locked = true;
@@ -421,6 +426,8 @@ impl Editor {
         after.words.insert(index, word.clone());
         after.locked = true;
         after.lines = None;
+        after.display_start_ms = None;
+        after.display_end_ms = None;
         self.record(vec![ChunkChange::Replace {
             index: chunk_index,
             before,
@@ -442,6 +449,16 @@ impl Editor {
         let word = after.words.remove(index);
         after.locked = true;
         after.lines = None;
+        after.display_start_ms = None;
+        after.display_end_ms = None;
+        if after.words.is_empty() {
+            self.record(vec![ChunkChange::Splice {
+                index: chunk_index,
+                before: vec![before],
+                after: Vec::new(),
+            }])?;
+            return Ok(word);
+        }
         self.record(vec![ChunkChange::Replace {
             index: chunk_index,
             before,
@@ -464,8 +481,12 @@ impl Editor {
                 "word index {index} is outside chunk {chunk_id}"
             )));
         }
+        let text = text.into();
+        if before.words[index].text == text {
+            return Ok(());
+        }
         let mut after = before.clone();
-        after.words[index].text = text.into();
+        after.words[index].text = text;
         after.locked = true;
         after.lines = None;
         self.record(vec![ChunkChange::Replace {
@@ -631,6 +652,8 @@ impl Editor {
             while next + 1 < chunks.len()
                 && !current.locked
                 && !chunks[next + 1].locked
+                && !current.hidden
+                && !chunks[next + 1].hidden
                 && !current.words.is_empty()
                 && !chunks[next + 1].words.is_empty()
             {

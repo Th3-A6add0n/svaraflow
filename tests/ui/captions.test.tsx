@@ -267,6 +267,33 @@ describe('Captions language question', () => {
     expect(await screen.findByText(/transcript folder could not be read/)).toBeInTheDocument();
   });
 
+  it('uses the sequence aspect for the default characters per line', async () => {
+    class PortraitBridge extends MockBridge {
+      async sequenceGet() {
+        const sequence = await super.sequenceGet();
+        return { ...sequence, width: 1080, height: 1920 };
+      }
+    }
+    setBridge(new PortraitBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    expect(screen.getByRole('spinbutton', { name: 'Characters per line' })).toHaveValue(22);
+  });
+
+  it('surfaces a rejected re-flow instead of leaving stale chunks', async () => {
+    class FailingFlowBridge extends MockBridge {
+      async flowTranscript(): Promise<never> {
+        throw new Error('flow exploded');
+      }
+    }
+    setBridge(new FailingFlowBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    expect(await screen.findByText(/Re-flow failed/)).toBeInTheDocument();
+  });
+
   it('shows the real backend as soon as the model reports it', async () => {
     class GpuBridge extends MockBridge {
       async transcribe(

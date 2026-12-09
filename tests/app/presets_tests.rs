@@ -186,3 +186,15 @@ fn unix_preset_bundles_keep_owner_only_mode_after_first_write_and_overwrite() {
     assert_eq!(second, 0o600);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn load_and_save_helpers_round_trip_the_user_bundle() {
+    let dir = temp_dir("wrapper");
+    let bundle = silence_bundle();
+    let saved = save_user(&dir, PresetKind::Silence, bundle.clone()).expect("save");
+    let loaded = load_user(&dir, PresetKind::Silence).expect("load");
+    assert_eq!(loaded, saved);
+    let empty = load_user(&dir, PresetKind::Captions).expect("empty");
+    assert_eq!(empty["presets"].as_array().map(Vec::len), Some(0));
+    let _ = std::fs::remove_dir_all(dir);
+}

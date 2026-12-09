@@ -161,10 +161,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
 }
 
 /// Read the user bundle for a kind; a missing file is an empty bundle.
-#[tauri::command]
-pub fn preset_user_load(state: State<'_, AppState>, kind: String) -> Result<Value, AppError> {
-    let kind = PresetKind::parse(&kind)?;
-    let path = bundle_path(&state.presets_dir, kind);
+pub(crate) fn load_user(dir: &Path, kind: PresetKind) -> Result<Value, AppError> {
+    let path = bundle_path(dir, kind);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -172,7 +170,7 @@ pub fn preset_user_load(state: State<'_, AppState>, kind: String) -> Result<Valu
         }
         Err(error) => {
             return Err(AppError::new(
-                "preset_write",
+                "preset_read",
                 format!("cannot read {}: {error}", path.display()),
             ))
         }
@@ -183,18 +181,28 @@ pub fn preset_user_load(state: State<'_, AppState>, kind: String) -> Result<Valu
 }
 
 /// Validate, normalise and save the user bundle for a kind.
+pub(crate) fn save_user(dir: &Path, kind: PresetKind, bundle: Value) -> Result<Value, AppError> {
+    let normalised = validate_bundle(kind, &bundle)?;
+    let bytes = serde_json::to_vec_pretty(&normalised)
+        .map_err(|error| AppError::new("preset_write", error.to_string()))?;
+    write_atomic(&bundle_path(dir, kind), &bytes)?;
+    Ok(normalised)
+}
+
+/// Read the user bundle for a kind.
+#[tauri::command]
+pub fn preset_user_load(state: State<'_, AppState>, kind: String) -> Result<Value, AppError> {
+    load_user(&state.presets_dir, PresetKind::parse(&kind)?)
+}
+
+/// Validate, normalise and save the user bundle for a kind.
 #[tauri::command]
 pub fn preset_user_save(
     state: State<'_, AppState>,
     kind: String,
     bundle: Value,
 ) -> Result<Value, AppError> {
-    let kind = PresetKind::parse(&kind)?;
-    let normalised = validate_bundle(kind, &bundle)?;
-    let bytes = serde_json::to_vec_pretty(&normalised)
-        .map_err(|error| AppError::new("preset_write", error.to_string()))?;
-    write_atomic(&bundle_path(&state.presets_dir, kind), &bytes)?;
-    Ok(normalised)
+    save_user(&state.presets_dir, PresetKind::parse(&kind)?, bundle)
 }
 
 /// Validate an imported bundle and return it normalised. The UI merges it into

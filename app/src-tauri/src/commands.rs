@@ -90,6 +90,8 @@ pub struct AppInfo {
     pub platform: String,
     /// True when this build compiles a GPU backend (Vulkan or Metal).
     pub gpu_built: bool,
+    /// Folder that holds user preset bundles.
+    pub presets_folder: String,
 }
 
 /// One peak window for the waveform view.
@@ -377,6 +379,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         settings_path: state.settings_path.display().to_string(),
         platform: std::env::consts::OS.to_string(),
         gpu_built: cfg!(feature = "vulkan") || cfg!(feature = "metal"),
+        presets_folder: state.presets_dir.display().to_string(),
     }
 }
 
@@ -498,7 +501,10 @@ pub fn bundled_presets() -> Result<BundledPresets, AppError> {
     let captions: serde_json::Value =
         serde_json::from_str(include_str!("../../../assets/presets/captions.json"))
             .map_err(|error| AppError::new("preset_invalid", error.to_string()))?;
-    Ok(BundledPresets { silence, captions })
+    Ok(BundledPresets {
+        silence: crate::presets::validate_bundle(crate::presets::PresetKind::Silence, &silence)?,
+        captions: crate::presets::validate_bundle(crate::presets::PresetKind::Captions, &captions)?,
+    })
 }
 
 /// Return whether a path is a readable file, for file pickers and drop zones.

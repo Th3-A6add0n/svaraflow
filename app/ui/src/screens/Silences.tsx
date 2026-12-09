@@ -658,7 +658,11 @@ function SettingsStep() {
         ...preset,
         builtin: false,
       }));
-      const next = [...customPresets, ...imported];
+      const byId = new Map(customPresets.map((preset) => [preset.id, preset]));
+      for (const preset of imported) {
+        byId.set(preset.id, preset);
+      }
+      const next = [...byId.values()];
       setCustomPresets(next);
       await persistCustom(next);
       notify(`Imported ${imported.length} preset${imported.length === 1 ? '' : 's'}.`, 'success');
@@ -671,8 +675,10 @@ function SettingsStep() {
     const bundle: PresetDocuments['silence'] = {
       kind: 'silence',
       schemaVersion: 1,
-      defaultId: presetId === 'custom' ? undefined : presetId,
-      presets: allPresets,
+      defaultId: customPresets.some((preset) => preset.id === presetId)
+        ? presetId
+        : undefined,
+      presets: customPresets,
     };
     try {
       const text = await bridge().presetExport('silence', bundle);

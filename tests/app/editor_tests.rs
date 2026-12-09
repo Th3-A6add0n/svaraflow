@@ -293,14 +293,143 @@ fn an_edit_on_7500_words_returns_in_fifty_ms() {
     )
     .expect("edit");
     let _ = view("editor-1", &editor, 1);
+    let serialized = serde_json::to_vec(editor.transcript()).expect("serialize");
+    let decoded: Transcript = serde_json::from_slice(&serialized).expect("deserialize");
+    assert_eq!(decoded.chunks[750].words[2].text, "edited");
+    let cloned = decoded.chunks.clone();
+    drop(cloned);
     let elapsed = started.elapsed();
     eprintln!(
-        "editor: 7,500-word edit and view in {:.3} ms",
-        elapsed.as_secs_f64() * 1000.0
+        "editor: 7,500-word edit, serde round-trip and view in {:.3} ms ({} bytes)",
+        elapsed.as_secs_f64() * 1000.0,
+        serialized.len()
     );
     assert!(
         elapsed.as_millis() < 50,
-        "edit took {} ms",
+        "edit plus serde took {} ms",
         elapsed.as_millis()
     );
+}
+
+#[test]
+fn all_fifteen_command_variants_round_trip_on_the_wire() {
+    let cases = [
+        (
+            r#"{"kind":"split","chunkId":"c1","wordIndex":1}"#,
+            EditorCommand::Split {
+                chunk_id: "c1".into(),
+                word_index: 1,
+            },
+        ),
+        (
+            r#"{"kind":"join","leftId":"c1","rightId":"c2"}"#,
+            EditorCommand::Join {
+                left_id: "c1".into(),
+                right_id: "c2".into(),
+            },
+        ),
+        (
+            r#"{"kind":"addWord","chunkId":"c1","index":1,"text":"new"}"#,
+            EditorCommand::AddWord {
+                chunk_id: "c1".into(),
+                index: 1,
+                text: "new".into(),
+            },
+        ),
+        (
+            r#"{"kind":"removeWord","chunkId":"c1","index":1}"#,
+            EditorCommand::RemoveWord {
+                chunk_id: "c1".into(),
+                index: 1,
+            },
+        ),
+        (
+            r#"{"kind":"editWord","chunkId":"c1","index":1,"text":"new"}"#,
+            EditorCommand::EditWord {
+                chunk_id: "c1".into(),
+                index: 1,
+                text: "new".into(),
+            },
+        ),
+        (
+            r#"{"kind":"findReplace","query":"a","replacement":"b","matchCase":false}"#,
+            EditorCommand::FindReplace {
+                query: "a".into(),
+                replacement: "b".into(),
+                match_case: false,
+            },
+        ),
+        (
+            r#"{"kind":"removePunctuation"}"#,
+            EditorCommand::RemovePunctuation,
+        ),
+        (
+            r#"{"kind":"splitByCharacters","characters":","}"#,
+            EditorCommand::SplitByCharacters {
+                characters: ",".into(),
+            },
+        ),
+        (
+            r#"{"kind":"mergeNearby","gapMs":400}"#,
+            EditorCommand::MergeNearby { gap_ms: Some(400) },
+        ),
+        (
+            r#"{"kind":"setHidden","chunkId":"c1","hidden":true}"#,
+            EditorCommand::SetHidden {
+                chunk_id: "c1".into(),
+                hidden: true,
+            },
+        ),
+        (
+            r#"{"kind":"setLocked","chunkId":"c1","locked":true}"#,
+            EditorCommand::SetLocked {
+                chunk_id: "c1".into(),
+                locked: true,
+            },
+        ),
+        (
+            r#"{"kind":"deleteChunk","chunkId":"c1"}"#,
+            EditorCommand::DeleteChunk {
+                chunk_id: "c1".into(),
+            },
+        ),
+        (
+            r#"{"kind":"rename","name":"Take 2"}"#,
+            EditorCommand::Rename {
+                name: "Take 2".into(),
+            },
+        ),
+        (r#"{"kind":"undo"}"#, EditorCommand::Undo),
+        (r#"{"kind":"redo"}"#, EditorCommand::Redo),
+    ];
+    for (json, expected) in cases {
+        assert_eq!(command(json), expected, "{json}");
+        let encoded = serde_json::to_value(&expected).expect("encode");
+        assert_eq!(
+            serde_json::from_value::<EditorCommand>(encoded).expect("decode"),
+            expected
+        );
+    }
+}
+
+#[test]
+fn open_apply_close_use_the_unmanaged_session_store() {
+    let store = EditorStore::new();
+    let view = open_session(&store, sample()).expect("open");
+    assert_eq!(view.session_id, "editor-1");
+    assert!(!view.can_undo);
+    let applied = apply_session(
+        &store,
+        &view.session_id,
+        EditorCommand::EditWord {
+            chunk_id: "c1".into(),
+            index: 0,
+            text: "changed".into(),
+        },
+    )
+    .expect("apply");
+    assert_eq!(applied.transcript.chunks[0].words[0].text, "changed");
+    assert!(applied.can_undo);
+    close_session(&store, &view.session_id).expect("close");
+    assert!(apply_session(&store, &view.session_id, EditorCommand::Undo).is_err());
 }

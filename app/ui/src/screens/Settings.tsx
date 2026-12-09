@@ -5,7 +5,7 @@ import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { readTextFile } from '../file';
 import { HOST_STATUS_LABEL as STATUS_LABEL } from '../strings';
-import type { AppInfo, InstalledPack, Settings as SettingsValue } from '../types';
+import type { AppInfo, InstalledPack, PresetBundle, Settings as SettingsValue } from '../types';
 import {
   Banner,
   Button,
@@ -13,7 +13,6 @@ import {
   Modal,
   NumberField,
   Select,
-  TextField,
   Toggle,
 } from '../ui';
 
@@ -53,6 +52,21 @@ export function Settings() {
     setDraft(next);
     await reloadSettings();
     notify('Settings were reset to the defaults.', 'info');
+  };
+
+  const saveMerged = async (
+    kind: 'silence' | 'captions',
+    imported: PresetBundle<unknown>,
+  ) => {
+    const existing = await bridge().presetUserLoad<unknown>(kind);
+    const byId = new Map(existing.presets.map((preset) => [preset.id, preset]));
+    for (const preset of imported.presets) {
+      byId.set(preset.id, { ...preset, builtin: false });
+    }
+    await bridge().presetUserSave(kind, {
+      ...existing,
+      presets: [...byId.values()],
+    });
   };
 
   return (
@@ -136,14 +150,9 @@ export function Settings() {
       </Card>
 
       <Card title="Presets" help="Presets are plain JSON files and can be shared with other editors.">
-        <TextField
-          label="Presets folder"
-          value={draft.presetsFolder ?? ''}
-          placeholder="Default app folder"
-          onChange={(presetsFolder) =>
-            void patch({ ...draft, presetsFolder: presetsFolder || undefined })
-          }
-        />
+        <p className="settings__meta">
+          User presets are stored in <code>{info?.presetsFolder ?? 'the app data folder'}</code>.
+        </p>
         <div className="settings__actions">
           <label className="btn btn--secondary">
             <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -158,14 +167,28 @@ export function Settings() {
                 event.target.value = '';
                 if (!file) return;
                 try {
-                  const parsed = JSON.parse(await readTextFile(file)) as {
+                  const text = await readTextFile(file);
+                  const parsed = JSON.parse(text) as {
                     silence?: unknown;
                     captions?: unknown;
                   };
                   if (!parsed.silence && !parsed.captions) {
                     throw new Error('the bundle has no silence or captions presets');
                   }
-                  localStorage.setItem('svaraflow.presets', JSON.stringify(parsed));
+                  if (parsed.silence) {
+                    const imported = await bridge().presetImport<unknown>(
+                      'silence',
+                      JSON.stringify(parsed.silence),
+                    );
+                    await saveMerged('silence', imported);
+                  }
+                  if (parsed.captions) {
+                    const imported = await bridge().presetImport<unknown>(
+                      'captions',
+                      JSON.stringify(parsed.captions),
+                    );
+                    await saveMerged('captions', imported);
+                  }
                   notify('Preset bundle imported.', 'success');
                 } catch (error) {
                   notify(`Preset import failed: ${String(error)}`, 'error');
@@ -176,14 +199,34 @@ export function Settings() {
           <Button
             variant="secondary"
             onClick={() => {
-              const stored = localStorage.getItem('svaraflow.presets') ?? '{}';
-              const blob = new Blob([stored], { type: 'application/json' });
-              const url = URL.createObjectURL(blob);
-              const anchor = document.createElement('a');
-              anchor.href = url;
-              anchor.download = 'svaraflow-presets.json';
-              anchor.click();
-              URL.revokeObjectURL(url);
+              void (async () => {
+                try {
+                  const silence = await bridge().presetUserLoad('silence');
+                  const captions = await bridge().presetUserLoad('captions');
+                  const parts: string[] = [];
+                  if (silence.presets.length > 0) {
+                    parts.push(`"silence":${await bridge().presetExport('silence', silence)}`);
+                  }
+                  if (captions.presets.length > 0) {
+                    parts.push(`"captions":${await bridge().presetExport('captions', captions)}`);
+                  }
+                  if (parts.length === 0) {
+                    notify('There are no user presets to export yet.', 'info');
+                    return;
+                  }
+                  const blob = new Blob([`{${parts.join(',')}}`], {
+                    type: 'application/json',
+                  });
+                  const url = URL.createObjectURL(blob);
+                  const anchor = document.createElement('a');
+                  anchor.href = url;
+                  anchor.download = 'svaraflow-presets.json';
+                  anchor.click();
+                  URL.revokeObjectURL(url);
+                } catch (error) {
+                  notify(`Preset export failed: ${String(error)}`, 'error');
+                }
+              })();
             }}
           >
             Export all presets
