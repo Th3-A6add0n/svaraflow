@@ -107,8 +107,10 @@ fn invalid_threads_are_rejected() {
     let mut settings = Settings::default();
     settings.compute.threads = Some(0);
     assert_eq!(validate(&settings).unwrap_err().code, "settings_threads");
-    settings.compute.threads = Some(257);
+    settings.compute.threads = Some(65);
     assert_eq!(validate(&settings).unwrap_err().code, "settings_threads");
+    settings.compute.threads = Some(64);
+    assert!(validate(&settings).is_ok());
     settings.compute.threads = Some(8);
     assert!(validate(&settings).is_ok());
 }

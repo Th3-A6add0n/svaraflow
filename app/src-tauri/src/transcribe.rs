@@ -70,6 +70,9 @@ pub struct TranscribeProgressInfo {
     /// Window counter or other secondary detail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Backend the model actually loaded; sent once the model is ready.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
 }
 
 /// What a finished run returns to the UI.
@@ -135,6 +138,13 @@ pub fn break_rules_for(language: &str) -> Result<BreakRules, AppError> {
     BreakRules::from_json(text).map_err(|error| AppError::new("break_rules", error.to_string()))
 }
 
+fn backend_label(backend: BackendUsed) -> &'static str {
+    match backend {
+        BackendUsed::Cpu => "cpu",
+        BackendUsed::Gpu => "gpu",
+    }
+}
+
 fn model_path(models_dir: &Path, pack_id: &str) -> Result<PathBuf, AppError> {
     let Some(name) = models::known_file_names(pack_id).first() else {
         return Err(AppError::new(
@@ -178,6 +188,7 @@ pub fn progress_info(progress: &TranscribeProgress) -> TranscribeProgressInfo {
                 progress.done_windows, progress.total_windows
             )
         }),
+        backend: None,
     }
 }
 
@@ -266,6 +277,20 @@ pub fn offset_transcript(transcript: &mut Transcript, offset_ms: u64) {
     }
 }
 
+fn verify_installed(models_dir: &Path, pack_id: &str) -> Result<(), AppError> {
+    let catalog = models::catalog()?;
+    let pack = catalog
+        .find(pack_id)
+        .ok_or_else(|| AppError::new("pack_unknown", format!("unknown pack {pack_id}")))?;
+    if !models::verify_pack_files(models_dir, pack) {
+        return Err(AppError::new(
+            "pack_checksum",
+            format!("the {pack_id} pack is damaged; download it again"),
+        ));
+    }
+    Ok(())
+}
+
 /// The command path without Tauri: decode, load the engine and VAD, run the
 /// pipeline, store the transcript. Shared by `transcribe_file` and the ignored
 /// local model test.
@@ -290,6 +315,21 @@ pub fn transcribe_job(
     }
     let pack = pack_for(&request.pack_id, &request.language)?;
     let rules = break_rules_for(&request.language)?;
+    progress(TranscribeProgressInfo {
+        job_id: String::new(),
+        stage: "setup".to_string(),
+        percent: 2,
+        message: "Checking the installed model".to_string(),
+        eta_ms: None,
+        detail: None,
+        backend: None,
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::new(
+            "transcribe_cancelled",
+            "transcription cancelled",
+        ));
+    }
     let model = model_path(models_dir, &request.pack_id)?;
     let vad_path = models_dir.join("silero_vad_v6.onnx");
     if !vad_path.is_file() {
@@ -298,8 +338,25 @@ pub fn transcribe_job(
             "the Silero v6 speech detector is not installed; download it first",
         ));
     }
+    verify_installed(models_dir, &request.pack_id)?;
+    verify_installed(models_dir, "silero-v6")?;
 
     let (pcm, offset_ms) = caption_pcm(&request.audio_path, &request.clips, request.range)?;
+    progress(TranscribeProgressInfo {
+        job_id: String::new(),
+        stage: "setup".to_string(),
+        percent: 4,
+        message: "Loading the speech model".to_string(),
+        eta_ms: None,
+        detail: None,
+        backend: None,
+    });
+    if cancel.load(Ordering::Relaxed) {
+        return Err(AppError::new(
+            "transcribe_cancelled",
+            "transcription cancelled",
+        ));
+    }
     let detector = SileroVad::new(&vad_path, VadSettings::default())
         .map_err(|error| AppError::new("vad_failed", error.to_string()))?;
     let engine = WhisperCppEngine::new_with_options(
@@ -311,8 +368,18 @@ pub fn transcribe_job(
     )
     .map_err(stt_error)?;
     let info = engine.model_info().clone();
+    progress(TranscribeProgressInfo {
+        job_id: String::new(),
+        stage: "loading".to_string(),
+        percent: 6,
+        message: format!("Model ready on {}", backend_label(info.backend)),
+        eta_ms: None,
+        detail: None,
+        backend: Some(backend_label(info.backend).to_string()),
+    });
 
     let sequence_name = request.sequence_name.trim();
+    let threads = threads.map(|value| value.clamp(1, 64));
     let options = TranscribeOptions {
         decode: DecodeOpts {
             threads,
@@ -346,7 +413,9 @@ pub fn transcribe_job(
     )?;
     let mut transcript = result.transcript;
     offset_transcript(&mut transcript, offset_ms);
-    transcripts.save(&request.sequence_id, &transcript)?;
+    if !result.language_question {
+        transcripts.save(&request.sequence_id, &transcript)?;
+    }
     Ok(TranscribeOutcome {
         transcript,
         backend: info.backend,

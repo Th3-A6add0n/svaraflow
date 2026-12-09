@@ -235,6 +235,7 @@ where
             true,
             pack.alternate_language.as_ref(),
             start_ms,
+            &|| cancel(),
         )?;
         guard_events.extend(guarded.events.iter().map(|event| CaptionGuardEvent {
             window_start_ms: event.window_start_ms,

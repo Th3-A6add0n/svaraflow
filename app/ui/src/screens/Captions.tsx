@@ -14,9 +14,9 @@ import { bridge, defaultStyle } from '../bridge';
 import { describeError } from '../errors';
 import { readTextFile } from '../file';
 import { formatDuration } from '../format';
+import { guardRetryCount, resolvedLanguage } from '../timeline';
 import { hostDifference, stateCopy } from '../strings';
 import type {
-  BreakRules,
   CaptionStyle,
   Chunk,
   FlowSettings,
@@ -79,16 +79,6 @@ const PACK_FOR_LANGUAGE: Record<string, string> = {
   bn: 'indic',
   mr: 'indic',
   ur: 'indic',
-};
-
-const DEFAULT_RULES: BreakRules = {
-  language: 'default',
-  noBreakAfter: ['ke', 'ki', 'ka', 'ko', 'se', 'mein', 'par', 'ne'],
-  noBreakBefore: [],
-  conjunctions: ['aur', 'lekin', 'par', 'because', 'but', 'and'],
-  clauseOpeners: ['toh', 'so', 'then'],
-  sentenceEnd: ['.', '!', '?', '।'],
-  clausePunctuation: [',', ';', ':'],
 };
 
 function flowDefaults(): FlowSettings {
@@ -312,11 +302,24 @@ function CaptionsLanguage() {
     captionDraft?.transcript ?? null,
   );
   const [packs, setPacks] = useState<InstalledPack[]>([]);
+  const [gpuBuilt, setGpuBuilt] = useState<boolean | null>(null);
   const sequenceId = captionDraft?.sequenceId ?? sequence?.id ?? 'default';
 
+  const loadTranscripts = async () => {
+    const list = await bridge().listTranscripts(sequenceId);
+    setTranscripts(list.transcripts);
+    if (list.unreadable) {
+      notify('The transcript folder could not be read.', 'error');
+    } else if (list.skipped > 0) {
+      notify(`${list.skipped} transcript file(s) were skipped as unreadable.`, 'warning');
+    }
+  };
+
   useEffect(() => {
-    void bridge().listTranscripts(sequenceId).then(setTranscripts);
+    void loadTranscripts();
     void bridge().installedPacks().then(setPacks);
+    void bridge().appInfo().then((info) => setGpuBuilt(info.gpuBuilt));
+    // The sequence id is the only input; the bridge is stable.
   }, [sequenceId]);
 
   const languageInfo = LANGUAGES.find(([value]) => value === language);
@@ -341,7 +344,7 @@ function CaptionsLanguage() {
         sequenceId,
       );
       setImported(transcript);
-      setTranscripts(await bridge().listTranscripts(sequenceId));
+      await loadTranscripts();
       notify(`Imported ${file.name}. Word timings are estimated.`, 'success');
     } catch (error) {
       notify(`SRT import failed: ${describeError(error)}`, 'error');
@@ -387,13 +390,13 @@ function CaptionsLanguage() {
     const name = window.prompt('Rename transcript', transcript.name);
     if (!name || name === transcript.name) return;
     await bridge().renameTranscript(sequenceId, transcript.id, name);
-    setTranscripts(await bridge().listTranscripts(sequenceId));
+    await loadTranscripts();
   };
 
   const remove = async (transcript: Transcript) => {
     if (!window.confirm(`Delete the transcript "${transcript.name}"?`)) return;
     await bridge().deleteTranscript(sequenceId, transcript.id);
-    setTranscripts(await bridge().listTranscripts(sequenceId));
+    await loadTranscripts();
   };
 
   return (
@@ -480,10 +483,12 @@ function CaptionsLanguage() {
             The Silero v6 speech detector is required before any transcription.
           </Banner>
         ) : null}
-        <Banner kind="info" title="CPU only">
-          On this build without a GPU, 10 minutes of audio can take 3 to 5
-          minutes. The estimate appears before the run starts.
-        </Banner>
+        {gpuBuilt === false ? (
+          <Banner kind="info" title="CPU only">
+            This build has no GPU backend. On the CPU, 10 minutes of Hinglish
+            takes about 3 minutes; Global auto-detect takes about 17 minutes.
+          </Banner>
+        ) : null}
       </Card>
 
       <Card
@@ -549,8 +554,15 @@ function CaptionsLanguage() {
                   <Button
                     variant="secondary"
                     onClick={() => {
-                      setImported(transcript);
-                      setLanguage(transcript.language);
+                      void (async () => {
+                        try {
+                          const fresh = await bridge().openTranscript(sequenceId, transcript.id);
+                          setImported(fresh);
+                          setLanguage(fresh.language);
+                        } catch (error) {
+                          notify(`Could not open the transcript: ${describeError(error)}`, 'error');
+                        }
+                      })();
                     }}
                   >
                     Choose
@@ -633,6 +645,9 @@ function CaptionsTranscribing() {
               setProgress(event.percent);
               setStage(event.message ?? event.stage);
               setEta(event.etaMs);
+              if (event.backend === 'cpu' || event.backend === 'gpu') {
+                setBackend(event.backend);
+              }
             },
           },
         );
@@ -643,20 +658,29 @@ function CaptionsTranscribing() {
           setQuestion(true);
           return;
         }
+        const retriedWindows = guardRetryCount(outcome.transcript.guardEvents);
+        const retryCopy =
+          retriedWindows > 0
+            ? `Guard re-decoded ${retriedWindows} window${retriedWindows === 1 ? '' : 's'}.`
+            : 'Transcription finished without guard retries.';
+        const uncertainCopy =
+          outcome.uncertainWindows > 0
+            ? ` ${outcome.uncertainWindows} window${outcome.uncertainWindows === 1 ? '' : 's'} stayed uncertain.`
+            : '';
         setDone(true);
         setCaptionDraft({
           ...captionDraft,
           transcript: outcome.transcript,
+          language: resolvedLanguage(captionDraft.language, outcome.transcript.language),
           backend: outcome.backend,
           gpuFallback: outcome.gpuFallback,
           detectedLanguage: outcome.detectedLanguage,
           languageQuestion: false,
+          uncertainWindows: outcome.uncertainWindows,
         });
         notify(
-          outcome.transcript.guardEvents.length
-            ? `Re-decoded windows: ${outcome.transcript.guardEvents.length}`
-            : 'Transcription finished.',
-          'success',
+          `${retryCopy}${uncertainCopy}`,
+          outcome.uncertainWindows > 0 ? 'warning' : 'success',
         );
         navigate('captions-settings');
       } catch (error) {
@@ -671,11 +695,27 @@ function CaptionsTranscribing() {
     })();
   }, [captionDraft, navigate, notify, setCaptionDraft, sequenceId]);
 
-  const answerLanguage = (language: string, packId: string) => {
-    setQuestion(false);
-    if (pending) {
-      void bridge().deleteTranscript(sequenceId, pending.transcript.id);
+  const answerLanguage = async (language: string, packId: string) => {
+    if (language === 'hi' || language === 'ur') {
+      try {
+        const packs = await bridge().listPacks();
+        const indic = packs.find(
+          (pack) => pack.kind === 'speech' && pack.languages.includes('hi'),
+        );
+        if (!indic) {
+          notify(
+            'Hindi and Urdu need the Indic pack (about 300 MB, planned for T6). The Packs screen lists what is available.',
+            'warning',
+          );
+          navigate('packs');
+          return;
+        }
+      } catch (error) {
+        notify(`Cannot check the pack catalog: ${describeError(error)}`, 'error');
+        return;
+      }
     }
+    setQuestion(false);
     setPending(null);
     setCaptionDraft({
       ...(captionDraft ?? {
@@ -780,6 +820,8 @@ function CaptionsSettings() {
   } = useApp();
   const transcript = captionDraft?.transcript ?? null;
   const sequenceId = captionDraft?.sequenceId ?? sequence?.id ?? 'default';
+  const guardRetries = guardRetryCount(transcript?.guardEvents ?? []);
+  const uncertainWindows = captionDraft?.uncertainWindows ?? 0;
   const [flowSettings, setFlowSettings] = useState<FlowSettings>(flowDefaults());
   const [chunks, setChunks] = useState<Chunk[]>(transcript?.chunks ?? []);
   const [style, setStyle] = useState<CaptionStyle>(defaultStyle());
@@ -828,14 +870,14 @@ function CaptionsSettings() {
   useEffect(() => {
     if (!transcript) return;
     void bridge()
-      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings, DEFAULT_RULES)
+      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings)
       .then((result) => setChunks(result.chunks));
   }, [transcript, captionDraft?.language, flowSettings]);
 
   const reflow = () => {
     if (!transcript) return;
     void bridge()
-      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings, DEFAULT_RULES)
+      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings)
       .then((result) => {
         setChunks(result.chunks);
         notify(`${result.chunks.length} captions re-flowed.`, 'success');
@@ -1155,8 +1197,9 @@ function CaptionsSettings() {
             ))}
           </div>
           <p className="flow-meta">
-            {chunks.length} captions · {transcript.guardEvents.length} guard{' '}
-            {transcript.guardEvents.length === 1 ? 'action' : 'actions'}
+            {chunks.length} captions · {guardRetries} guard{' '}
+            {guardRetries === 1 ? 'retry' : 'retries'} · {uncertainWindows} uncertain{' '}
+            {uncertainWindows === 1 ? 'window' : 'windows'}
           </p>
         </Card>
       </div>
@@ -1393,6 +1436,3 @@ function CaptionsSettings() {
     </main>
   );
 }
-
-
-

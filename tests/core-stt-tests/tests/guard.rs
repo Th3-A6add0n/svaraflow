@@ -285,6 +285,7 @@ fn a_clean_window_does_not_retry() {
         true,
         None,
         0,
+        &|| false,
     )
     .expect("decode");
     assert!(!guarded.uncertain);
@@ -306,6 +307,7 @@ fn the_ladder_retries_without_context_then_with_beam() {
         true,
         None,
         0,
+        &|| false,
     )
     .expect("decode");
     assert!(!guarded.uncertain);
@@ -333,8 +335,8 @@ fn the_ladder_skips_the_no_context_rung_when_the_base_decode_has_none() {
         no_context: true,
         ..DecodeOpts::default()
     };
-    let guarded =
-        decode_with_guard(&engine, &pcm, &base, &settings(), true, None, 0).expect("decode");
+    let guarded = decode_with_guard(&engine, &pcm, &base, &settings(), true, None, 0, &|| false)
+        .expect("decode");
     assert!(!guarded.uncertain);
     let actions: Vec<GuardAction> = guarded.events.iter().map(|event| event.action).collect();
     assert_eq!(actions, vec![GuardAction::Initial, GuardAction::RetryBeam]);
@@ -358,6 +360,7 @@ fn the_ladder_uses_the_alternate_language_before_giving_up() {
         true,
         Some(&alternate),
         0,
+        &|| false,
     )
     .expect("decode");
     assert!(!guarded.uncertain);
@@ -384,6 +387,7 @@ fn every_failed_retry_marks_the_window_uncertain() {
         true,
         None,
         0,
+        &|| false,
     )
     .expect("decode");
     assert!(guarded.uncertain);
@@ -393,4 +397,24 @@ fn every_failed_retry_marks_the_window_uncertain() {
         guarded.events.last().unwrap().action,
         GuardAction::Uncertain
     );
+}
+
+#[test]
+fn cancellation_is_checked_inside_the_retry_ladder() {
+    let bad = window("ha ha ha ha ha ha ha ha");
+    let engine = MockEngine::new(vec![bad, window("Hello world.")]);
+    let pcm = vec![0.0f32; 32_000];
+    let error = decode_with_guard(
+        &engine,
+        &pcm,
+        &DecodeOpts::default(),
+        &settings(),
+        true,
+        None,
+        0,
+        &|| !engine.calls().is_empty(),
+    )
+    .expect_err("cancelled");
+    assert!(matches!(error, core_stt::SttError::Cancelled), "{error}");
+    assert_eq!(engine.calls().len(), 1);
 }

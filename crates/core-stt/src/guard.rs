@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::SttError;
 use crate::types::{DecodeOpts, LangCode, Segment, SttEngine, WindowResult};
 use crate::Result;
 
@@ -288,7 +289,11 @@ pub fn decode_with_guard(
     vad_found_speech: bool,
     alternate_language: Option<&LangCode>,
     window_start_ms: u64,
+    cancel: &dyn Fn() -> bool,
 ) -> Result<GuardedWindow> {
+    if cancel() {
+        return Err(SttError::Cancelled);
+    }
     let duration_ms = (pcm16k.len() as u64).saturating_mul(1000) / 16_000;
     let initial = engine.transcribe_window(pcm16k, base_opts)?;
     let report = guard(&initial.segments, vad_found_speech, duration_ms, settings);
@@ -310,6 +315,9 @@ pub fn decode_with_guard(
     // straight to beam search, because repeating the same decode would always
     // produce the same flagged text.
     if !base_opts.no_context {
+        if cancel() {
+            return Err(SttError::Cancelled);
+        }
         let mut no_context = base_opts.clone();
         no_context.no_context = true;
         no_context.beam_size = 1;
@@ -331,6 +339,9 @@ pub fn decode_with_guard(
 
     let mut beam = base_opts.clone();
     beam.beam_size = 5;
+    if cancel() {
+        return Err(SttError::Cancelled);
+    }
     let retry = engine.transcribe_window(pcm16k, &beam)?;
     let retry_report = guard(&retry.segments, vad_found_speech, duration_ms, settings);
     events.push(GuardEvent {
@@ -352,6 +363,9 @@ pub fn decode_with_guard(
         alternate.language = Some(language.clone());
         alternate.no_context = true;
         alternate.beam_size = 1;
+        if cancel() {
+            return Err(SttError::Cancelled);
+        }
         let retry = engine.transcribe_window(pcm16k, &alternate)?;
         let retry_report = guard(&retry.segments, vad_found_speech, duration_ms, settings);
         events.push(GuardEvent {

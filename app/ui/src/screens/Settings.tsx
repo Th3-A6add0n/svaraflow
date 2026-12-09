@@ -88,7 +88,7 @@ export function Settings() {
             label="Threads"
             value={draft.compute.threads ?? 0}
             min={0}
-            max={256}
+            max={64}
             onValueChange={(threads) =>
               void patch({
                 ...draft,

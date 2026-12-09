@@ -43,6 +43,7 @@ export interface CaptionDraft {
   gpuFallback?: string;
   detectedLanguage?: string;
   languageQuestion?: boolean;
+  uncertainWindows?: number;
 }
 
 interface AppContextValue {

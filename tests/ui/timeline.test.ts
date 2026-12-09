@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   absoluteRemovals,
   advancePlayhead,
+  guardRetryCount,
   marginBands,
   mergeAnalyses,
+  resolvedLanguage,
 } from '../../app/ui/src/timeline';
 import type { SilenceResult, SilenceSettings } from '../../app/ui/src/types';
 
@@ -60,6 +62,34 @@ describe('timeline helpers', () => {
     expect(absoluteRemovals([{ startMs: 1000, endMs: 2000 }], 5000)).toEqual([
       { startMs: 6000, endMs: 7000 },
     ]);
+  });
+
+  it('resolves the detected language for auto runs', () => {
+    expect(resolvedLanguage('auto', 'es')).toBe('es');
+    expect(resolvedLanguage('auto', 'zh')).toBe('zh');
+    expect(resolvedLanguage('hinglish', 'es')).toBe('hinglish');
+    expect(resolvedLanguage('auto', '')).toBe('auto');
+  });
+
+  it('counts only non-initial guard retries by distinct window', () => {    expect(
+      guardRetryCount([
+        { action: 'initial', windowStartMs: 0 },
+        { action: 'initial', windowStartMs: 30_000 },
+      ]),
+    ).toBe(0);
+    expect(
+      guardRetryCount([
+        { action: 'initial', windowStartMs: 0 },
+        { action: 'retry_no_context', windowStartMs: 0 },
+        { action: 'retry_beam', windowStartMs: 0 },
+      ]),
+    ).toBe(1);
+    expect(
+      guardRetryCount([
+        { action: 'retry_no_context', windowStartMs: 0 },
+        { action: 'retry_beam', windowStartMs: 30_000 },
+      ]),
+    ).toBe(2);
   });
 
   it('catches a 50 ms removal inside a 100 ms step at double speed', () => {

@@ -15,7 +15,6 @@ import packCatalog from '../../../assets/packs.json';
 import type {
   AppInfo,
   AudioMap,
-  BreakRules,
   CaptionStyle,
   Chunk,
   ClipSpec,
@@ -41,6 +40,7 @@ import type {
   SilenceResult,
   SilenceSettings,
   Transcript,
+  TranscriptList,
   WaveformData,
   Word,
 } from './types';
@@ -136,7 +136,8 @@ export interface Bridge {
     sequenceId: string,
   ): Promise<Transcript>;
   exportSrt(transcript: Transcript): Promise<string>;
-  listTranscripts(sequenceId: string): Promise<Transcript[]>;
+  listTranscripts(sequenceId: string): Promise<TranscriptList>;
+  openTranscript(sequenceId: string, id: string): Promise<Transcript>;
   deleteTranscript(sequenceId: string, id: string): Promise<void>;
   renameTranscript(sequenceId: string, id: string, name: string): Promise<Transcript>;
   saveTranscript(sequenceId: string, transcript: Transcript): Promise<void>;
@@ -144,7 +145,6 @@ export interface Bridge {
     transcript: Transcript,
     language: string,
     settings: FlowSettings,
-    rules: BreakRules,
   ): Promise<FlowResult>;
 
   listPacks(): Promise<PackManifest[]>;
@@ -673,6 +673,7 @@ export class MockBridge implements Bridge {
       version: '0.1.0-mock',
       settingsPath: 'mock://settings.json',
       platform: 'browser',
+      gpuBuilt: false,
     };
   }
 
@@ -970,8 +971,23 @@ export class MockBridge implements Bridge {
     return transcript;
   }
 
-  async listTranscripts(sequenceId: string): Promise<Transcript[]> {
-    return readJson<Transcript[]>(transcriptKey(sequenceId), []);
+  async listTranscripts(sequenceId: string): Promise<TranscriptList> {
+    return {
+      transcripts: readJson<Transcript[]>(transcriptKey(sequenceId), []),
+      skipped: 0,
+      unreadable: false,
+    };
+  }
+
+  async openTranscript(sequenceId: string, id: string): Promise<Transcript> {
+    const transcripts = readJson<Transcript[]>(transcriptKey(sequenceId), []);
+    const transcript = transcripts.find((entry) => entry.id === id);
+    if (!transcript) {
+      throw Object.assign(new Error('transcript_missing'), {
+        code: 'transcript_missing',
+      });
+    }
+    return transcript;
   }
 
   async deleteTranscript(sequenceId: string, id: string): Promise<void> {
@@ -1291,8 +1307,12 @@ export class TauriBridge implements Bridge {
     return invoke<string>('export_srt', { transcript });
   }
 
-  async listTranscripts(sequenceId: string): Promise<Transcript[]> {
-    return invoke<Transcript[]>('list_transcripts', { sequenceId });
+  async listTranscripts(sequenceId: string): Promise<TranscriptList> {
+    return invoke<TranscriptList>('list_transcripts', { sequenceId });
+  }
+
+  async openTranscript(sequenceId: string, id: string): Promise<Transcript> {
+    return invoke<Transcript>('open_transcript', { sequenceId, transcriptId: id });
   }
 
   async deleteTranscript(sequenceId: string, id: string): Promise<void> {
@@ -1319,13 +1339,11 @@ export class TauriBridge implements Bridge {
     transcript: Transcript,
     language: string,
     settings: FlowSettings,
-    rules: BreakRules,
   ): Promise<FlowResult> {
     return invoke<FlowResult>('flow_transcript', {
       transcript,
       language,
       settings,
-      rules,
     });
   }
 

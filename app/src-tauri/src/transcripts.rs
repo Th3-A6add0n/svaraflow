@@ -9,6 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use core_captions::Transcript;
+use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::{AppError, AppState};
@@ -17,6 +18,18 @@ use crate::commands::{AppError, AppState};
 #[derive(Debug, Clone)]
 pub struct TranscriptStore {
     root: PathBuf,
+}
+
+/// A listing with the skipped and unreadable counts the UI can explain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranscriptList {
+    /// Valid transcripts, newest first.
+    pub transcripts: Vec<Transcript>,
+    /// Files that were unreadable, invalid or stale.
+    pub skipped: usize,
+    /// True when the sequence folder itself could not be read.
+    pub unreadable: bool,
 }
 
 impl TranscriptStore {
@@ -35,25 +48,44 @@ impl TranscriptStore {
     }
 
     /// List every valid transcript for one sequence, newest first.
-    pub fn list(&self, sequence_id: &str) -> Vec<Transcript> {
+    pub fn list(&self, sequence_id: &str) -> TranscriptList {
         let dir = self.sequence_dir(sequence_id);
-        let Ok(entries) = fs::read_dir(&dir) else {
-            return Vec::new();
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return TranscriptList {
+                    transcripts: Vec::new(),
+                    skipped: 0,
+                    unreadable: false,
+                };
+            }
+            Err(_) => {
+                return TranscriptList {
+                    transcripts: Vec::new(),
+                    skipped: 0,
+                    unreadable: true,
+                };
+            }
         };
         let mut transcripts = Vec::new();
+        let mut skipped = 0_usize;
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|value| value.to_str()) != Some("json") {
                 continue;
             }
             let Ok(text) = fs::read_to_string(&path) else {
+                skipped += 1;
                 continue;
             };
             let Ok(transcript) = serde_json::from_str::<Transcript>(&text) else {
+                skipped += 1;
                 continue;
             };
             if transcript.validate().is_ok() {
                 transcripts.push(transcript);
+            } else {
+                skipped += 1;
             }
         }
         transcripts.sort_by(|left, right| {
@@ -62,11 +94,21 @@ impl TranscriptStore {
                 .cmp(&left.created_at)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        transcripts
+        TranscriptList {
+            transcripts,
+            skipped,
+            unreadable: false,
+        }
     }
 
     /// Read one transcript by id.
     pub fn get(&self, sequence_id: &str, transcript_id: &str) -> Result<Transcript, AppError> {
+        if transcript_id.trim().is_empty() {
+            return Err(AppError::new(
+                "transcript_invalid",
+                "a transcript id must not be empty",
+            ));
+        }
         let path = self.transcript_path(sequence_id, transcript_id);
         let text = fs::read_to_string(&path).map_err(|error| {
             AppError::new(
@@ -74,8 +116,12 @@ impl TranscriptStore {
                 format!("cannot read {}: {error}", path.display()),
             )
         })?;
-        serde_json::from_str(&text)
-            .map_err(|error| AppError::new("transcript_invalid", error.to_string()))
+        let transcript: Transcript = serde_json::from_str(&text)
+            .map_err(|error| AppError::new("transcript_invalid", error.to_string()))?;
+        transcript
+            .validate()
+            .map_err(|error| AppError::new("transcript_invalid", error.to_string()))?;
+        Ok(transcript)
     }
 
     /// Validate and save one transcript. Replaces an existing document.
@@ -135,9 +181,13 @@ impl TranscriptStore {
 /// Turn an arbitrary id into one safe path segment. Empty values become
 /// `default`; a value that had to be changed or shortened keeps a stable hash
 /// so two distinct ids cannot collide, and Windows device names are prefixed.
+/// An already-safe key is returned unchanged, so the function is idempotent.
 pub fn safe_key(value: &str) -> String {
     if value.is_empty() {
         return "default".to_string();
+    }
+    if is_safe_key(value) {
+        return value.to_string();
     }
     let mut key: String = value
         .chars()
@@ -152,15 +202,22 @@ pub fn safe_key(value: &str) -> String {
     if key.is_empty() {
         key.push_str("default");
     }
-    key.truncate(80);
-    if key != value {
-        key.push('-');
-        key.push_str(&format!("{:016x}", fnv1a(value.as_bytes())));
+    key.truncate(63);
+    let mut result = format!("{key}-{:016x}", fnv1a(value.as_bytes()));
+    result.truncate(80);
+    if is_reserved_windows_name(value) {
+        result.insert_str(0, "x-");
     }
-    if is_reserved_windows_name(&key) {
-        key.insert_str(0, "x-");
-    }
-    key
+    result
+}
+
+fn is_safe_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 80
+        && !is_reserved_windows_name(value)
+        && value
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -192,7 +249,7 @@ fn store<'a>(state: &'a State<'_, AppState>) -> &'a TranscriptStore {
 
 /// List transcripts for one sequence.
 #[tauri::command]
-pub fn list_transcripts(state: State<'_, AppState>, sequence_id: String) -> Vec<Transcript> {
+pub fn list_transcripts(state: State<'_, AppState>, sequence_id: String) -> TranscriptList {
     store(&state).list(&sequence_id)
 }
 
