@@ -26,8 +26,11 @@ export function Button({
       disabled={disabled || loading}
       aria-busy={loading || undefined}
     >
-      {loading ? <span className="btn__spinner" aria-hidden="true" /> : leadingIcon}
-      <span>{children}</span>
+      {loading ? <span className="btn__spinner" aria-hidden="true" /> : null}
+      <span className="btn__content">
+        {!loading && leadingIcon ? leadingIcon : null}
+        {children}
+      </span>
     </button>
   );
 }

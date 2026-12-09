@@ -338,3 +338,20 @@ pub fn bundled_presets() -> Result<BundledPresets, AppError> {
 pub fn file_exists(path: String) -> bool {
     Path::new(&path).is_file()
 }
+
+/// Record the first interactive frame for the release-shell measurement.
+///
+/// The UI calls this after two animation frames. It writes epoch milliseconds
+/// to `SVARAFLOW_STARTUP_MARKER` when that variable is set; a normal launch
+/// does nothing.
+#[tauri::command]
+pub fn startup_ready() {
+    let Some(path) = std::env::var_os("SVARAFLOW_STARTUP_MARKER") else {
+        return;
+    };
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::write(path, millis.to_string());
+}

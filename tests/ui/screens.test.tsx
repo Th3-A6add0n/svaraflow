@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
 import { MockBridge, setBridge } from '../../app/ui/src/bridge';
@@ -87,6 +87,7 @@ describe('screens against the mock bridge', () => {
     expect(await card.findByText('Installed')).toBeInTheDocument();
     await user.click(card.getByRole('button', { name: 'Verify' }));
     expect(await screen.findByText(/passed its checksum/)).toBeInTheDocument();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
     await user.click(card.getByRole('button', { name: 'Delete' }));
     expect(await card.findByRole('button', { name: 'Download' })).toBeInTheDocument();
   });

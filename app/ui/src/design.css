@@ -22,6 +22,12 @@
   transform: translateY(1px);
 }
 
+.btn__content {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-8);
+}
+
 .btn:disabled {
   cursor: not-allowed;
 }
@@ -587,8 +593,8 @@
 .toast {
   position: fixed;
   right: var(--space-24);
-  bottom: calc(64px + var(--space-12));
-  z-index: 50;
+  top: calc(48px + var(--space-12));
+  z-index: 35;
   display: flex;
   align-items: center;
   gap: var(--space-12);

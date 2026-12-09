@@ -14,6 +14,7 @@ import { bridge, defaultStyle } from '../bridge';
 import { describeError } from '../errors';
 import { readTextFile } from '../file';
 import { formatDuration } from '../format';
+import { hostDifference, stateCopy } from '../strings';
 import type {
   BreakRules,
   CaptionStyle,
@@ -118,7 +119,15 @@ export function Captions({ step }: { step: 'sections' | 'language' | 'transcribi
 }
 
 function CaptionsSections() {
-  const { sequence, hosts, navigate, setCaptionDraft, notify } = useApp();
+  const {
+    sequence,
+    hosts,
+    hostConnection,
+    refreshHosts,
+    navigate,
+    setCaptionDraft,
+    notify,
+  } = useApp();
   const [scope, setScope] = useState<ScopeMode | null>(null);
   const [trackIds, setTrackIds] = useState<string[]>(
     sequence?.tracks.map((track) => track.id) ?? [],
@@ -167,6 +176,21 @@ function CaptionsSections() {
           Open Premiere Pro or DaVinci Resolve and load a sequence first.
         </Banner>
       ) : null}
+      {!sequence ? (
+        <Banner
+          kind="warning"
+          title="No sequence open"
+          action={
+            <Button variant="secondary" onClick={() => void refreshHosts()}>
+              Re-check
+            </Button>
+          }
+        >
+          {stateCopy('noSequence')}
+        </Banner>
+      ) : (
+        <p className="flow-meta">{hostDifference(hostConnection.host?.id)}</p>
+      )}
       <Card title="Scope" help="Selected clips becomes available after the range is validated.">
         <SegmentedControl<ScopeMode>
           label="Scope"
@@ -303,6 +327,7 @@ function CaptionsLanguage() {
   };
 
   const remove = async (transcript: Transcript) => {
+    if (!window.confirm(`Delete the transcript "${transcript.name}"?`)) return;
     await bridge().deleteTranscript(sequenceId, transcript.id);
     setTranscripts(await bridge().listTranscripts(sequenceId));
   };
@@ -319,7 +344,7 @@ function CaptionsLanguage() {
         </div>
       </header>
 
-      <Card title="Language" help="Auto runs detection first; Pick shows all 22 v1 entries.">
+      <Card title="Language" help="Auto asks before decoding when the mixture is ambiguous; Pick shows all 22 v1 entries.">
         <SegmentedControl<'auto' | 'pick'>
           label="Language mode"
           value={mode}
@@ -858,6 +883,7 @@ function CaptionsSettings() {
   const deleteCaptionPreset = async () => {
     const current = presets?.presets.find((preset) => preset.id === presetId);
     if (!current || current.builtin) return;
+    if (!window.confirm(`Delete the preset "${current.name}"?`)) return;
     try {
       const saved = await saveUserCaptions(
         userCaptionPresets().filter((preset) => preset.id !== presetId),

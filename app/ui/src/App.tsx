@@ -148,10 +148,17 @@ function TitleBar() {
 }
 
 function Toast() {
-  const { toast, dismissToast } = useApp();
+  const { toast, dismissToast, setToastPaused } = useApp();
   if (!toast) return null;
   return (
-    <div className={`toast toast--${toast.kind}`} role="status">
+    <div
+      className={`toast toast--${toast.kind}`}
+      role="status"
+      onMouseEnter={() => setToastPaused(true)}
+      onMouseLeave={() => setToastPaused(false)}
+      onFocus={() => setToastPaused(true)}
+      onBlur={() => setToastPaused(false)}
+    >
       <span>{toast.message}</span>
       <button
         type="button"

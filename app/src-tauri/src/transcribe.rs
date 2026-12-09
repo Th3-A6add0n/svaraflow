@@ -299,6 +299,7 @@ pub async fn transcribe_file(
     request: TranscribeRequest,
 ) -> Result<TranscribeOutcome, AppError> {
     let job_id = request.job_id.clone();
+    let load = crate::settings::load(&state.settings_path).map_err(AppError::from)?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut jobs = state
@@ -310,7 +311,6 @@ pub async fn transcribe_file(
         }
         jobs.insert(job_id.clone(), cancel.clone());
     }
-    let load = crate::settings::load(&state.settings_path).map_err(AppError::from)?;
     let backend = crate::settings::speech_backend(&load.settings);
     let threads = load.settings.compute.threads;
     let models_dir = state.models.models_dir.clone();
