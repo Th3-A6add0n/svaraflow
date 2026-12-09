@@ -383,13 +383,6 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
-/// Return the speech backend the stored settings select.
-#[tauri::command]
-pub fn configured_backend(state: State<'_, AppState>) -> Result<core_stt::Backend, AppError> {
-    let load = settings::load(&state.settings_path).map_err(AppError::from)?;
-    Ok(settings::speech_backend(&load.settings))
-}
-
 /// Decode a media file and analyse its silences.
 #[tauri::command]
 pub async fn analyze_silence_file(
@@ -457,15 +450,6 @@ pub fn flow_transcript(
     core_captions::flow(&transcript.chunks, &language, &settings, &rules).map_err(caption_error)
 }
 
-/// Parse and validate a transcript document.
-#[tauri::command]
-pub fn validate_transcript(
-    transcript: core_captions::Transcript,
-) -> Result<core_captions::Transcript, AppError> {
-    transcript.validate().map_err(caption_error)?;
-    Ok(transcript)
-}
-
 /// Write a transcript as SRT text.
 #[tauri::command]
 pub fn export_srt(transcript: core_captions::Transcript) -> Result<String, AppError> {
@@ -505,12 +489,6 @@ pub fn bundled_presets() -> Result<BundledPresets, AppError> {
         silence: crate::presets::validate_bundle(crate::presets::PresetKind::Silence, &silence)?,
         captions: crate::presets::validate_bundle(crate::presets::PresetKind::Captions, &captions)?,
     })
-}
-
-/// Return whether a path is a readable file, for file pickers and drop zones.
-#[tauri::command]
-pub fn file_exists(path: String) -> bool {
-    Path::new(&path).is_file()
 }
 
 /// Record the first interactive frame for the release-shell measurement.

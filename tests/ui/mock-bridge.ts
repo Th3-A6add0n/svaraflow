@@ -716,6 +716,10 @@ export class MockBridge implements Bridge {
     return { connected: true, host: hosts[0] };
   }
 
+  async onHostEvent(): Promise<() => void> {
+    return () => undefined;
+  }
+
   async hostSetupInfo(): Promise<{ premiereReady: string; resolveScripting: string }> {
     return {
       premiereReady: 'Restart Premiere Pro after the bridge is installed.',

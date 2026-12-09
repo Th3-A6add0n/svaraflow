@@ -856,6 +856,7 @@ function CaptionsSettings() {
   const [runBackup, setRunBackup] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [runErrorCode, setRunErrorCode] = useState<string | undefined>();
+  const [actionError, setActionError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
@@ -872,7 +873,9 @@ function CaptionsSettings() {
           ],
         };
       } catch (error) {
-        notify(`Presets could not be loaded: ${describeError(error)}`, 'error');
+        const message = `Presets could not be loaded: ${describeError(error)}`;
+        setActionError(message);
+        notify(message, 'error');
       }
       setPresets(merged);
       const defaultPreset =
@@ -916,7 +919,9 @@ function CaptionsSettings() {
       setChunks(result.chunks);
       notify(`${result.chunks.length} captions re-flowed.`, 'success');
     } catch (error) {
-      notify(`Re-flow failed: ${describeError(error)}`, 'error');
+      const message = `Re-flow failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -946,7 +951,9 @@ function CaptionsSettings() {
         'info',
       );
     } catch (error) {
-      notify(`Merge failed: ${describeError(error)}`, 'error');
+      const message = `Merge failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     } finally {
       if (sessionId) await bridge().editorClose(sessionId);
       setMergeOpen(false);
@@ -1175,6 +1182,11 @@ function CaptionsSettings() {
         ) : null}
       </header>
 
+      {actionError ? (
+        <Banner kind="error" title={COPY.captions.actionFailed}>
+          {actionError}
+        </Banner>
+      ) : null}
       {captionDraft?.gpuFallback ? (
         <Banner kind="warning" title={COPY.captions.runningOnTheCPU}>
           {stateCopy('gpuFallback')} {captionDraft.gpuFallback}

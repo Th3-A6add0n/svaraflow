@@ -81,6 +81,7 @@ export interface Bridge {
 
   detectHosts(): Promise<DetectedHost[]>;
   hostConnection(): Promise<HostConnection>;
+  onHostEvent(handler: () => void): Promise<() => void>;
   hostSetupInfo(): Promise<{ premiereReady: string; resolveScripting: string }>;
   installPremiereBridge(): Promise<void>;
   checkResolveScripting(): Promise<boolean>;
@@ -177,6 +178,11 @@ export class TauriBridge implements Bridge {
 
   async hostConnection(): Promise<HostConnection> {
     return invoke<HostConnection>('host_connection');
+  }
+
+  async onHostEvent(handler: () => void): Promise<() => void> {
+    const { listen } = await import('@tauri-apps/api/event');
+    return listen('bridge-event', () => handler());
   }
 
   async hostSetupInfo(): Promise<{ premiereReady: string; resolveScripting: string }> {
@@ -324,7 +330,7 @@ export class TauriBridge implements Bridge {
   ): Promise<TranscribeOutcome> {
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = await listen<ProgressInfo>('transcribe-progress', (event) => {
-      if (event.payload.jobId && event.payload.jobId !== request.jobId) return;
+      if (event.payload.jobId !== request.jobId) return;
       handlers.onProgress(event.payload);
     });
     try {
@@ -412,7 +418,7 @@ export class TauriBridge implements Bridge {
   ): Promise<InstalledPack> {
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = await listen<ProgressInfo>('pack-progress', (event) => {
-      if (event.payload.packId && event.payload.packId !== id) return;
+      if (event.payload.packId !== id) return;
       handlers.onProgress(event.payload);
     });
     try {
@@ -446,7 +452,7 @@ export function hasTauri(): boolean {
   return isTauri();
 }
 
-/** The bridge for this window; the mock is used only outside the desktop shell. */
+/** The bridge for this window. */
 export function bridge(): Bridge {
   if (!shared) {
     if (hasTauri()) {
@@ -466,12 +472,12 @@ export function setBridge(next: Bridge | null): void {
   shared = next;
 }
 
-/** Cancel handle for a mock long job. */
+/** Cancel handle for a long job. */
 export function noopJob(): JobHandle {
   return { cancel: () => undefined };
 }
 
-/** The default caption style used by the mock and by previews. */
+/** The default caption style used by previews and presets. */
 export function defaultStyle(): CaptionStyle {
   return structuredClone(
     (captionPresets as PresetDocuments['captions']).presets[0].value,

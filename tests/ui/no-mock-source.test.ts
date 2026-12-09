@@ -40,6 +40,14 @@ describe('rule 15: no mock implementation in the product UI', () => {
       }
     }
     expect(offenders, offenders.join('\n')).toEqual([]);
+    const imports = files(SRC).filter((path) =>
+      /from ['"][^'"]*tests\//.test(readFileSync(path, 'utf8')),
+    );
+    expect(imports).toEqual([]);
+    const storage = files(SRC).filter((path) =>
+      readFileSync(path, 'utf8').includes('localStorage'),
+    );
+    expect(storage).toEqual([]);
   });
 
   it('never names the test double in the product UI', () => {

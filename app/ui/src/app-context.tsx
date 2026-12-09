@@ -156,6 +156,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void loadSettings();
     void refreshHosts();
+    let unlisten: (() => void) | null = null;
+    void bridge()
+      .onHostEvent(() => void refreshHosts())
+      .then((stop) => {
+        unlisten = stop;
+      })
+      .catch(() => undefined);
+    return () => unlisten?.();
   }, [loadSettings, refreshHosts]);
 
   useEffect(() => {

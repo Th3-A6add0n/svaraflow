@@ -127,8 +127,14 @@ describe('Tauri command boundary', () => {
 
   it('filters both progress channels by id and unlistens in finally', () => {
     const source = readFileSync(BRIDGE, 'utf8');
+    const rust = rustSources().map((entry) => entry.text).join('\n');
+    for (const channel of ['transcribe-progress', 'pack-progress', 'bridge-event']) {
+      const emitted = rust.includes(`emit("${channel}"`) || rust.includes(`emit(\\"${channel}\\"`);
+      expect(emitted, `Rust never emits ${channel}`).toBe(true);
+    }
     expect(source).toContain("listen<ProgressInfo>('transcribe-progress'");
     expect(source).toContain("listen<ProgressInfo>('pack-progress'");
+    expect(source).toContain("listen('bridge-event'");
     expect(source).toContain('event.payload.jobId !== request.jobId');
     expect(source).toContain('event.payload.packId !== id');
     const transcribe = source.slice(source.indexOf("listen<ProgressInfo>('transcribe-progress'"));

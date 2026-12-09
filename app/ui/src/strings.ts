@@ -206,6 +206,7 @@ export const COPY = {
     transcribe: "Transcribe",
     transcriptionCancelled: "Transcription cancelled.",
     transcriptionFailed: "Transcription failed",
+    actionFailed: "Caption action failed",
     openPacks: "Open packs",
     hindiAndUrduNeedTheIndic: "Hindi and Urdu need the Indic pack (about 300 MB, planned for T6). The Packs screen lists what is available.",
     detecting: "Detecting",

@@ -433,3 +433,26 @@ fn open_apply_close_use_the_unmanaged_session_store() {
     close_session(&store, &view.session_id).expect("close");
     assert!(apply_session(&store, &view.session_id, EditorCommand::Undo).is_err());
 }
+
+#[test]
+fn the_app_command_mapping_matches_the_shared_parity_fixture() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/editor/parity.json");
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
+    let transcript: core_captions::Transcript =
+        serde_json::from_value(value["transcript"].clone()).expect("transcript");
+    let commands: Vec<EditorCommand> =
+        serde_json::from_value(value["commands"].clone()).expect("commands");
+    let expected: Vec<usize> =
+        serde_json::from_value(value["expected"]["changed"].clone()).expect("changed");
+    let store = EditorStore::new();
+    let view = open_session(&store, transcript).expect("open");
+    let mut changed = Vec::new();
+    for command in commands {
+        let next = apply_session(&store, &view.session_id, command).expect("apply");
+        changed.push(next.changed);
+    }
+    assert_eq!(changed, expected);
+    close_session(&store, &view.session_id).expect("close");
+}

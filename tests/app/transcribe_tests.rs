@@ -204,17 +204,20 @@ fn a_missing_pack_stops_before_the_audio_is_decoded() {
         audio_path: "this-audio-does-not-exist.wav".to_string(),
         ..sample_request()
     };
+    let mut events = Vec::new();
     let error = transcribe_job(
         &request,
         &dir,
         &store,
         Backend::Cpu,
         None,
-        &mut |_| {},
+        &mut |event| events.push(event),
         &AtomicBool::new(false),
     )
     .expect_err("missing pack");
     assert_eq!(error.code, "pack_missing");
+    assert!(!events.is_empty());
+    assert!(events.iter().all(|event| event.job_id == "job-1"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

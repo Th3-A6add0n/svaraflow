@@ -351,7 +351,7 @@ pub fn transcribe_job(
     let pack = pack_for(&request.pack_id, &request.language)?;
     let rules = break_rules_for(&request.language)?;
     progress(TranscribeProgressInfo {
-        job_id: String::new(),
+        job_id: request.job_id.clone(),
         stage: "setup".to_string(),
         percent: 2,
         message: "Checking the installed model".to_string(),
@@ -378,7 +378,7 @@ pub fn transcribe_job(
 
     let (pcm, offset_ms) = caption_pcm(&request.audio_path, &request.clips, request.range)?;
     progress(TranscribeProgressInfo {
-        job_id: String::new(),
+        job_id: request.job_id.clone(),
         stage: "setup".to_string(),
         percent: 4,
         message: "Loading the speech model".to_string(),
@@ -404,7 +404,7 @@ pub fn transcribe_job(
     .map_err(stt_error)?;
     let info = engine.model_info().clone();
     progress(TranscribeProgressInfo {
-        job_id: String::new(),
+        job_id: request.job_id.clone(),
         stage: "loading".to_string(),
         percent: 6,
         message: format!("Model ready on {}", backend_label(info.backend)),

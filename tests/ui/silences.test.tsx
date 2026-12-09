@@ -187,6 +187,16 @@ describe('Silences flow', () => {
   it('sends timeline-absolute removals for a scope that starts at five seconds', async () => {
     class RecordingBridge extends MockBridge {
       cuts: Range[][] = [];
+      analyses: Range[][] = [];
+      override async analyzeSilenceMap(
+        clips: Parameters<MockBridge['analyzeSilenceMap']>[0],
+        range: Range,
+        settings: Parameters<MockBridge['analyzeSilenceMap']>[2],
+      ) {
+        const result = await super.analyzeSilenceMap(clips, range, settings);
+        this.analyses.push(result.remove);
+        return result;
+      }
       async cutApply(
         backupId: string,
         ranges: Range[],
@@ -209,9 +219,9 @@ describe('Silences flow', () => {
     await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 });
     expect(bridge.cuts).toHaveLength(1);
     expect(bridge.cuts[0].length).toBeGreaterThan(0);
-    for (const range of bridge.cuts[0]) {
-      expect(range.startMs).toBeGreaterThanOrEqual(5_000);
-    }
+    expect(bridge.analyses[0].length).toBeGreaterThan(0);
+    expect(bridge.cuts[0][0].startMs).toBe(bridge.analyses[0][0].startMs + 5_000);
+    expect(bridge.cuts[0][0].endMs).toBe(bridge.analyses[0][0].endMs + 5_000);
   }, 15_000);
 
   it('clears the result and keeps Cut disabled when analysis fails', async () => {

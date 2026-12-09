@@ -46,6 +46,7 @@ describe('Tauri command names and arguments', () => {
     });
     const onProgress = vi.fn();
     invokeMock.mockImplementationOnce(async () => {
+      listener?.({ payload: { jobId: '', stage: 'setup', percent: 2 } });
       listener?.({ payload: { jobId: 'other', stage: 'decoding', percent: 10 } });
       listener?.({ payload: { jobId: 'job-7', stage: 'decoding', percent: 40 } });
       return { transcript: {}, backend: 'cpu' } as never;
@@ -71,6 +72,17 @@ describe('Tauri command names and arguments', () => {
       sessionId: 'editor-1',
       command: { kind: 'split', chunkId: 'c1', wordIndex: 1 },
     });
+  });
+
+  it('unlistens when a command rejects', async () => {
+    const bridge = new TauriBridge();
+    const unlisten = vi.fn();
+    listenMock.mockResolvedValue(() => unlisten());
+    invokeMock.mockRejectedValueOnce(new Error('offline') as never);
+    await expect(
+      bridge.downloadPack('hinglish', { onProgress: () => undefined }),
+    ).rejects.toThrow('offline');
+    expect(unlisten).toHaveBeenCalledOnce();
   });
 
   it('sends all fifteen editor variants on the wire', async () => {
@@ -111,6 +123,7 @@ describe('Tauri command names and arguments', () => {
     });
     const onProgress = vi.fn();
     invokeMock.mockImplementationOnce(async () => {
+      listener?.({ payload: { packId: '', stage: 'downloading', percent: 1 } });
       listener?.({ payload: { packId: 'global', stage: 'downloading', percent: 5 } });
       listener?.({ payload: { packId: 'hinglish', stage: 'downloading', percent: 55 } });
       return { id: 'hinglish', state: 'installed', bytes: 1, totalBytes: 1 } as never;
@@ -206,11 +219,14 @@ describe('Tauri command names and arguments', () => {
   it('returns a new asset URL for each render so a stale file cannot be cached', async () => {
     const drive = String.fromCharCode(67) + ':';
     const bridge = new TauriBridge();
-    invokeMock.mockResolvedValueOnce(`${drive}/data/preview-1.wav` as never);
+    invokeMock.mockResolvedValue(`${drive}/data/preview.wav` as never);
+    const now = vi.spyOn(Date, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(2_000);
     const first = await bridge.playbackUrl([], { startMs: 0, endMs: 1000 });
-    invokeMock.mockResolvedValueOnce(`${drive}/data/preview-2.wav` as never);
     const second = await bridge.playbackUrl([], { startMs: 0, endMs: 1000 });
+    now.mockRestore();
     expect(first).not.toBe(second);
+    expect(first).toContain('preview.wav?v=1000');
+    expect(second).toContain('preview.wav?v=2000');
     expect(first).toMatch(/\?v=\d+$/);
     expect(second).toMatch(/\?v=\d+$/);
   });
