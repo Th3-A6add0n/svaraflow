@@ -15,3 +15,4 @@ folder and is not on this list, or if a whitelisted file does not point its
 | File | Reason |
 |---|---|
 | `app/src-tauri/src/settings.rs` | Tests the per-user settings JSON, atomic write and schema migration through the private module. |
+| `app/src-tauri/src/models.rs` | Tests the catalog, model-folder resolver, local-server download, checksum, cancellation and installed state through the private module. |
