@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "packs": [
+    {
+      "id": "hinglish",
+      "name": "Hinglish",
+      "kind": "speech",
+      "engine": "whisper_cpp",
+      "files": [
+        {
+          "url": "https://huggingface.co/AUTHOR_HF_REPO/resolve/main/ggml-hinglish-apex-q8_0.bin",
+          "size": 874188075,
+          "sha256": "bef6d9d571e9e7bd3cd2ebba8b2d5c9cc4731e210d6750ae6a9c621a87e60d4c"
+        }
+      ],
+      "license": {
+        "name": "Apache-2.0",
+        "text": "Oriserve Whisper-Hindi2Hinglish-Apex weights, Apache-2.0. The GGML conversion is a derived copy of those weights and is redistributed here with the licence notice; it is not the original PyTorch release.",
+        "url": "https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex"
+      },
+      "attribution": "Oriserve Whisper-Hindi2Hinglish-Apex; GGML conversion by Marquestra",
+      "languages": ["hinglish", "hi", "en"],
+      "minimumHardware": { "ramMb": 4096, "vramMb": 2048, "diskMb": 900 },
+      "default": true
+    },
+    {
+      "id": "global",
+      "name": "Global",
+      "kind": "speech",
+      "engine": "whisper_cpp",
+      "files": [
+        {
+          "url": "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q8_0.bin",
+          "size": 874188075,
+          "sha256": "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1"
+        }
+      ],
+      "license": {
+        "name": "MIT",
+        "text": "OpenAI Whisper large-v3-turbo weights, MIT. GGML conversion by the whisper.cpp project.",
+        "url": "https://huggingface.co/ggerganov/whisper.cpp"
+      },
+      "attribution": "OpenAI Whisper large-v3-turbo, GGML conversion by ggerganov/whisper.cpp",
+      "languages": ["en", "es", "fr", "de", "it", "pt", "ru", "ar", "vi", "th", "ja", "zh", "ko"],
+      "minimumHardware": { "ramMb": 4096, "vramMb": 2048, "diskMb": 900 },
+      "default": false
+    },
+    {
+      "id": "silero-v6",
+      "name": "Speech detector",
+      "kind": "vad",
+      "engine": "onnx_runtime",
+      "files": [
+        {
+          "url": "https://raw.githubusercontent.com/snakers4/silero-vad/v6.3/src/silero_vad/data/silero_vad.onnx",
+          "size": 2204103,
+          "sha256": "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31"
+        }
+      ],
+      "license": {
+        "name": "MIT",
+        "text": "Silero VAD v6.3, MIT (snakers4/silero-vad).",
+        "url": "https://github.com/snakers4/silero-vad"
+      },
+      "attribution": "Silero VAD v6.3 by Silero",
+      "languages": ["shared"],
+      "minimumHardware": { "ramMb": 1024, "diskMb": 4 },
+      "default": false
+    }
+  ]
+}

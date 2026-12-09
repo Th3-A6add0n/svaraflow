@@ -11,6 +11,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 
 import silencePresets from '../../../assets/presets/silence.json';
 import captionPresets from '../../../assets/presets/captions.json';
+import packCatalog from '../../../assets/packs.json';
 import type {
   AppInfo,
   AudioMap,
@@ -102,6 +103,7 @@ export interface Bridge {
   listPacks(): Promise<PackManifest[]>;
   installedPacks(): Promise<InstalledPack[]>;
   downloadPack(id: string, handlers: PackDownloadHandlers): Promise<InstalledPack>;
+  cancelPack(id: string): Promise<void>;
   deletePack(id: string): Promise<void>;
   verifyPack(id: string): Promise<boolean>;
 }
@@ -141,57 +143,8 @@ function defaultSettings(): Settings {
   };
 }
 
-/** The mock packs shown by the wizard and the packs screen. */
-export const MOCK_PACKS: PackManifest[] = [
-  {
-    id: 'hinglish',
-    name: 'Hinglish',
-    kind: 'speech',
-    engine: 'whisper_cpp',
-    files: [{ url: 'https://example.com/apex-q8.gguf', size: 916_455_424, sha256: '0'.repeat(64) }],
-    license: { name: 'MIT', text: 'Model weights by Oriserve, converted to GGUF.' },
-    attribution: 'Oriserve Whisper-Hindi2Hinglish-Apex',
-    languages: ['hinglish'],
-    minimumHardware: { ramMb: 4096, vramMb: 2048, diskMb: 900 },
-    default: true,
-  },
-  {
-    id: 'global',
-    name: 'Global',
-    kind: 'speech',
-    engine: 'whisper_cpp',
-    files: [{ url: 'https://example.com/turbo-q8.gguf', size: 916_455_424, sha256: '1'.repeat(64) }],
-    license: { name: 'MIT', text: 'OpenAI Whisper large-v3-turbo weights.' },
-    attribution: 'OpenAI Whisper large-v3-turbo',
-    languages: ['en', 'es', 'fr', 'de', 'it', 'pt', 'ru', 'ar', 'vi', 'th', 'ja', 'zh', 'ko'],
-    minimumHardware: { ramMb: 4096, vramMb: 2048, diskMb: 900 },
-    default: true,
-  },
-  {
-    id: 'indic',
-    name: 'Indic',
-    kind: 'speech',
-    engine: 'onnx_runtime',
-    files: [{ url: 'https://example.com/indic.onnx', size: 640_000_000, sha256: '2'.repeat(64) }],
-    license: { name: 'MIT', text: 'AI4Bharat IndicConformer 600M CTC export.' },
-    attribution: 'AI4Bharat IndicConformer',
-    languages: ['hi', 'te', 'ta', 'ml', 'kn', 'bn', 'mr', 'ur'],
-    minimumHardware: { ramMb: 8192, vramMb: 4096, diskMb: 700 },
-    default: false,
-  },
-  {
-    id: 'silero-v6',
-    name: 'Speech detector',
-    kind: 'vad',
-    engine: 'onnx_runtime',
-    files: [{ url: 'https://example.com/silero_v6.onnx', size: 2_200_000, sha256: '3'.repeat(64) }],
-    license: { name: 'MIT', text: 'Silero VAD v6.' },
-    attribution: 'Silero VAD',
-    languages: [],
-    minimumHardware: { ramMb: 1024, diskMb: 4 },
-    default: true,
-  },
-];
+/** The shipped pack catalog; the mock uses the same data as the app. */
+export const MOCK_PACKS: PackManifest[] = (packCatalog as { packs: PackManifest[] }).packs;
 
 function mockDbFrames(): number[] {
   const frames: number[] = [];
@@ -430,6 +383,7 @@ function mockFlow(
 /** Deterministic browser implementation of the bridge. */
 export class MockBridge implements Bridge {
   private readonly instant: boolean;
+  private readonly cancelled = new Set<string>();
 
   constructor(options: { instant?: boolean } = {}) {
     this.instant = options.instant ?? false;
@@ -735,6 +689,10 @@ export class MockBridge implements Bridge {
     if (!pack) throw new Error(`unknown pack ${id}`);
     const total = pack.files.reduce((sum, file) => sum + file.size, 0);
     for (const percent of [5, 24, 51, 78, 96, 100]) {
+      if (this.cancelled.has(id)) {
+        this.cancelled.delete(id);
+        throw new Error('download_cancelled');
+      }
       handlers.onProgress({
         stage: percent === 100 ? 'verifying' : 'downloading',
         percent,
@@ -747,10 +705,15 @@ export class MockBridge implements Bridge {
         await new Promise((resolve) => setTimeout(resolve, 25));
       }
     }
+    this.cancelled.delete(id);
     const installed = readJson<string[]>('svaraflow.packs', []);
     if (!installed.includes(id)) installed.push(id);
     writeJson('svaraflow.packs', installed);
     return { id, state: 'installed', bytes: total, totalBytes: total };
+  }
+
+  async cancelPack(id: string): Promise<void> {
+    this.cancelled.add(id);
   }
 
   async deletePack(id: string): Promise<void> {
@@ -947,6 +910,10 @@ export class TauriBridge implements Bridge {
 
   async deletePack(id: string): Promise<void> {
     await invoke('delete_pack', { id });
+  }
+
+  async cancelPack(id: string): Promise<void> {
+    await invoke('cancel_pack_download', { id });
   }
 
   async verifyPack(id: string): Promise<boolean> {

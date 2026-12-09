@@ -495,6 +495,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-models"
+version = "0.1.0"
+dependencies = [
+ "fs4",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "ureq",
+]
+
+[[package]]
 name = "core-stt"
 version = "0.1.0"
 dependencies = [
@@ -1004,6 +1017,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "fs4"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ef21c1191fc66f6f0b6d38ce4b22d589e42980abb4e27bb6c94e4ff4076d5a"
+dependencies = [
+ "rustix",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3442,6 +3465,7 @@ dependencies = [
  "core-audio",
  "core-captions",
  "core-host",
+ "core-models",
  "core-stt",
  "serde",
  "serde_json",
