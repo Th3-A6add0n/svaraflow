@@ -17,6 +17,7 @@ import { bridge } from '../bridge';
 import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
+import { hostDifference, stateCopy } from '../strings';
 import type {
   ClipSpec,
   Preset,
@@ -72,6 +73,8 @@ function SectionsStep() {
   const {
     sequence,
     hosts,
+    hostConnection,
+    refreshHosts,
     notify,
     navigate,
     setSilenceSelection,
@@ -142,6 +145,21 @@ function SectionsStep() {
           Open Premiere Pro or DaVinci Resolve and load a sequence first.
         </Banner>
       ) : null}
+      {!sequence ? (
+        <Banner
+          kind="warning"
+          title="No sequence open"
+          action={
+            <Button variant="secondary" onClick={() => void refreshHosts()}>
+              Re-check
+            </Button>
+          }
+        >
+          {stateCopy('noSequence')}
+        </Banner>
+      ) : (
+        <p className="flow-meta">{hostDifference(hostConnection.host?.id)}</p>
+      )}
 
       <Card title="Scope" help="The scope decides which time ranges are analysed.">
         <SegmentedControl<ScopeMode>

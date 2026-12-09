@@ -1,6 +1,8 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
+import { invoke } from '@tauri-apps/api/core';
 import App from './App';
+import { hasTauri } from './bridge';
 import './tokens.css';
 import './app.css';
 import './design.css';
@@ -9,6 +11,15 @@ import './screens.css';
 const container = document.getElementById('root');
 if (!container) {
   throw new Error('Root element not found');
+}
+
+function markInteractive() {
+  if (!hasTauri()) return;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      void invoke('startup_ready');
+    });
+  });
 }
 
 async function start() {
@@ -35,6 +46,7 @@ async function start() {
       <App />
     </StrictMode>,
   );
+  markInteractive();
 }
 
 void start();

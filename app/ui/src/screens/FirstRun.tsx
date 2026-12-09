@@ -13,6 +13,10 @@ import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { describeError } from '../errors';
 import { formatBytes } from '../format';
+import {
+  HOST_STATUS_KIND as STATUS_KIND,
+  HOST_STATUS_LABEL as STATUS_LABEL,
+} from '../strings';
 import type {
   DetectedHost,
   HostStatus,
@@ -37,20 +41,6 @@ const STEPS = [
   { id: 'models', label: 'Models' },
   { id: 'done', label: 'Done' },
 ];
-
-const STATUS_LABEL: Record<HostStatus, string> = {
-  ready: 'Ready',
-  needsSetup: 'Needs setup',
-  untested: 'Untested',
-  unsupported: 'Unsupported',
-};
-
-const STATUS_KIND = {
-  ready: 'success',
-  needsSetup: 'warning',
-  untested: 'warning',
-  unsupported: 'error',
-} as const;
 
 function HostRow({ host }: { host: DetectedHost }) {
   return (

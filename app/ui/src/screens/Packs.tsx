@@ -58,6 +58,9 @@ export function Packs() {
   };
 
   const remove = async (pack: PackManifest) => {
+    if (!window.confirm(`Delete the ${pack.name} pack? Downloading it again needs the network.`)) {
+      return;
+    }
     setBusy(pack.id);
     try {
       await bridge().deletePack(pack.id);

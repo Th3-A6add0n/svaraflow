@@ -4,7 +4,8 @@ import { FolderOpen, RotateCcw, Wand2 } from 'lucide-react';
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { readTextFile } from '../file';
-import type { AppInfo, HostStatus, InstalledPack, Settings as SettingsValue } from '../types';
+import { HOST_STATUS_LABEL as STATUS_LABEL } from '../strings';
+import type { AppInfo, InstalledPack, Settings as SettingsValue } from '../types';
 import {
   Banner,
   Button,
@@ -15,13 +16,6 @@ import {
   TextField,
   Toggle,
 } from '../ui';
-
-const STATUS_LABEL: Record<HostStatus, string> = {
-  ready: 'Ready',
-  needsSetup: 'Needs setup',
-  untested: 'Untested',
-  unsupported: 'Unsupported',
-};
 
 export function Settings() {
   const { settings, saveSettings, reloadSettings, navigate, notify, hosts, reduceMotion } =

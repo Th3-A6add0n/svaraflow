@@ -87,6 +87,7 @@ pub fn run() {
             commands::import_srt,
             commands::bundled_presets,
             commands::file_exists,
+            commands::startup_ready,
             models::list_packs,
             models::installed_packs,
             models::download_pack,

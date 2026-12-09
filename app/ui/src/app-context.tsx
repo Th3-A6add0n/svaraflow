@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -66,6 +65,8 @@ interface AppContextValue {
   toast: Toast | null;
   notify: (message: string, kind?: ToastKind) => void;
   dismissToast: () => void;
+  toastPaused: boolean;
+  setToastPaused: (paused: boolean) => void;
   reduceMotion: boolean;
   setReduceMotion: (value: boolean) => void;
 }
@@ -90,31 +91,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
   } | null>(null);
   const [captionDraft, setCaptionDraft] = useState<CaptionDraft | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [toastPaused, setToastPaused] = useState(false);
   const [reduceMotion, setReduceMotionState] = useState(false);
-  const toastTimer = useRef<number | null>(null);
 
   const dismissToast = useCallback(() => {
-    if (toastTimer.current !== null) {
-      window.clearTimeout(toastTimer.current);
-      toastTimer.current = null;
-    }
+    setToastPaused(false);
     setToast(null);
   }, []);
 
   const notify = useCallback(
     (message: string, kind: ToastKind = 'info') => {
-      if (toastTimer.current !== null) {
-        window.clearTimeout(toastTimer.current);
-      }
-      const next = { id: Date.now(), message, kind };
-      setToast(next);
-      toastTimer.current = window.setTimeout(() => {
-        setToast(null);
-        toastTimer.current = null;
-      }, 4000);
+      setToastPaused(false);
+      setToast({ id: Date.now(), message, kind });
     },
     [],
   );
+
+  useEffect(() => {
+    if (!toast || toastPaused) return;
+    const timer = window.setTimeout(() => {
+      setToast(null);
+    }, 4000);
+    return () => window.clearTimeout(timer);
+  }, [toast, toastPaused]);
 
   const loadSettings = useCallback(async () => {
     const loaded = await bridge().settingsLoad();
@@ -149,11 +148,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void loadSettings();
     void refreshHosts();
-    return () => {
-      if (toastTimer.current !== null) {
-        window.clearTimeout(toastTimer.current);
-      }
-    };
   }, [loadSettings, refreshHosts]);
 
   useEffect(() => {
@@ -219,6 +213,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       notify,
       dismissToast,
+      toastPaused,
+      setToastPaused,
       reduceMotion,
       setReduceMotion,
     }),
@@ -242,6 +238,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toast,
       notify,
       dismissToast,
+      toastPaused,
       reduceMotion,
       setReduceMotion,
     ],
