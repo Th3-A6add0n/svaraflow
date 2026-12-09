@@ -146,6 +146,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       } catch {
         setSequence(null);
       }
+    } else {
+      setSequence(null);
+      setSilenceSelection(null);
+      setCaptionDraft(null);
     }
   }, []);
 

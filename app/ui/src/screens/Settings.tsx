@@ -4,7 +4,7 @@ import { FolderOpen, RotateCcw, Wand2 } from 'lucide-react';
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { readTextFile } from '../file';
-import { HOST_STATUS_LABEL as STATUS_LABEL } from '../strings';
+import { COPY, HOST_STATUS_LABEL as STATUS_LABEL } from '../strings';
 import type { AppInfo, InstalledPack, PresetBundle, Settings as SettingsValue } from '../types';
 import {
   Banner,
@@ -36,7 +36,7 @@ export function Settings() {
   if (!draft) {
     return (
       <main className="content">
-        <p className="page-subtitle">Loading settings…</p>
+        <p className="page-subtitle">{COPY.settings.loadingSettings}</p>
       </main>
     );
   }
@@ -47,11 +47,11 @@ export function Settings() {
   };
 
   const reset = async () => {
-    if (!window.confirm('Reset every setting to its default?')) return;
+    if (!window.confirm(COPY.settings.resetEverySettingToItsDefault)) return;
     const next = await bridge().settingsReset();
     setDraft(next);
     await reloadSettings();
-    notify('Settings were reset to the defaults.', 'info');
+    notify(COPY.settings.settingsWereResetToTheDefaults, 'info');
   };
 
   const saveMerged = async (
@@ -73,23 +73,21 @@ export function Settings() {
     <main className="content settings">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Settings</h1>
+          <h1 className="page-title">{COPY.settings.settings}</h1>
           <p className="page-subtitle">
-            Preferences are stored per user on this machine. No account is
-            needed.
-          </p>
+            {COPY.settings.preferencesAreStoredPerUserOn}</p>
         </div>
       </header>
 
-      <Card title="Compute" help="Auto uses the GPU when this build has one, then falls back to the CPU.">
+      <Card title={COPY.settings.compute} help={COPY.settings.autoUsesTheGPUWhenThis}>
         <div className="settings__grid">
           <Select
-            label="Backend"
+            label={COPY.settings.backend}
             value={draft.compute.backend}
             options={[
-              { value: 'auto', label: 'Auto' },
-              { value: 'gpu', label: 'GPU' },
-              { value: 'cpu', label: 'CPU' },
+              { value: 'auto', label: COPY.settings.auto },
+              { value: 'gpu', label: COPY.settings.gPU },
+              { value: 'cpu', label: COPY.settings.cPU },
             ]}
             onChange={(backend) =>
               void patch({
@@ -99,7 +97,7 @@ export function Settings() {
             }
           />
           <NumberField
-            label="Threads"
+            label={COPY.settings.threads}
             value={draft.compute.threads ?? 0}
             min={0}
             max={64}
@@ -109,59 +107,57 @@ export function Settings() {
                 compute: { ...draft.compute, threads: threads > 0 ? threads : undefined },
               })
             }
-            help="0 lets the engine choose."
+            help={COPY.settings.copy8}
           />
         </div>
       </Card>
 
       <Card
-        title="Models"
-        help="Installed packs can be deleted or verified without losing settings."
+        title={COPY.settings.models}
+        help={COPY.settings.installedPacksCanBeDeletedOr}
         actions={
           <Button variant="secondary" onClick={() => navigate('packs')}>
-            Manage packs
-          </Button>
+            {COPY.settings.managePacks}</Button>
         }
       >
         <Toggle
-          label="Download recommended packs during first run"
+          label={COPY.settings.downloadRecommendedPacksDuringFirstRun}
           checked={draft.models.autoDownload}
           onChange={(autoDownload) =>
             void patch({ ...draft, models: { ...draft.models, autoDownload } })
           }
         />
         <p className="settings__meta">
-          Installed packs:{' '}
+          {COPY.settings.installedPacks}{' '}
           {packs.filter((pack) => pack.state === 'installed').map((pack) => pack.id).join(', ') ||
             'none'}
         </p>
       </Card>
 
-      <Card title="Appearance and motion">
+      <Card title={COPY.settings.appearanceAndMotion}>
         <Toggle
-          label="Reduce motion"
+          label={COPY.settings.reduceMotion}
           checked={draft.reduceMotion}
           onChange={(value) => void patch({ ...draft, reduceMotion: value })}
-          help="Follows the operating system when this is off."
+          help={COPY.settings.followsTheOperatingSystemWhenThis}
         />
         <p className="settings__meta">
-          Current mode: {reduceMotion ? 'reduced motion' : 'full motion'}
+          {COPY.settings.currentMode}{reduceMotion ? COPY.settings.reducedMotion : COPY.settings.fullMotion}
         </p>
       </Card>
 
-      <Card title="Presets" help="Presets are plain JSON files and can be shared with other editors.">
+      <Card title={COPY.settings.presets} help={COPY.settings.presetsArePlainJSONFilesAnd}>
         <p className="settings__meta">
-          User presets are stored in <code>{info?.presetsFolder ?? 'the app data folder'}</code>.
+          {COPY.settings.userPresetsAreStoredIn}<code>{info?.presetsFolder ?? COPY.settings.theApplicationDataFolder}</code>.
         </p>
         <div className="settings__actions">
           <label className="btn btn--secondary">
             <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
-            Import preset bundle
-            <input
+            {COPY.settings.importPresetBundle}<input
               type="file"
               className="sr-only"
               accept="application/json,.json"
-              aria-label="Import preset bundle"
+              aria-label={COPY.settings.importPresetBundle}
               onChange={async (event) => {
                 const file = event.target.files?.[0];
                 event.target.value = '';
@@ -189,7 +185,7 @@ export function Settings() {
                     );
                     await saveMerged('captions', imported);
                   }
-                  notify('Preset bundle imported.', 'success');
+                  notify(COPY.settings.presetBundleImported, 'success');
                 } catch (error) {
                   notify(`Preset import failed: ${String(error)}`, 'error');
                 }
@@ -211,7 +207,7 @@ export function Settings() {
                     parts.push(`"captions":${await bridge().presetExport('captions', captions)}`);
                   }
                   if (parts.length === 0) {
-                    notify('There are no user presets to export yet.', 'info');
+                    notify(COPY.settings.thereAreNoUserPresetsTo, 'info');
                     return;
                   }
                   const blob = new Blob([`{${parts.join(',')}}`], {
@@ -229,14 +225,13 @@ export function Settings() {
               })();
             }}
           >
-            Export all presets
-          </Button>
+            {COPY.settings.exportAllPresets}</Button>
         </div>
       </Card>
 
-      <Card title="Hosts" help="Status comes from the read-only host scan and assets/hosts.json.">
+      <Card title={COPY.settings.hosts} help={COPY.settings.statusComesFromTheReadOnly}>
         {hosts.length === 0 ? (
-          <Banner kind="warning">No tested host was found on this machine.</Banner>
+          <Banner kind="warning">{COPY.settings.noTestedHostWasFoundOn}</Banner>
         ) : (
           <ul className="settings__hosts">
             {hosts.map((host) => (
@@ -249,47 +244,43 @@ export function Settings() {
         )}
         <Button variant="secondary" onClick={() => navigate('first-run')}>
           <Wand2 size={16} strokeWidth={1.75} aria-hidden="true" />
-          Run the first-run wizard again
-        </Button>
+          {COPY.settings.runTheFirstRunWizardAgain}</Button>
       </Card>
 
-      <Card title="About">
+      <Card title={COPY.settings.about}>
         <p className="settings__meta">
-          SvaraFlow {info?.version ?? ''} · MIT licence · {info?.platform ?? ''}
+          {COPY.settings.svaraFlow}{info?.version ?? ''} {COPY.settings.mITLicence}{info?.platform ?? ''}
         </p>
         <p className="settings__meta">
-          Settings file: <code>{info?.settingsPath ?? ''}</code>
+          {COPY.settings.settingsFile}<code>{info?.settingsPath ?? ''}</code>
         </p>
         <div className="settings__actions">
           <Button variant="secondary" onClick={() => setLicencesOpen(true)}>
-            Open-source licences
-          </Button>
+            {COPY.settings.openSourceLicences}</Button>
           <Button variant="secondary" onClick={() => void patch({ ...draft, updateCheck: !draft.updateCheck })}>
-            Update check: {draft.updateCheck ? 'on' : 'off'}
+            {COPY.settings.updateCheck}{draft.updateCheck ? 'on' : 'off'}
           </Button>
           <Button variant="danger" onClick={() => void reset()}>
             <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
-            Reset settings
-          </Button>
+            {COPY.settings.resetSettings}</Button>
         </div>
       </Card>
 
       <Modal
         open={licencesOpen}
-        title="Open-source licences"
+        title={COPY.settings.openSourceLicences}
         onRequestClose={() => setLicencesOpen(false)}
         footer={
           <Button variant="primary" onClick={() => setLicencesOpen(false)}>
-            Close
-          </Button>
+            {COPY.settings.close}</Button>
         }
       >
         <div className="licence-list">
-          <p><strong>SvaraFlow</strong> — MIT, copyright Th3 A6add0n.</p>
-          <p><strong>Lucide icons</strong> — ISC.</p>
-          <p><strong>Tauri</strong> — MIT or Apache-2.0.</p>
-          <p><strong>Symphonia, Rubato, whisper.cpp, ONNX Runtime</strong> — their own licences ship with the binary notices.</p>
-          <p>Model packs are separate downloads with their own licence screens.</p>
+          <p><strong>{COPY.settings.svaraFlow2}</strong> {COPY.settings.mITCopyrightTh3A6add0n}</p>
+          <p><strong>{COPY.settings.lucideIcons}</strong> {COPY.settings.iSC}</p>
+          <p><strong>{COPY.settings.tauri}</strong> {COPY.settings.mITOrApache20}</p>
+          <p><strong>{COPY.settings.symphoniaRubatoWhisperCppONNXRuntime}</strong> {COPY.settings.theirOwnLicencesShipWithThe}</p>
+          <p>{COPY.settings.modelPacksAreSeparateDownloadsWith}</p>
         </div>
       </Modal>
     </main>

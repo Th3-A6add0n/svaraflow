@@ -21,6 +21,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   audio_decode: 'The audio could not be decoded. Check the file and try again.',
   transcript_invalid: 'The transcript is not valid. Fix the highlighted word or chunk and try again.',
   preset_invalid: 'The preset file is not valid. Import a preset exported by SvaraFlow.',
+  preset_kind: 'That preset file belongs to the other tool. Import a matching preset.',
+  preset_read: 'The preset file could not be read. Check the folder permissions.',
+  preset_version: 'The preset comes from a newer build. Update SvaraFlow.',
+  preset_write: 'The preset could not be saved. Check the folder permissions.',
   worker_failed: 'The background worker stopped. Try again.',
   settings_read: 'The settings file could not be read. Defaults are in use.',
   settings_write: 'The settings file could not be saved. Check the folder permissions.',
@@ -34,6 +38,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   pack_size: 'The model file has the wrong size. Download the pack again.',
   pack_delete: 'The model file could not be deleted. Close any program using it and try again.',
   pack_verify: 'The model file could not be read for verification. Download the pack again.',
+  pack_license: 'The model licence notice could not be written. Check the data folder permissions.',
   pack_catalog: 'The language pack catalog is not valid. Reinstall the app.',
   pack_unknown: 'That language pack is not in this build.',
   pack_unsupported: 'That language pack is not available in this build yet.',
@@ -46,6 +51,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   download_busy: 'That pack is already downloading.',
   disk_full: 'There is not enough disk space for this download.',
   transcribe_cancelled: 'The transcription was cancelled.',
+  srt_invalid: 'The SRT file is not valid. Check its cue numbers and timecodes.',
+  editor_missing: 'The editor session expired. Reopen the transcript and try again.',
+  host_setup_unavailable: 'Host setup is not available in this build.',
+  playback_write: 'The preview audio could not be written. Check the data folder permissions.',
   job_busy: 'That job is already running.',
   transcript_missing: 'That transcript is no longer on disk. Choose another one.',
   transcript_write: 'The transcript could not be saved. Check the data folder permissions.',
@@ -63,6 +72,18 @@ export const ERROR_MESSAGES: Record<string, string> = {
 
 export function errorMessage(code: string, fallback?: string): string {
   return ERROR_MESSAGES[code] ?? fallback ?? `Something went wrong (${code}).`;
+}
+
+/** True when a run stopped because a model pack is missing or damaged. */
+export function isPackError(code?: string): boolean {
+  return (
+    code === 'pack_missing' ||
+    code === 'pack_checksum' ||
+    code === 'pack_size' ||
+    code === 'pack_verify' ||
+    code === 'pack_invalid' ||
+    code === 'vad_failed'
+  );
 }
 
 export function describeError(error: unknown): string {

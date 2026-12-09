@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { useState } from 'react';
 import { fireEvent, render, screen, waitFor, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -177,6 +178,11 @@ describe('controls', () => {
     screen.getByRole('radio', { name: 'Entire timeline' }).focus();
     await user.keyboard('{ArrowRight}');
     expect(onChange).toHaveBeenCalledWith('inout');
+    expect(screen.getByRole('radio', { name: 'In/Out points' })).toHaveFocus();
+    await user.keyboard('{End}');
+    expect(screen.getByRole('radio', { name: 'Selected clips' })).toHaveFocus();
+    await user.keyboard('{Home}');
+    expect(screen.getByRole('radio', { name: 'Entire timeline' })).toHaveFocus();
   });
 
   it('searchable list filters, selects and handles no matches', async () => {
@@ -278,24 +284,33 @@ describe('structure', () => {
 
   it('tabs move with the arrow keys and expose selection', async () => {
     const user = userEvent.setup();
-    const onChange = vi.fn();
-    render(
-      <Tabs
-        tabs={[
-          { id: 'font', label: 'Font' },
-          { id: 'outline', label: 'Outline' },
-        ]}
-        active="font"
-        onChange={onChange}
-      />,
-    );
+    function Harness() {
+      const [active, setActive] = useState('font');
+      return (
+        <Tabs
+          tabs={[
+            { id: 'font', label: 'Font' },
+            { id: 'outline', label: 'Outline' },
+          ]}
+          active={active}
+          onChange={setActive}
+        />
+      );
+    }
+    render(<Harness />);
     expect(screen.getByRole('tab', { name: 'Font' })).toHaveAttribute(
       'aria-selected',
       'true',
     );
     screen.getByRole('tab', { name: 'Font' }).focus();
     await user.keyboard('{ArrowRight}');
-    expect(onChange).toHaveBeenCalledWith('outline');
+    expect(screen.getByRole('tab', { name: 'Outline' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByRole('tab', { name: 'Outline' })).toHaveFocus();
+    await user.keyboard('{ArrowLeft}');
+    expect(screen.getByRole('tab', { name: 'Font' })).toHaveFocus();
   });
 
   it('menu opens and selects an item', async () => {
@@ -341,6 +356,33 @@ describe('structure', () => {
     fireEvent.contextMenu(screen.getByText('Right-click target'));
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+  });
+
+  it('context menu opens from the keyboard, moves and returns focus', async () => {
+    const onSelect = vi.fn();
+    render(
+      <ContextMenu
+        label="Word actions"
+        items={[
+          { id: 'before', label: 'Add word before', onSelect },
+          { id: 'after', label: 'Add word after', onSelect },
+        ]}
+      >
+        <button type="button" className="chip">
+          word
+        </button>
+      </ContextMenu>,
+    );
+    const trigger = screen.getByRole('button', { name: 'word' });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: 'F10', shiftKey: true });
+    const menu = screen.getByRole('menu', { name: 'Word actions' });
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Add word before' })).toHaveFocus());
+    fireEvent.keyDown(menu, { key: 'ArrowDown' });
+    expect(screen.getByRole('menuitem', { name: 'Add word after' })).toHaveFocus();
+    fireEvent.keyDown(menu, { key: 'Escape' });
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveFocus();
   });
 });
 
@@ -405,6 +447,42 @@ describe('feedback and overlays', () => {
       </Modal>,
     );
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('modal wraps Tab inside the dialog and restores the opener', async () => {
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open editor
+          </button>
+          <Modal
+            open={open}
+            title="Editor"
+            onRequestClose={() => setOpen(false)}
+            footer={<button type="button">Apply</button>}
+          >
+            <input aria-label="Name" />
+          </Modal>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    const opener = screen.getByRole('button', { name: 'Open editor' });
+    opener.focus();
+    await user.click(opener);
+    const dialog = screen.getByRole('dialog', { name: 'Editor' });
+    const close = screen.getByRole('button', { name: 'Close dialog' });
+    await waitFor(() => expect(close).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+    expect(screen.getByRole('button', { name: 'Apply' })).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Tab' });
+    expect(close).toHaveFocus();
+    fireEvent.keyDown(dialog, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(opener).toHaveFocus();
   });
 
   it('progress exposes determinate and indeterminate state', () => {

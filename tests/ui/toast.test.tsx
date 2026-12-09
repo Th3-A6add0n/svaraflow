@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppProvider, useApp } from '../../app/ui/src/app-context';
+import { Toast } from '../../app/ui/src/ui';
 
 function Harness() {
   const { notify, toast, dismissToast, setToastPaused } = useApp();
@@ -11,18 +12,12 @@ function Harness() {
         Show toast
       </button>
       {toast ? (
-        <div
-          role="status"
-          onMouseEnter={() => setToastPaused(true)}
-          onMouseLeave={() => setToastPaused(false)}
-          onFocus={() => setToastPaused(true)}
-          onBlur={() => setToastPaused(false)}
-        >
-          {toast.message}
-          <button type="button" onClick={dismissToast}>
-            Dismiss
-          </button>
-        </div>
+        <Toast
+          kind={toast.kind}
+          message={toast.message}
+          onClose={dismissToast}
+          onPauseChange={setToastPaused}
+        />
       ) : null}
     </div>
   );
@@ -37,7 +32,7 @@ describe('App toast timer', () => {
     vi.useRealTimers();
   });
 
-  it('pauses while hovered or focused and resumes when left', () => {
+  it('pauses while hovered and resumes when left', () => {
     render(
       <AppProvider>
         <Harness />
@@ -52,6 +47,22 @@ describe('App toast timer', () => {
     act(() => vi.advanceTimersByTime(3_900));
     expect(screen.getByRole('status')).toBeInTheDocument();
     act(() => vi.advanceTimersByTime(1_000));
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
+  it('pauses while a control inside the toast has focus', () => {
+    render(
+      <AppProvider>
+        <Harness />
+      </AppProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Show toast' }));
+    const dismiss = screen.getByRole('button', { name: 'Dismiss notification' });
+    act(() => dismiss.focus());
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(screen.getByRole('status')).toHaveTextContent('Saved');
+    act(() => dismiss.blur());
+    act(() => vi.advanceTimersByTime(4_100));
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 });

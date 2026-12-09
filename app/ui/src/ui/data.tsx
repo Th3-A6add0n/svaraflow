@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useRef,
   useState,
@@ -7,6 +8,7 @@ import {
 } from 'react';
 import { Check, Lock } from 'lucide-react';
 
+import { COPY } from '../strings';
 import type { Range, WavePeak } from '../types';
 
 export interface StepperProps {
@@ -17,7 +19,7 @@ export interface StepperProps {
 
 export function Stepper({ steps, current, onStepClick }: StepperProps) {
   return (
-    <ol className="stepper" aria-label="Progress steps">
+    <ol className="stepper" aria-label={COPY.ui.progressSteps}>
       {steps.map((step, index) => {
         const status = index < current ? 'done' : index === current ? 'current' : 'future';
         return (
@@ -27,7 +29,7 @@ export function Stepper({ steps, current, onStepClick }: StepperProps) {
               className="stepper__dot"
               aria-current={status === 'current' ? 'step' : undefined}
               aria-label={`${step.label}, ${
-                status === 'done' ? 'done' : status === 'current' ? 'current' : 'not started'
+                status === 'done' ? 'done' : status === 'current' ? 'current' : COPY.data.notStarted
               }`}
               onClick={() => onStepClick?.(index)}
             >
@@ -97,7 +99,7 @@ export function Chip({
       <span className="chip chip--editing">
         <input
           className="chip__input"
-          aria-label="Edit word"
+          aria-label={COPY.ui.editWord}
           value={value}
           autoFocus
           onChange={(event) => setValue(event.target.value)}
@@ -142,7 +144,7 @@ export function Progress({ value = 0, indeterminate, label, etaMs }: ProgressPro
       <div className="progress__row">
         <span className="progress__label">{label}</span>
         <span className="progress__value">
-          {indeterminate ? 'Working' : `${Math.round(clamped)}%`}
+          {indeterminate ? COPY.data.working : `${Math.round(clamped)}%`}
           {etaMs !== undefined ? ` · ${Math.max(0, Math.round(etaMs / 1000))} s left` : ''}
         </span>
       </div>
@@ -239,10 +241,10 @@ export function WaveformView({
     <div className="waveform" aria-label={label} role="group">
       <div className="waveform__toolbar">
         <span className="waveform__hint">
-          {autoThreshold ? 'Automatic threshold' : 'Manual threshold'}
+          {autoThreshold ? COPY.ui.automaticThreshold : COPY.ui.manualThreshold}
         </span>
         <label className="waveform__zoom" htmlFor={`${id}-zoom`}>
-          Zoom
+          {COPY.ui.zoom}
           <input
             id={`${id}-zoom`}
             type="range"
@@ -337,7 +339,7 @@ export function WaveformView({
             data-role="threshold"
             role="slider"
             tabIndex={0}
-            aria-label="Silence threshold"
+            aria-label={COPY.ui.silenceThreshold}
             aria-orientation="vertical"
             aria-valuemin={MIN_DB}
             aria-valuemax={0}
@@ -390,7 +392,7 @@ export function RangeStrip({ durationMs, range, playheadMs }: RangeStripProps) {
           ? `Selected range ${Math.round(range.startMs / 1000)} to ${Math.round(
               range.endMs / 1000,
             )} seconds`
-          : 'No range selected'
+          : COPY.data.noRangeSelected
       }
     >
       <span className="range-strip__track" />
@@ -451,9 +453,9 @@ export function TrackRow({
         ))}
       </span>
       {locked ? (
-        <span className="track-row__lock" title="Locked track; the run is still allowed">
+        <span className="track-row__lock" title={COPY.ui.lockedTrack}>
           <Lock size={14} strokeWidth={1.75} aria-hidden="true" />
-          <span className="track-row__lock-text">Locked</span>
+          <span className="track-row__lock-text">{COPY.ui.locked}</span>
         </span>
       ) : null}
     </div>
@@ -467,19 +469,35 @@ export interface TabsProps {
 }
 
 export function Tabs({ tabs, active, onChange }: TabsProps) {
+  const items = useRef<Array<HTMLButtonElement | null>>([]);
+  const select = (index: number) => {
+    onChange(tabs[index].id);
+    items.current[index]?.focus();
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const index = tabs.findIndex((tab) => tab.id === active);
     if (event.key === 'ArrowRight') {
-      onChange(tabs[(index + 1) % tabs.length].id);
+      event.preventDefault();
+      select((index + 1) % tabs.length);
     } else if (event.key === 'ArrowLeft') {
-      onChange(tabs[(index - 1 + tabs.length) % tabs.length].id);
+      event.preventDefault();
+      select((index - 1 + tabs.length) % tabs.length);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      select(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      select(tabs.length - 1);
     }
   };
   return (
     <div className="tabs" role="tablist" onKeyDown={onKeyDown}>
-      {tabs.map((tab) => (
+      {tabs.map((tab, index) => (
         <button
           key={tab.id}
+          ref={(node) => {
+            items.current[index] = node;
+          }}
           type="button"
           role="tab"
           id={`tab-${tab.id}`}
@@ -550,24 +568,82 @@ export interface ContextMenuProps {
 
 export function ContextMenu({ label, items, children }: ContextMenuProps) {
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const list = useRef<HTMLUListElement | null>(null);
+
+  useEffect(() => {
+    if (!position) return;
+    const first = list.current?.querySelector<HTMLButtonElement>('button:not([disabled])');
+    first?.focus();
+  }, [position]);
+
+  const open = (x: number, y: number, target: HTMLElement | null) => {
+    trigger.current = target ?? (document.activeElement as HTMLElement | null);
+    setPosition({ x, y });
+  };
+  const close = (restore = true) => {
+    setPosition(null);
+    if (restore) trigger.current?.focus();
+  };
+  const move = (direction: 1 | -1) => {
+    const enabled = Array.from(
+      list.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? [],
+    );
+    if (enabled.length === 0) return;
+    const index = enabled.indexOf(document.activeElement as HTMLButtonElement);
+    const next = (index + direction + enabled.length) % enabled.length;
+    enabled[next].focus();
+  };
+
   return (
     <div
       className="context-menu"
       onContextMenu={(event) => {
         event.preventDefault();
-        setPosition({ x: event.clientX, y: event.clientY });
+        const target = (event.target as HTMLElement).closest('button');
+        open(event.clientX, event.clientY, target);
       }}
       onKeyDown={(event) => {
-        if (event.key === 'Escape') setPosition(null);
+        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+          event.preventDefault();
+          const target = (event.target as HTMLElement).closest('button');
+          const rect = (target ?? (event.target as HTMLElement)).getBoundingClientRect();
+          open(rect.left, rect.bottom, target);
+        }
       }}
     >
       {children}
       {position ? (
         <ul
+          ref={list}
           className="menu__list context-menu__list"
           role="menu"
           aria-label={label}
           style={{ left: position.x, top: position.y }}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              move(1);
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              move(-1);
+            } else if (event.key === 'Home') {
+              event.preventDefault();
+              list.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus();
+            } else if (event.key === 'End') {
+              event.preventDefault();
+              const enabled = Array.from(
+                list.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? [],
+              );
+              enabled[enabled.length - 1]?.focus();
+            } else if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              close();
+            } else if (event.key === 'Tab') {
+              close(false);
+            }
+          }}
         >
           {items.map((item) => (
             <li key={item.id} role="none">
@@ -577,7 +653,7 @@ export function ContextMenu({ label, items, children }: ContextMenuProps) {
                 className="menu__item"
                 disabled={item.disabled}
                 onClick={() => {
-                  setPosition(null);
+                  close();
                   item.onSelect();
                 }}
               >

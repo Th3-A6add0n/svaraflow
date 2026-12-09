@@ -646,15 +646,29 @@ function mockFlow(
 }
 
 /** Deterministic browser implementation of the bridge. */
+function mockFlag(name: string): boolean {
+  try {
+    return localStorage.getItem(`svaraflow.mock-${name}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
 export class MockBridge implements Bridge {
   private readonly instant: boolean;
   private readonly cancelled = new Set<string>();
   private readonly cancelledJobs = new Set<string>();
   private readonly editors = new Map<string, MockEditorSession>();
   private editorSeq = 0;
+  private questionAsked = false;
 
   constructor(options: { instant?: boolean } = {}) {
     this.instant = options.instant ?? false;
+  }
+
+  private pause(ms = 30): Promise<void> {
+    if (this.instant) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, mockFlag('slow') ? 600 : ms));
   }
 
   async settingsLoad(): Promise<SettingsLoad> {
@@ -704,6 +718,7 @@ export class MockBridge implements Bridge {
   }
 
   async hostConnection(): Promise<HostConnection> {
+    if (mockFlag('disconnected')) return { connected: false, host: null };
     const hosts = await this.detectHosts();
     return { connected: true, host: hosts[0] };
   }
@@ -726,21 +741,30 @@ export class MockBridge implements Bridge {
   }
 
   async sequenceGet(): Promise<SequenceInfo> {
+    if (mockFlag('no-sequence')) {
+      throw Object.assign(new Error('no sequence'), { code: 'sequence_missing' });
+    }
+    const tracks = mockFlag('no-tracks')
+      ? []
+      : [
+          { id: 'A1', name: 'A1 · Dialogue', locked: false },
+          { id: 'A2', name: 'A2 · Music', locked: true },
+        ];
     return {
       id: 'mock-sequence',
       name: 'Podcast episode 12',
       fps: 25,
       width: 1920,
       height: 1080,
-      tracks: [
-        { id: 'A1', name: 'A1 · Dialogue', locked: false },
-        { id: 'A2', name: 'A2 · Music', locked: true },
-      ],
+      tracks,
       hasSequence: true,
     };
   }
 
   async scopeGet(mode: ScopeMode): Promise<ScopeSelection> {
+    if (mockFlag('empty-scope')) {
+      return { mode, ranges: [], trackIds: [], selectedClipIds: [] };
+    }
     const ranges =
       mode === 'inout'
         ? [{ startMs: 5_000, endMs: 42_000 }]
@@ -801,6 +825,9 @@ export class MockBridge implements Bridge {
   }
 
   async backupCreate(): Promise<string> {
+    if (mockFlag('backup-failed')) {
+      throw Object.assign(new Error('backup failed'), { code: 'backup_failed' });
+    }
     return `backup-${Date.now()}`;
   }
 
@@ -808,6 +835,12 @@ export class MockBridge implements Bridge {
     backupId: string,
     ranges: Range[],
   ): Promise<{ applied: number; elapsedMs: number }> {
+    if (mockFlag('bridge-lost')) {
+      throw Object.assign(new Error('bridge lost'), { code: 'host_disconnected' });
+    }
+    if (mockFlag('disk-low')) {
+      throw Object.assign(new Error('disk full'), { code: 'disk_full' });
+    }
     const runs = readJson<RunRecord[]>('svaraflow.runs', []);
     runs.unshift({
       id: `run-${Date.now()}`,
@@ -918,6 +951,9 @@ export class MockBridge implements Bridge {
     request: TranscribeRequest,
     handlers: TranscribeHandlers,
   ): Promise<TranscribeOutcome> {
+    if (mockFlag('damaged-pack')) {
+      throw Object.assign(new Error('checksum mismatch'), { code: 'pack_checksum' });
+    }
     const stages: ProgressInfo[] = [
       { stage: 'analysing', percent: 8, message: 'Finding speech' },
       { stage: 'decoding', percent: 35, message: 'Decoding windows', etaMs: 8000 },
@@ -930,9 +966,7 @@ export class MockBridge implements Bridge {
         throw new Error('transcribe_cancelled');
       }
       handlers.onProgress(stage);
-      if (!this.instant) {
-        await new Promise((resolve) => setTimeout(resolve, 30));
-      }
+      await this.pause();
     }
     this.cancelledJobs.delete(request.jobId);
     handlers.onProgress({ stage: 'done', percent: 100 });
@@ -941,13 +975,26 @@ export class MockBridge implements Bridge {
     transcript.pack = request.packId;
     transcript.name = `${request.sequenceName || 'Sequence'} captions`;
     transcript.createdAt = request.createdAt;
+    if (mockFlag('guard-fired')) {
+      transcript.guardEvents = [
+        { windowStartMs: 0, action: 'initial' },
+        { windowStartMs: 0, action: 'retry_no_context' },
+      ];
+    }
     const history = readJson<Transcript[]>(transcriptKey(request.sequenceId), []);
     writeJson(transcriptKey(request.sequenceId), [transcript, ...history].slice(0, 20));
+    const question =
+      mockFlag('language-question') && !this.questionAsked;
+    if (question) this.questionAsked = true;
     return {
       transcript,
       backend: 'cpu',
-      languageQuestion: false,
-      uncertainWindows: 0,
+      languageQuestion: question,
+      detectedLanguage: question ? 'hi' : undefined,
+      gpuFallback: mockFlag('gpu-fallback')
+        ? 'Vulkan device lost; the run used the CPU.'
+        : undefined,
+      uncertainWindows: mockFlag('guard-fired') ? 1 : 0,
       windows: 2,
       timings: { analyzeMs: 120, decodeMs: 800, flowMs: 40 },
     };
@@ -1091,7 +1138,9 @@ export class MockBridge implements Bridge {
             : `Downloading file 1 of ${pack.files.length}`,
       });
       if (!this.instant) {
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        await new Promise((resolve) =>
+          setTimeout(resolve, mockFlag('slow') ? 500 : 25),
+        );
       }
     }
     this.cancelled.delete(id);

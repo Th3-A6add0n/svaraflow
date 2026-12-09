@@ -11,11 +11,11 @@ import {
 
 import { useApp } from '../app-context';
 import { bridge, defaultStyle } from '../bridge';
-import { describeError } from '../errors';
+import { describeError, isPackError } from '../errors';
 import { readTextFile } from '../file';
 import { formatDuration } from '../format';
 import { guardRetryCount, resolvedLanguage } from '../timeline';
-import { hostDifference, stateCopy } from '../strings';
+import { COPY, hostDifference, stateCopy } from '../strings';
 import type {
   CaptionStyle,
   Chunk,
@@ -118,7 +118,6 @@ export function Captions({ step }: { step: 'sections' | 'language' | 'transcribi
 function CaptionsSections() {
   const {
     sequence,
-    hosts,
     hostConnection,
     refreshHosts,
     navigate,
@@ -134,13 +133,17 @@ function CaptionsSections() {
     trackIds: string[];
   } | null>(null);
   const [checking, setChecking] = useState(false);
-  const canValidate = scope !== null && selected !== null && trackIds.length > 0;
+  const [scopeIssue, setScopeIssue] = useState<'emptyScope' | null>(null);
+  const canValidate =
+    sequence !== null && scope !== null && selected !== null && trackIds.length > 0;
   const locked = (sequence?.tracks ?? []).some(
     (track) => trackIds.includes(track.id) && track.locked,
   );
+  const noTracks = sequence !== null && sequence.tracks.length === 0;
 
   useEffect(() => {
     setSelected(null);
+    setScopeIssue(null);
     if (!scope) return;
     let alive = true;
     setChecking(true);
@@ -148,12 +151,9 @@ function CaptionsSections() {
       try {
         const selection = await bridge().scopeGet(scope);
         if (!alive) return;
-        if (selection.ranges.length === 0) {
-          notify('The host returned no selected range.', 'warning');
-          return;
-        }
-        if (selection.trackIds.length === 0) {
-          notify('The host returned no audio tracks for this scope.', 'warning');
+        if (selection.ranges.length === 0 || selection.trackIds.length === 0) {
+          setScopeIssue('emptyScope');
+          notify(COPY.captions.theHostReturnedNoSelectedRange, 'warning');
           return;
         }
         setSelected({ ranges: selection.ranges, trackIds: selection.trackIds });
@@ -177,11 +177,11 @@ function CaptionsSections() {
     : 0;
 
   const validate = async () => {
-    if (!scope || !selected) return;
+    if (!sequence || !scope || !selected) return;
     try {
       const map = await bridge().audioMap(selected.trackIds);
       if (map.clips.length === 0) {
-        notify('The host returned no audio for the selected tracks.', 'error');
+        notify(COPY.captions.theHostReturnedNoAudioFor, 'error');
         return;
       }
       const range = {
@@ -208,26 +208,22 @@ function CaptionsSections() {
     <main className="content flow-page">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Captions · Sections</h1>
+          <h1 className="page-title">{COPY.captions.captionsSections}</h1>
           <p className="page-subtitle">
-            Captions are built from the audio in the chosen range, then placed
-            on a nested sequence without renaming the original.
-          </p>
+            {COPY.captions.captionsAreBuiltFromTheAudio}</p>
         </div>
       </header>
-      {hosts.length === 0 ? (
-        <Banner kind="warning" title="No host connected">
-          Open Premiere Pro or DaVinci Resolve and load a sequence first.
-        </Banner>
+      {!hostConnection.connected ? (
+        <Banner kind="warning" title={COPY.captions.noHostConnected}>
+          {stateCopy('noHost')}</Banner>
       ) : null}
       {!sequence ? (
         <Banner
           kind="warning"
-          title="No sequence open"
+          title={COPY.captions.noSequenceOpen}
           action={
             <Button variant="secondary" onClick={() => void refreshHosts()}>
-              Re-check
-            </Button>
+              {COPY.captions.reCheck}</Button>
           }
         >
           {stateCopy('noSequence')}
@@ -235,28 +231,32 @@ function CaptionsSections() {
       ) : (
         <p className="flow-meta">{hostDifference(hostConnection.host?.id)}</p>
       )}
-      <Card title="Scope" help="Selected clips becomes available after the range is validated.">
+      <Card title={COPY.captions.scope} help={COPY.captions.selectedClipsBecomesAvailableAfterThe}>
         <SegmentedControl<ScopeMode>
-          label="Scope"
+          label={COPY.captions.scope}
           value={scope}
           options={[
-            { value: 'entire', label: 'Entire timeline' },
-            { value: 'inout', label: 'In/Out points' },
+            { value: 'entire', label: COPY.captions.entireTimeline },
+            { value: 'inout', label: COPY.captions.inOutPoints },
           ]}
           onChange={setScope}
         />
         <p className="flow-meta">
-          {scope === null
-            ? 'Choose the entire timeline or the in/out range.'
+          {noTracks
+            ? stateCopy('noTracks')
+            : scope === null
+            ? COPY.captions.chooseTheEntireTimelineOrThe
             : checking
-              ? 'Checking the host selection…'
+              ? COPY.captions.checkingTheHostSelection
+              : scopeIssue
+                ? stateCopy(scopeIssue)
               : selected
                 ? `${formatDuration(selectedDuration)} selected${
                     selected.ranges.length > 1
                       ? ` in ${selected.ranges.length} ranges`
                       : ''
                   }`
-                : 'No range or audio was found for this scope.'}
+                : COPY.captions.noRangeOrAudioWasFound}
         </p>
         <div className="track-list">
           {(sequence?.tracks ?? []).map((track, index) => (
@@ -275,17 +275,16 @@ function CaptionsSections() {
           ))}
         </div>
         {locked ? (
-          <span className="flow-warning">A selected track is locked. The run is still allowed.</span>
+          <span className="flow-warning">{stateCopy('lockedTracks')}</span>
         ) : null}
       </Card>
       <footer className="flow-actions">
         <span className={`flow-actions__hint ${canValidate ? '' : 'is-warning'}`}>
-          {canValidate ? 'Ready to choose the language.' : 'Please define audio sections'}
+          {canValidate ? COPY.captions.readyToChooseTheLanguage : COPY.captions.pleaseDefineAudioSections}
         </span>
         <span />
         <Button variant="primary" disabled={!canValidate} onClick={validate}>
-          Validate sections
-        </Button>
+          {COPY.captions.validateSections}</Button>
       </footer>
     </main>
   );
@@ -315,7 +314,7 @@ function CaptionsLanguage() {
     const list = await bridge().listTranscripts(sequenceId);
     setTranscripts(list.transcripts);
     if (list.unreadable) {
-      notify('The transcript folder could not be read.', 'error');
+      notify(COPY.captions.theTranscriptFolderCouldNotBe, 'error');
     } else if (list.skipped > 0) {
       notify(`${list.skipped} transcript file(s) were skipped as unreadable.`, 'warning');
     }
@@ -409,22 +408,19 @@ function CaptionsLanguage() {
     <main className="content flow-page">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Captions · Language</h1>
+          <h1 className="page-title">{COPY.captions.captionsLanguage}</h1>
           <p className="page-subtitle">
-            Hinglish and Hindi are separate entries. Auto detection can confuse
-            mixed Hindi, Urdu and English, so it asks after detection when the
-            result is ambiguous.
-          </p>
+            {COPY.captions.hinglishAndHindiAreSeparateEntries}</p>
         </div>
       </header>
 
-      <Card title="Language" help="Auto asks before decoding when the mixture is ambiguous; Pick shows all 22 v1 entries.">
+      <Card title={COPY.captions.language} help={COPY.captions.autoAsksBeforeDecodingWhenThe}>
         <SegmentedControl<'auto' | 'pick'>
-          label="Language mode"
+          label={COPY.captions.languageMode}
           value={mode}
           options={[
-            { value: 'auto', label: 'Auto language' },
-            { value: 'pick', label: 'Pick language' },
+            { value: 'auto', label: COPY.captions.autoLanguage },
+            { value: 'pick', label: COPY.captions.pickLanguage },
           ]}
           onChange={(next) => {
             setMode(next);
@@ -434,16 +430,13 @@ function CaptionsLanguage() {
         {mode === 'auto' ? (
           <div className="question-card">
             <p>
-              Detection runs first on the Global pack. If the result is Hindi,
-              Urdu or English-mixed, the app asks which language you want before
-              finishing the run.
-            </p>
+              {COPY.captions.detectionRunsFirstOnTheGlobal}</p>
           </div>
         ) : (
           <SearchableList
-            label="Search languages"
+            label={COPY.captions.searchLanguages}
             value={language || null}
-            placeholder="Search 22 languages"
+            placeholder={COPY.captions.search22Languages}
             options={LANGUAGES.map(([value, label, pack, size]) => ({
               value,
               label,
@@ -457,49 +450,43 @@ function CaptionsLanguage() {
         )}
         {mode === 'pick' && languageInfo ? (
           <p className="flow-meta">
-            {languageInfo[1]} uses the {languageInfo[2]} pack ({languageInfo[3]}).
-            {packInstalled ? ' Installed.' : ' Download it first.'}
+            {languageInfo[1]} {COPY.captions.usesThe}{languageInfo[2]} {COPY.captions.pack}{languageInfo[3]}).
+            {packInstalled ? COPY.captions.installed : COPY.captions.downloadItFirst}
           </p>
         ) : null}
         {(mode === 'auto' ? !globalInstalled : !packInstalled) ? (
           <Banner
             kind="warning"
-            title="Pack missing"
+            title={COPY.captions.packMissing}
             action={
               <Button variant="secondary" onClick={() => navigate('packs')}>
                 <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
-                Download ({mode === 'auto' ? '834 MB' : languageInfo?.[3]})
+                {COPY.captions.download}{mode === 'auto' ? COPY.captions.copy113 : languageInfo?.[3]})
               </Button>
             }
           >
-            The {mode === 'auto' ? 'Global' : languageInfo?.[2]} pack is not
-            installed. Download it instead of starting the run.
-          </Banner>
+            {COPY.captions.the}{mode === 'auto' ? COPY.captions.global : languageInfo?.[2]} {COPY.captions.packIsNotInstalledDownloadIt}</Banner>
         ) : null}
         {!sileroInstalled ? (
           <Banner
             kind="warning"
-            title="Speech detector missing"
+            title={COPY.captions.speechDetectorMissing}
             action={
               <Button variant="secondary" onClick={() => navigate('packs')}>
-                Download (2.1 MB)
-              </Button>
+                {COPY.captions.download21MB}</Button>
             }
           >
-            The Silero v6 speech detector is required before any transcription.
-          </Banner>
+            {COPY.captions.theSileroV6SpeechDetectorIs}</Banner>
         ) : null}
         {gpuBuilt === false ? (
-          <Banner kind="info" title="CPU only">
-            This build has no GPU backend. On the CPU, 10 minutes of Hinglish
-            takes about 3 minutes; Global auto-detect takes about 17 minutes.
-          </Banner>
+          <Banner kind="info" title={COPY.captions.cPUOnly}>
+            {COPY.captions.thisBuildHasNoGPUBackend}</Banner>
         ) : null}
       </Card>
 
       <Card
-        title="Import SRT"
-        help="Imported words are timed approximately and tagged Unknown."
+        title={COPY.captions.importSRT}
+        help={COPY.captions.importedWordsAreTimedApproximatelyAnd}
       >
         <label
           className="drop-zone"
@@ -511,12 +498,12 @@ function CaptionsLanguage() {
           }}
         >
           <Upload size={20} strokeWidth={1.75} aria-hidden="true" />
-          <span>Drop an SRT file here or choose one</span>
+          <span>{COPY.captions.dropAnSRTFileHereOr}</span>
           <input
             type="file"
             accept=".srt,text/plain"
             className="sr-only"
-            aria-label="Import SRT"
+            aria-label={COPY.captions.importSRT}
             onChange={(event) => {
               const file = event.target.files?.[0];
               if (file) void importSrt(file);
@@ -527,14 +514,13 @@ function CaptionsLanguage() {
         {imported ? (
           <p className="flow-meta">
             <FileText size={14} strokeWidth={1.75} aria-hidden="true" /> {imported.name} ·{' '}
-            {imported.chunks.length} chunks · Unknown
-          </p>
+            {imported.chunks.length} {COPY.captions.chunksUnknown}</p>
         ) : null}
       </Card>
 
-      <Card title="Previous transcriptions">
+      <Card title={COPY.captions.previousTranscriptions}>
         {transcripts.length === 0 ? (
-          <p className="flow-meta">No previous transcriptions yet.</p>
+          <p className="flow-meta">{COPY.captions.noPreviousTranscriptionsYet}</p>
         ) : (
           <ul className="run-list">
             {transcripts.slice(0, showAll ? transcripts.length : 3).map((transcript) => (
@@ -543,20 +529,16 @@ function CaptionsLanguage() {
                   <strong>{transcript.name}</strong>
                   <span className="flow-meta">
                     {new Date(transcript.createdAt).toLocaleString()} ·{' '}
-                    {transcript.chunks.length} chunks
-                  </span>
+                    {transcript.chunks.length} {COPY.captions.chunks}</span>
                 </div>
                 <div className="flow-row">
                   <Button variant="ghost" onClick={() => void exportTranscript(transcript)}>
-                    Export
-                  </Button>
+                    {COPY.captions.export}</Button>
                   <Button variant="ghost" onClick={() => void rename(transcript)}>
-                    Rename
-                  </Button>
+                    {COPY.captions.rename}</Button>
                   <Button variant="ghost" onClick={() => void remove(transcript)}>
                     <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                    Delete
-                  </Button>
+                    {COPY.captions.delete}</Button>
                   <Button
                     variant="secondary"
                     onClick={() => {
@@ -571,8 +553,7 @@ function CaptionsLanguage() {
                       })();
                     }}
                   >
-                    Choose
-                  </Button>
+                    {COPY.captions.choose}</Button>
                 </div>
               </li>
             ))}
@@ -580,7 +561,7 @@ function CaptionsLanguage() {
         )}
         {transcripts.length > 3 ? (
           <Button variant="ghost" onClick={() => setShowAll((value) => !value)}>
-            {showAll ? 'Show less' : 'Show more'}
+            {showAll ? COPY.captions.showLess : COPY.captions.showMore}
           </Button>
         ) : null}
       </Card>
@@ -588,16 +569,16 @@ function CaptionsLanguage() {
       <footer className="flow-actions">
         <span className="flow-actions__hint">
           {canStart
-            ? 'Ready to transcribe.'
+            ? COPY.captions.readyToTranscribe
             : imported
-              ? 'Choose a language for the imported transcript.'
+              ? COPY.captions.chooseALanguageForTheImported
               : mode === 'auto'
-                ? 'Download the Global pack and the speech detector first.'
-                : 'Choose a language and install its packs first.'}
+                ? COPY.captions.downloadTheGlobalPackAndThe
+                : COPY.captions.chooseALanguageAndInstallIts}
         </span>
         <span />
         <Button variant="primary" disabled={!canStart} onClick={start}>
-          {imported ? 'Open editor' : 'Transcribe'}
+          {imported ? COPY.captions.openEditor : COPY.captions.transcribe}
           <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
         </Button>
       </footer>
@@ -614,6 +595,10 @@ function CaptionsTranscribing() {
   const [backend, setBackend] = useState<'detecting' | 'cpu' | 'gpu'>('detecting');
   const [question, setQuestion] = useState(false);
   const [pending, setPending] = useState<TranscribeOutcome | null>(null);
+  const [transcribeError, setTranscribeError] = useState<{
+    code?: string;
+    message: string;
+  } | null>(null);
   const cancelled = useRef(false);
   const started = useRef('');
   const jobId = useRef('');
@@ -631,6 +616,7 @@ function CaptionsTranscribing() {
     if (signature === started.current) return;
     started.current = signature;
     cancelled.current = false;
+    setTranscribeError(null);
     void (async () => {
       try {
         const outcome = await bridge().transcribe(
@@ -692,11 +678,14 @@ function CaptionsTranscribing() {
       } catch (error) {
         if (cancelled.current) return;
         if ((error as { code?: string }).code === 'transcribe_cancelled') {
-          notify('Transcription cancelled.', 'info');
+          notify(COPY.captions.transcriptionCancelled, 'info');
           navigate('captions-language');
           return;
         }
-        notify(`Transcription failed: ${describeError(error)}`, 'error');
+        const code = (error as { code?: string }).code;
+        const message = describeError(error);
+        setTranscribeError({ code, message });
+        notify(`Transcription failed: ${message}`, 'error');
       }
     })();
   }, [captionDraft, navigate, notify, setCaptionDraft, sequenceId]);
@@ -710,7 +699,7 @@ function CaptionsTranscribing() {
         );
         if (!indic) {
           notify(
-            'Hindi and Urdu need the Indic pack (about 300 MB, planned for T6). The Packs screen lists what is available.',
+            COPY.captions.hindiAndUrduNeedTheIndic,
             'warning',
           );
           navigate('packs');
@@ -743,28 +732,41 @@ function CaptionsTranscribing() {
     <main className="content flow-page">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Captions · Transcribing</h1>
+          <h1 className="page-title">{COPY.captions.captionsTranscribing}</h1>
           <p className="page-subtitle">
-            Windows are decoded in order; the loop guard re-decodes only the bad
-            ones.
-          </p>
+            {COPY.captions.windowsAreDecodedInOrderThe}</p>
         </div>
         <span
           className={`status-pill status-pill--${backend === 'gpu' ? 'success' : 'warning'}`}
         >
-          {backend === 'detecting' ? 'Detecting' : backend.toUpperCase()}
+          {backend === 'detecting' ? COPY.captions.detecting : backend.toUpperCase()}
         </span>
       </header>
       {!captionDraft?.language ? (
-        <Banner kind="warning" title="No language">
-          Choose a language before transcribing.
+        <Banner kind="warning" title={COPY.captions.noLanguage}>
+          {COPY.captions.chooseALanguageBeforeTranscribing}</Banner>
+      ) : null}
+      {transcribeError ? (
+        <Banner
+          kind="error"
+          title={COPY.captions.transcriptionFailed}
+          action={
+            isPackError(transcribeError.code) ? (
+              <Button variant="secondary" onClick={() => navigate('packs')}>
+                {COPY.captions.openPacks}</Button>
+            ) : undefined
+          }
+        >
+          {isPackError(transcribeError.code)
+            ? stateCopy('modelMissing')
+            : transcribeError.message}
         </Banner>
       ) : null}
       <Card>
         <Progress label={stage} value={progress} etaMs={eta} />
         <p className="flow-meta">
           {progress}% · {captionDraft?.language} ·{' '}
-          {done ? 'Finishing the transcript' : 'Cancel stops between windows.'}
+          {done ? COPY.captions.finishingTheTranscript : COPY.captions.cancelStopsBetweenWindows}
         </p>
         <div className="flow-row">
           <Button
@@ -775,41 +777,33 @@ function CaptionsTranscribing() {
               navigate('captions-language');
             }}
           >
-            Cancel
-          </Button>
+            {COPY.captions.cancel}</Button>
           {done ? (
             <span className="status-pill status-pill--success">
               <CheckCircle2 size={14} strokeWidth={1.75} aria-hidden="true" />
-              Done
-            </span>
+              {COPY.captions.done}</span>
           ) : null}
         </div>
       </Card>
       <Modal
         open={question}
-        title="Which language is this?"
+        title={COPY.captions.whichLanguageIsThis}
         onRequestClose={() => setQuestion(false)}
       >
         <p>
-          The detector returned a Hindi, Urdu or English-mixed result. Choose
-          the language to decode it as; the run is repeated with that pack.
-        </p>
+          {COPY.captions.theDetectorReturnedAHindiUrdu}</p>
         {pending?.detectedLanguage ? (
-          <p className="flow-meta">Detected: {pending.detectedLanguage}</p>
+          <p className="flow-meta">{COPY.captions.detected}{pending.detectedLanguage}</p>
         ) : null}
         <div className="flow-row">
           <Button variant="secondary" onClick={() => answerLanguage('hinglish', 'hinglish')}>
-            Hinglish (Roman)
-          </Button>
+            {COPY.captions.hinglishRoman}</Button>
           <Button variant="secondary" onClick={() => answerLanguage('hi', 'indic')}>
-            Hindi (Devanagari)
-          </Button>
+            {COPY.captions.hindiDevanagari}</Button>
           <Button variant="secondary" onClick={() => answerLanguage('ur', 'indic')}>
-            Urdu
-          </Button>
+            {COPY.captions.urdu}</Button>
           <Button variant="secondary" onClick={() => answerLanguage('en', 'global')}>
-            English
-          </Button>
+            {COPY.captions.english}</Button>
         </div>
       </Modal>
     </main>
@@ -846,6 +840,7 @@ function CaptionsSettings() {
   const [runStage, setRunStage] = useState('Analysing');
   const [runBackup, setRunBackup] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
+  const [runErrorCode, setRunErrorCode] = useState<string | undefined>();
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
@@ -978,7 +973,7 @@ function CaptionsSettings() {
   const userCaptionPresets = () =>
     (presets?.presets ?? []).filter((preset) => !preset.builtin);
 
-  const saveCaptionPreset = (saved: CaptionStyle) => {
+  const saveCaptionPreset = async (saved: CaptionStyle): Promise<boolean> => {
     const preset: Preset<CaptionStyle> = {
       id: `custom-${Date.now()}`,
       name: 'My caption style',
@@ -987,14 +982,16 @@ function CaptionsSettings() {
       value: saved,
     };
     const next = [...userCaptionPresets(), preset];
-    void saveUserCaptions(next)
-      .then((bundle) => {
-        replaceUserPresets(bundle.presets);
-        setPresetId(preset.id);
-        setStyle(saved);
-        notify('Saved as a custom preset.', 'success');
-      })
-      .catch((error) => notify(`Preset save failed: ${describeError(error)}`, 'error'));
+    try {
+      const bundle = await saveUserCaptions(next);
+      replaceUserPresets(bundle.presets);
+      setPresetId(preset.id);
+      notify(COPY.captions.savedAsACustomPreset, 'success');
+      return true;
+    } catch (error) {
+      notify(`Preset save failed: ${describeError(error)}`, 'error');
+      return false;
+    }
   };
 
   const importCaptionPresets = async (file: File) => {
@@ -1057,7 +1054,7 @@ function CaptionsSettings() {
         setPresetId(fallback.id);
         setStyle(fallback.value);
       }
-      notify('Preset deleted.', 'info');
+      notify(COPY.captions.presetDeleted, 'info');
     } catch (error) {
       notify(`Preset delete failed: ${describeError(error)}`, 'error');
     }
@@ -1079,11 +1076,19 @@ function CaptionsSettings() {
       await new Promise((resolve) => setTimeout(resolve, 200));
       setRunStage('Cutting');
       setRunProgress(55);
-      await bridge().captionsApply({
+      const report = await bridge().captionsApply({
         sequenceId: sequence?.id ?? 'current',
         chunks,
         style,
       });
+      if (report.applied !== chunks.length) {
+        throw Object.assign(
+          new Error(
+            `The host applied ${report.applied} of ${chunks.length} captions.`,
+          ),
+          { code: 'partial_apply' },
+        );
+      }
       setRunProgress(100);
       setRunStage('Done');
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -1101,6 +1106,7 @@ function CaptionsSettings() {
           suffix = ' The backup could not be restored; use Restore.';
         }
       }
+      setRunErrorCode(code);
       setRunError(
         (code === 'host_disconnected'
           ? stateCopy('bridgeLost')
@@ -1116,7 +1122,7 @@ function CaptionsSettings() {
   const cancelCaptions = async () => {
     if (runBackup) {
       await bridge().restore(runBackup);
-      notify('Cancelled: the backup was restored.', 'warning');
+      notify(COPY.captions.cancelledTheBackupWasRestored, 'warning');
     }
     setRunOpen(false);
   };
@@ -1129,12 +1135,10 @@ function CaptionsSettings() {
   if (!transcript) {
     return (
       <main className="content">
-        <Banner kind="warning" title="No transcript">
-          Choose a language or import an SRT first.
-        </Banner>
+        <Banner kind="warning" title={COPY.captions.noTranscript}>
+          {COPY.captions.chooseALanguageOrImportAn}</Banner>
         <Button variant="primary" onClick={() => navigate('captions-language')}>
-          Choose language
-        </Button>
+          {COPY.captions.chooseLanguage}</Button>
       </main>
     );
   }
@@ -1143,11 +1147,9 @@ function CaptionsSettings() {
     <main className="content flow-page">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Captions · Settings</h1>
+          <h1 className="page-title">{COPY.captions.captionsSettings}</h1>
           <p className="page-subtitle">
-            Style the captions, tune the line flow and check the preview before
-            adding them to the timeline.
-          </p>
+            {COPY.captions.styleTheCaptionsTuneTheLine}</p>
         </div>
         {captionDraft?.backend ? (
           <span
@@ -1159,19 +1161,18 @@ function CaptionsSettings() {
       </header>
 
       {captionDraft?.gpuFallback ? (
-        <Banner kind="warning" title="Running on the CPU">
-          {captionDraft.gpuFallback}
+        <Banner kind="warning" title={COPY.captions.runningOnTheCPU}>
+          {stateCopy('gpuFallback')} {captionDraft.gpuFallback}
         </Banner>
       ) : null}
 
       <div className="flow-grid">
         <Card
-          title="Caption style"
-          help="The preview follows the sequence's aspect ratio."
+          title={COPY.captions.captionStyle}
+          help={COPY.captions.thePreviewFollowsTheSequencesAspect}
           actions={
             <Button variant="secondary" onClick={() => setStyleOpen(true)}>
-              Edit style
-            </Button>
+              {COPY.captions.editStyle}</Button>
           }
         >
           <CaptionPreview
@@ -1196,14 +1197,13 @@ function CaptionsSettings() {
           </div>
           <div className="flow-row">
             <Button variant="ghost" onClick={() => setPositionOpen(true)}>
-              Position & size
-            </Button>
+              {COPY.captions.positionAndSize}</Button>
             <input
               ref={captionPresetFile}
               type="file"
               accept="application/json,.json"
               className="sr-only"
-              aria-label="Import caption presets"
+              aria-label={COPY.captions.importCaptionPresets}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) void importCaptionPresets(file);
@@ -1211,26 +1211,22 @@ function CaptionsSettings() {
               }}
             />
             <Button variant="ghost" onClick={() => captionPresetFile.current?.click()}>
-              Import presets
-            </Button>
+              {COPY.captions.importPresets}</Button>
             <Button variant="ghost" onClick={() => void exportCaptionPresets()}>
-              Export presets
-            </Button>
+              {COPY.captions.exportPresets}</Button>
             {presets?.presets.find((preset) => preset.id === presetId)?.builtin === false ? (
               <Button variant="danger" onClick={() => void deleteCaptionPreset()}>
-                Delete preset
-              </Button>
+                {COPY.captions.deletePreset}</Button>
             ) : null}
           </div>
         </Card>
 
         <Card
-          title="Transcript"
-          help="Hand edits lock the chunks they touch."
+          title={COPY.captions.transcript}
+          help={COPY.captions.handEditsLockTheChunksThey}
           actions={
             <Button variant="secondary" onClick={() => setTranscriptOpen(true)}>
-              Edit transcript
-            </Button>
+              {COPY.captions.editTranscript}</Button>
           }
         >
           <div className="transcript-preview">
@@ -1239,52 +1235,54 @@ function CaptionsSettings() {
             ))}
           </div>
           <p className="flow-meta">
-            {chunks.length} captions · {guardRetries} guard{' '}
-            {guardRetries === 1 ? 'retry' : 'retries'} · {uncertainWindows} uncertain{' '}
+            {chunks.length} {COPY.captions.captions}{guardRetries} {COPY.captions.guard}{' '}
+            {guardRetries === 1 ? 'retry' : 'retries'} · {uncertainWindows} {COPY.captions.uncertain}{' '}
             {uncertainWindows === 1 ? 'window' : 'windows'}
           </p>
+          {guardRetries > 0 ? (
+            <p className="flow-meta">{stateCopy('guardFired')}</p>
+          ) : null}
         </Card>
       </div>
 
       <Card
-        title="Line flow"
-        help="Follow speech breaks at pauses and punctuation; Strict breaks at the character limit."
+        title={COPY.captions.lineFlow}
+        help={COPY.captions.followSpeechBreaksAtPausesAnd}
         actions={
           <Button variant="secondary" onClick={reflow}>
-            Re-flow
-          </Button>
+            {COPY.captions.reFlow}</Button>
         }
       >
         <div className="flow-grid">
           <SegmentedControl<'follow_speech' | 'strict_chars'>
-            label="Break style"
+            label={COPY.captions.breakStyle}
             value={flowSettings.style}
             options={[
-              { value: 'follow_speech', label: 'Follow speech' },
-              { value: 'strict_chars', label: 'Strict by characters' },
+              { value: 'follow_speech', label: COPY.captions.followSpeech },
+              { value: 'strict_chars', label: COPY.captions.strictByCharacters },
             ]}
             onChange={(styleValue) => setFlowSettings({ ...flowSettings, style: styleValue })}
           />
           <SegmentedControl<'1' | '2'>
-            label="Lines"
+            label={COPY.captions.lines}
             value={String(flowSettings.lines) as '1' | '2'}
             options={[
-              { value: '1', label: 'One line' },
-              { value: '2', label: 'Two lines' },
+              { value: '1', label: COPY.captions.oneLine },
+              { value: '2', label: COPY.captions.twoLines },
             ]}
             onChange={(value) => setFlowSettings({ ...flowSettings, lines: Number(value) as 1 | 2 })}
           />
         </div>
         <div className="flow-grid flow-grid--two">
           <NumberField
-            label="Characters per line"
+            label={COPY.captions.charactersPerLine}
             value={flowSettings.charsPerLine}
             min={10}
             max={80}
             onValueChange={(charsPerLine) => setFlowSettings({ ...flowSettings, charsPerLine })}
           />
           <NumberField
-            label="Max words per caption"
+            label={COPY.captions.maxWordsPerCaption}
             value={flowSettings.maxWordsPerCaption}
             min={1}
             max={20}
@@ -1293,7 +1291,7 @@ function CaptionsSettings() {
             }
           />
           <NumberField
-            label="Max duration"
+            label={COPY.captions.maxDuration}
             value={flowSettings.maxDurationMs}
             min={300}
             max={20_000}
@@ -1301,7 +1299,7 @@ function CaptionsSettings() {
             onValueChange={(maxDurationMs) => setFlowSettings({ ...flowSettings, maxDurationMs })}
           />
           <NumberField
-            label="Pause sensitivity"
+            label={COPY.captions.pauseSensitivity}
             value={flowSettings.pauseMs}
             min={0}
             max={2_000}
@@ -1309,7 +1307,7 @@ function CaptionsSettings() {
             onValueChange={(pauseMs) => setFlowSettings({ ...flowSettings, pauseMs })}
           />
           <NumberField
-            label="Line gap"
+            label={COPY.captions.lineGap}
             value={flowSettings.lineGapPct}
             min={0}
             max={100}
@@ -1317,7 +1315,7 @@ function CaptionsSettings() {
             onValueChange={(lineGapPct) => setFlowSettings({ ...flowSettings, lineGapPct })}
           />
           <NumberField
-            label="Gap between captions"
+            label={COPY.captions.gapBetweenCaptions}
             value={flowSettings.minGapBetweenCaptionsMs}
             min={0}
             max={2_000}
@@ -1333,10 +1331,10 @@ function CaptionsSettings() {
           ))}
         </div>
         <div className="flow-row">
-          <Toggle label="Merge nearby captions" checked={mergeOpen} onChange={setMergeOpen} />
+          <Toggle label={COPY.captions.mergeNearbyCaptions} checked={mergeOpen} onChange={setMergeOpen} />
           {mergeOpen ? (
             <NumberField
-              label="Gap up to"
+              label={COPY.captions.gapUpTo}
               value={mergeGap}
               min={0}
               max={2_000}
@@ -1346,19 +1344,17 @@ function CaptionsSettings() {
           ) : null}
           {mergeOpen ? (
             <Button variant="secondary" onClick={() => void mergeNearby()}>
-              Merge
-            </Button>
+              {COPY.captions.merge}</Button>
           ) : null}
         </div>
       </Card>
 
       <footer className="flow-actions">
-        <span className="flow-actions__hint">{chunks.length} captions ready.</span>
+        <span className="flow-actions__hint">{chunks.length} {COPY.captions.captionsReady}</span>
         <span />
         <Button variant="primary" onClick={() => void runCaptions()}>
           <CaptionsIcon size={16} strokeWidth={1.75} aria-hidden="true" />
-          Add captions
-        </Button>
+          {COPY.captions.addCaptions}</Button>
       </footer>
 
       <StyleEditor
@@ -1370,11 +1366,9 @@ function CaptionsSettings() {
         onClose={() => setStyleOpen(false)}
         onApply={() => {
           setStyleOpen(false);
-          notify('Style applied.', 'success');
+          notify(COPY.captions.styleApplied, 'success');
         }}
-        onSavePreset={(saved) => {
-          saveCaptionPreset(saved);
-        }}
+        onSavePreset={(saved) => saveCaptionPreset(saved)}
       />
       <PositionSize
         open={positionOpen}
@@ -1408,22 +1402,20 @@ function CaptionsSettings() {
       ) : null}
       <Modal
         open={runOpen}
-        title="Adding captions"
+        title={COPY.captions.addingCaptions}
         onRequestClose={() => void cancelCaptions()}
         footer={
           runError ? (
             <Button variant="secondary" onClick={() => setRunOpen(false)}>
-              Close
-            </Button>
+              {COPY.captions.close}</Button>
           ) : (
             <Button variant="secondary" onClick={() => void cancelCaptions()}>
-              Cancel
-            </Button>
+              {COPY.captions.cancel}</Button>
           )
         }
       >
         <div className="run-stages">
-          {['Analysing', 'Backing up', 'Cutting', 'Done'].map((stage) => (
+          {[COPY.captions.analysing, COPY.captions.backingUp, COPY.captions.cutting, COPY.captions.done].map((stage) => (
             <span
               key={stage}
               className={`run-stage ${
@@ -1436,42 +1428,62 @@ function CaptionsSettings() {
         </div>
         <Progress label={runStage} value={runProgress} />
         <p className="flow-meta">
-          A nested sequence appears on the first free video track; the original
-          sequence is never renamed. Cancel during cutting restores the backup.
-        </p>
+          {COPY.captions.aNestedSequenceAppearsOnThe}</p>
         {runError ? (
-          <Banner kind="error" title="The run stopped">
-            {runError}
+          <Banner
+            kind="error"
+            title={COPY.captions.theRunStopped}
+            action={
+              runBackup ? (
+                <Button
+                  variant="secondary"
+                  onClick={async () => {
+                    try {
+                      await bridge().restore(runBackup);
+                      setRunBackup(null);
+                      setRunError(null);
+                      setRunErrorCode(undefined);
+                      notify(COPY.captions.backupRestored, 'success');
+                    } catch (error) {
+                      notify(`Restore failed: ${describeError(error)}`, 'error');
+                    }
+                  }}
+                >
+                  {COPY.captions.restoreBackup}</Button>
+              ) : isPackError(runErrorCode) ? (
+                <Button variant="secondary" onClick={() => navigate('packs')}>
+                  {COPY.captions.openPacks}</Button>
+              ) : undefined
+            }
+          >
+            {isPackError(runErrorCode) ? stateCopy('modelMissing') : runError}
           </Banner>
         ) : null}
       </Modal>
       <Modal
         open={finished}
-        title="Finished"
+        title={COPY.captions.finished}
         onRequestClose={() => setFinished(false)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setFinished(false)}>
-              Close
-            </Button>
+              {COPY.captions.close}</Button>
             <Button variant="primary" onClick={() => navigate('home')}>
-              Done
-            </Button>
+              {COPY.captions.done}</Button>
           </>
         }
       >
-        <p>{chunks.length} captions were added to the nested sequence.</p>
+        <p>{chunks.length} {COPY.captions.captionsWereAddedToTheNested}</p>
         {runBackup ? (
           <div className="flow-row">
             <Button
               variant="secondary"
               onClick={async () => {
                 await bridge().restore(runBackup);
-                notify('Backup restored.', 'success');
+                notify(COPY.captions.backupRestored, 'success');
               }}
             >
-              Restore backup
-            </Button>
+              {COPY.captions.restoreBackup}</Button>
           </div>
         ) : null}
       </Modal>

@@ -14,10 +14,10 @@ import {
 
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
-import { describeError } from '../errors';
+import { describeError, isPackError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
-import { hostDifference, stateCopy } from '../strings';
+import { COPY, hostDifference, stateCopy } from '../strings';
 import {
   absoluteRemovals,
   advancePlayhead,
@@ -78,7 +78,6 @@ export function Silences({ step }: { step: 'sections' | 'settings' }) {
 function SectionsStep() {
   const {
     sequence,
-    hosts,
     hostConnection,
     refreshHosts,
     notify,
@@ -94,6 +93,7 @@ function SectionsStep() {
     trackIds: string[];
   } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [scopeIssue, setScopeIssue] = useState<'emptyScope' | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [restoring, setRestoring] = useState<string | null>(null);
 
@@ -111,6 +111,7 @@ function SectionsStep() {
 
   useEffect(() => {
     setAvailable(null);
+    setScopeIssue(null);
     if (!scope) return;
     let alive = true;
     setChecking(true);
@@ -118,18 +119,16 @@ function SectionsStep() {
       try {
         const selection = await bridge().scopeGet(scope);
         if (!alive) return;
-        if (selection.ranges.length === 0) {
-          notify('The host returned no selected range.', 'warning');
-          return;
-        }
-        if (selection.trackIds.length === 0) {
-          notify('The host returned no audio tracks for this scope.', 'warning');
+        if (selection.ranges.length === 0 || selection.trackIds.length === 0) {
+          setScopeIssue('emptyScope');
+          notify(COPY.silences.theHostReturnedNoSelectedRange, 'warning');
           return;
         }
         const map = await bridge().audioMap(selection.trackIds);
         if (!alive) return;
         if (map.clips.length === 0) {
-          notify('The selected tracks have no audio.', 'warning');
+          setScopeIssue('emptyScope');
+          notify(COPY.silences.theSelectedTracksHaveNoAudio, 'warning');
           return;
         }
         setAvailable({ ranges: selection.ranges, trackIds: selection.trackIds });
@@ -149,7 +148,9 @@ function SectionsStep() {
     trackIds.includes(track.id),
   );
   const locked = selectedTracks.some((track) => track.locked);
-  const canValidate = scope !== null && available !== null && trackIds.length > 0;
+  const noTracks = sequence !== null && sequence.tracks.length === 0;
+  const canValidate =
+    sequence !== null && scope !== null && available !== null && trackIds.length > 0;
   const selectedDuration = available
     ? available.ranges.reduce(
         (total, range) => total + (range.endMs - range.startMs),
@@ -158,7 +159,7 @@ function SectionsStep() {
     : 0;
 
   const validate = async () => {
-    if (!scope || !available) return;
+    if (!sequence || !scope || !available) return;
     setSilenceSelection({
       scope,
       trackIds: available.trackIds,
@@ -180,31 +181,42 @@ function SectionsStep() {
     }
   };
 
+  const restorableRun = runs.find((run) => run.restoreAvailable);
+
   return (
     <main className="content flow-page">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Silences · Sections</h1>
+          <h1 className="page-title">{COPY.silences.silencesSections}</h1>
           <p className="page-subtitle">
-            Choose where to analyse and which audio tracks count. Locked tracks
-            are warned about, never blocked.
-          </p>
+            {COPY.silences.chooseWhereToAnalyseAndWhich}</p>
         </div>
       </header>
 
-      {hosts.length === 0 ? (
-        <Banner kind="warning" title="No host connected">
-          Open Premiere Pro or DaVinci Resolve and load a sequence first.
-        </Banner>
+      {!hostConnection.connected ? (
+        <Banner
+          kind="warning"
+          title={COPY.silences.noHostConnected}
+          action={
+            restorableRun ? (
+              <Button
+                variant="secondary"
+                loading={restoring === restorableRun.id}
+                onClick={() => void restore(restorableRun)}
+              >
+                {COPY.silences.restoreBackup}</Button>
+            ) : undefined
+          }
+        >
+          {stateCopy('noHost')}</Banner>
       ) : null}
       {!sequence ? (
         <Banner
           kind="warning"
-          title="No sequence open"
+          title={COPY.silences.noSequenceOpen}
           action={
             <Button variant="secondary" onClick={() => void refreshHosts()}>
-              Re-check
-            </Button>
+              {COPY.silences.reCheck}</Button>
           }
         >
           {stateCopy('noSequence')}
@@ -213,38 +225,42 @@ function SectionsStep() {
         <p className="flow-meta">{hostDifference(hostConnection.host?.id)}</p>
       )}
 
-      <Card title="Scope" help="The scope decides which time ranges are analysed.">
+      <Card title={COPY.silences.scope} help={COPY.silences.theScopeDecidesWhichTimeRanges}>
         <SegmentedControl<ScopeMode>
-          label="Scope"
+          label={COPY.silences.scope}
           value={scope}
           options={[
-            { value: 'entire', label: 'Entire timeline' },
-            { value: 'inout', label: 'In/Out points' },
-            { value: 'selected', label: 'Selected clips' },
+            { value: 'entire', label: COPY.silences.entireTimeline },
+            { value: 'inout', label: COPY.silences.inOutPoints },
+            { value: 'selected', label: COPY.silences.selectedClips },
           ]}
           onChange={setScope}
         />
         <p className="flow-meta">
-          {scope === null
-            ? 'Choose one of the three scopes to continue.'
+          {noTracks
+            ? stateCopy('noTracks')
+            : scope === null
+            ? COPY.silences.chooseOneOfTheThreeScopes
             : checking
-              ? 'Checking the host selection…'
+              ? COPY.silences.checkingTheHostSelection
+              : scopeIssue
+                ? stateCopy(scopeIssue)
               : available
                 ? `${formatDuration(selectedDuration)} selected in ${
                     available.ranges.length > 1
                       ? `${available.ranges.length} ranges`
                       : scope === 'entire'
-                        ? 'the entire timeline'
+                        ? COPY.silences.theEntireTimeline
                         : scope === 'inout'
-                          ? 'the in/out range'
-                          : 'the selected clips'
+                          ? COPY.silences.theInOutRange
+                          : COPY.silences.theSelectedClips
                   }`
-                : 'No range or audio was found for this scope.'}
+                : COPY.silences.noRangeOrAudioWasFound}
         </p>
-        <div className="flow-legend" aria-label="Track legend">
-          <span><i className="legend-swatch legend-swatch--analysed" /> Analysed</span>
-          <span><i className="legend-swatch legend-swatch--ignored" /> Ignored</span>
-          <span><i className="legend-swatch legend-swatch--affected" /> Affected</span>
+        <div className="flow-legend" aria-label={COPY.silences.trackLegend}>
+          <span><i className="legend-swatch legend-swatch--analysed" /> {COPY.silences.analysed}</span>
+          <span><i className="legend-swatch legend-swatch--ignored" /> {COPY.silences.ignored}</span>
+          <span><i className="legend-swatch legend-swatch--affected" /> {COPY.silences.affected}</span>
         </div>
         <div className="track-list">
           {(sequence?.tracks ?? []).map((track, index) => (
@@ -265,7 +281,7 @@ function SectionsStep() {
             />
           ))}
           {(sequence?.tracks.length ?? 0) === 0 ? (
-            <p className="flow-meta">No audio tracks were returned by the host.</p>
+            <p className="flow-meta">{COPY.silences.noAudioTracksWereReturnedBy}</p>
           ) : null}
         </div>
         <div className="flow-row">
@@ -274,26 +290,24 @@ function SectionsStep() {
             onClick={() => setTrackIds([])}
             disabled={trackIds.length === 0}
           >
-            Clear selection
-          </Button>
+            {COPY.silences.clearSelection}</Button>
           {locked ? (
             <span className="flow-warning">
               <Lock size={14} strokeWidth={1.75} aria-hidden="true" />
-              A selected track is locked. The run is still allowed.
-            </span>
+              {stateCopy('lockedTracks')}</span>
           ) : null}
         </div>
       </Card>
 
       {runs.length > 0 ? (
-        <Card title="Previous runs" help="Backups stay in the host bin until you delete them.">
+        <Card title={COPY.silences.previousRuns} help={COPY.silences.backupsStayInTheHostBin}>
           <ul className="run-list">
             {runs.slice(0, 5).map((run) => (
               <li key={run.id} className="run-list__item">
                 <div>
                   <strong>{run.sequenceName}</strong>
                   <span className="flow-meta">
-                    {run.kind === 'silence' ? 'Silences' : 'Captions'} · {new Date(run.at).toLocaleString()}
+                    {run.kind === 'silence' ? COPY.silences.silences : COPY.silences.captions} · {new Date(run.at).toLocaleString()}
                   </span>
                 </div>
                 <Button
@@ -303,8 +317,7 @@ function SectionsStep() {
                   onClick={() => void restore(run)}
                 >
                   <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
-                  Restore
-                </Button>
+                  {COPY.silences.restore}</Button>
               </li>
             ))}
           </ul>
@@ -313,12 +326,11 @@ function SectionsStep() {
 
       <footer className="flow-actions">
         <span className={`flow-actions__hint ${canValidate ? '' : 'is-warning'}`}>
-          {canValidate ? 'Ready to preview the cuts.' : 'Please define audio sections'}
+          {canValidate ? COPY.silences.readyToPreviewTheCuts : COPY.silences.pleaseDefineAudioSections}
         </span>
         <RangeStrip durationMs={90_000} range={null} />
         <Button variant="primary" disabled={!canValidate} onClick={() => void validate()}>
-          Validate sections
-        </Button>
+          {COPY.silences.validateSections}</Button>
       </footer>
     </main>
   );
@@ -408,7 +420,7 @@ function SettingsStep() {
         if (map.clips.length === 0) {
           setWave(null);
           setResult(null);
-          notify('The selected tracks have no audio.', 'warning');
+          notify(COPY.silences.theSelectedTracksHaveNoAudio, 'warning');
           return;
         }
         const range = ranges.length
@@ -710,24 +722,20 @@ function SettingsStep() {
     <main className="content flow-page">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Silences · Settings</h1>
+          <h1 className="page-title">{COPY.silences.silencesSettings}</h1>
           <p className="page-subtitle">
-            Drag the threshold or pick a preset. The waveform and the summary
-            update as you change the timing.
-          </p>
+            {COPY.silences.dragTheThresholdOrPickA}</p>
         </div>
         <span className="flow-meta" data-testid="analysis-ms">
-          Re-analysis {analysisMs.toFixed(1)} ms from cached frames
-        </span>
+          {COPY.silences.reAnalysis}{analysisMs.toFixed(1)} {COPY.silences.msFromCachedFrames}</span>
       </header>
 
       {lockedSelected ? (
-        <Banner kind="warning" title="Locked track selected">
-          The host reports a locked track in scope. The run is still allowed.
-        </Banner>
+        <Banner kind="warning" title={COPY.silences.lockedTrackSelected}>
+          {stateCopy('lockedTracks')}</Banner>
       ) : null}
 
-      <Card title="Preview" help="Silences are red; the green edges are the keep margins.">
+      <Card title={COPY.silences.preview} help={COPY.silences.silencesAreRedTheGreenEdges}>
         <WaveformView
           durationMs={duration}
           peaks={wave?.peaks ?? []}
@@ -744,7 +752,7 @@ function SettingsStep() {
         <div className="player">
           <Button
             variant="secondary"
-            aria-label={playing ? 'Pause preview' : 'Play preview'}
+            aria-label={playing ? COPY.silences.pausePreview : COPY.silences.playPreview}
             onClick={() => void togglePlay()}
           >
             {playing ? (
@@ -752,9 +760,9 @@ function SettingsStep() {
             ) : (
               <Play size={16} strokeWidth={1.75} aria-hidden="true" />
             )}
-            {playing ? 'Pause' : 'Play'}
+            {playing ? COPY.silences.pause : COPY.silences.play}
           </Button>
-          <div className="player__speeds" role="group" aria-label="Playback speed">
+          <div className="player__speeds" role="group" aria-label={COPY.silences.playbackSpeed}>
             {SPEEDS.map((value) => (
               <button
                 key={value}
@@ -768,7 +776,7 @@ function SettingsStep() {
             ))}
           </div>
           <Toggle
-            label="Skip silences"
+            label={COPY.silences.skipSilences}
             checked={skipSilences}
             onChange={setSkipSilences}
           />
@@ -777,29 +785,29 @@ function SettingsStep() {
       </Card>
 
       <div className="flow-summary" aria-live="polite">
-        <strong>{remove.length} silence{remove.length === 1 ? '' : 's'}</strong>
-        <span>saves {formatSaved(result?.savedMs ?? 0)} ({percent}%)</span>
+        <strong>{remove.length} {COPY.silences.silence}{remove.length === 1 ? '' : 's'}</strong>
+        <span>{COPY.silences.saves}{formatSaved(result?.savedMs ?? 0)} ({percent}%)</span>
         {result?.thresholdFallback ? (
-          <span className="flow-warning">Automatic threshold used the safe fallback.</span>
+          <span className="flow-warning">{COPY.silences.automaticThresholdUsedTheSafeFallback}</span>
         ) : null}
       </div>
 
       <div className="flow-grid">
         <Card
-          title="Detection"
-          help="Auto finds the noise floor. Dragging the threshold switches to manual."
+          title={COPY.silences.detection}
+          help={COPY.silences.autoFindsTheNoiseFloorDragging}
         >
           <Toggle
-            label="Auto threshold"
+            label={COPY.silences.autoThreshold}
             checked={settings.auto}
             onChange={(auto) => requestAnalysis({ ...settings, auto })}
           />
           <div className="detection-value">
-            <span className="field__label">Detected</span>
-            <strong>{Math.round(result?.detectedDb ?? settings.thresholdDb)} dB</strong>
+            <span className="field__label">{COPY.silences.detected}</span>
+            <strong>{Math.round(result?.detectedDb ?? settings.thresholdDb)} {COPY.silences.dB}</strong>
           </div>
           <Slider
-            label="Threshold"
+            label={COPY.silences.threshold}
             value={settings.auto ? Math.round(result?.detectedDb ?? settings.thresholdDb) : settings.thresholdDb}
             min={-120}
             max={0}
@@ -815,15 +823,15 @@ function SettingsStep() {
                 key={preset.id}
                 label={preset.name}
                 selected={presetId === preset.id}
-                title={preset.builtin ? 'Built-in preset' : 'Your preset'}
+                title={preset.builtin ? COPY.silences.builtInPreset : COPY.silences.yourPreset}
                 onClick={() => applyPreset(preset)}
               />
             ))}
             <button
               type="button"
               className="chip chip--add"
-              aria-label="Save current timing as a preset"
-              title="Save current timing as a preset"
+              aria-label={COPY.silences.saveCurrentTimingAsAPreset}
+              title={COPY.silences.saveCurrentTimingAsAPreset}
               onClick={addCustomPreset}
             >
               <Plus size={14} strokeWidth={1.75} />
@@ -835,7 +843,7 @@ function SettingsStep() {
               type="file"
               accept="application/json,.json"
               className="sr-only"
-              aria-label="Import silence presets"
+              aria-label={COPY.silences.importSilencePresets}
               onChange={(event) => {
                 const file = event.target.files?.[0];
                 if (file) void importPresets(file);
@@ -844,18 +852,16 @@ function SettingsStep() {
             />
             <Button variant="ghost" onClick={() => fileInput.current?.click()}>
               <Upload size={16} strokeWidth={1.75} aria-hidden="true" />
-              Import
-            </Button>
+              {COPY.silences.import}</Button>
             <Button variant="ghost" onClick={exportPresets}>
               <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-              Export
-            </Button>
+              {COPY.silences.export}</Button>
           </div>
         </Card>
 
-        <Card title="Timing" help="Editing any field switches the preset to Custom.">
+        <Card title={COPY.silences.timing} help={COPY.silences.editingAnyFieldSwitchesThePreset}>
           <NumberField
-            label="Remove silences longer than"
+            label={COPY.silences.removeSilencesLongerThan}
             value={settings.removeLongerThanMs}
             min={0}
             max={60_000}
@@ -863,7 +869,7 @@ function SettingsStep() {
             onValueChange={(removeLongerThanMs) => changeTiming({ removeLongerThanMs })}
           />
           <NumberField
-            label="Keep talks longer than"
+            label={COPY.silences.keepTalksLongerThan}
             value={settings.keepTalksLongerThanMs}
             min={0}
             max={60_000}
@@ -872,7 +878,7 @@ function SettingsStep() {
           />
           <div className="flow-grid flow-grid--two">
             <NumberField
-              label="Margin before"
+              label={COPY.silences.marginBefore}
               value={settings.marginBeforeMs}
               min={0}
               max={2_000}
@@ -880,7 +886,7 @@ function SettingsStep() {
               onValueChange={(marginBeforeMs) => changeTiming({ marginBeforeMs })}
             />
             <NumberField
-              label="Margin after"
+              label={COPY.silences.marginAfter}
               value={settings.marginAfterMs}
               min={0}
               max={2_000}
@@ -889,11 +895,10 @@ function SettingsStep() {
             />
           </div>
           <div className="timing-mode">
-            <span className="field__label">Mode</span>
+            <span className="field__label">{COPY.silences.mode}</span>
             <Button variant="secondary" disabled>
               <Volume2 size={16} strokeWidth={1.75} aria-hidden="true" />
-              Remove (v1)
-            </Button>
+              {COPY.silences.removeV1}</Button>
           </div>
         </Card>
       </div>
@@ -902,7 +907,7 @@ function SettingsStep() {
         <span className="flow-actions__hint">
           {result && !stale
             ? `${formatSaved(result.savedMs)} will be removed.`
-            : 'Analysing…'}
+            : COPY.silences.analysing}
         </span>
         <RangeStrip durationMs={duration} range={range} playheadMs={playhead} />
         <Button
@@ -911,8 +916,7 @@ function SettingsStep() {
           onClick={() => setRunOpen(true)}
         >
           <Scissors size={16} strokeWidth={1.75} aria-hidden="true" />
-          Cut silences
-        </Button>
+          {COPY.silences.cutSilences}</Button>
       </footer>
 
       <RunDialog
@@ -923,38 +927,36 @@ function SettingsStep() {
         onClose={() => setRunOpen(false)}
         onCancelled={() => {
           setRunOpen(false);
-          notify('The run was cancelled before the cuts were applied.', 'info');
+          notify(COPY.silences.theRunWasCancelledBeforeThe, 'info');
         }}
         onFinished={(info) => {
           setRunOpen(false);
           setFinished(info);
           setRestored(false);
         }}
+        onOpenPacks={() => navigate('packs')}
         notify={notify}
       />
 
       <Modal
         open={finished !== null}
-        title="Finished"
+        title={COPY.silences.finished}
         onRequestClose={() => setFinished(null)}
         footer={
           <>
             <Button variant="ghost" onClick={() => setFinished(null)}>
-              Close
-            </Button>
+              {COPY.silences.close}</Button>
             <Button variant="primary" onClick={() => navigate('captions-sections')}>
-              Next: Captions
-            </Button>
+              {COPY.silences.nextCaptions}</Button>
           </>
         }
       >
         {finished ? (
           <div className="finish-copy">
             <p>
-              Finished in <strong>{formatDuration(finished.elapsedMs)}</strong>,
-              saved you <strong>{formatSaved(finished.savedMs)}</strong>.
+              {COPY.silences.finishedIn}<strong>{formatDuration(finished.elapsedMs)}</strong>{COPY.silences.savedYou}<strong>{formatSaved(finished.savedMs)}</strong>.
             </p>
-            <p>Backups stay in the host bin until you delete them.</p>
+            <p>{COPY.silences.backupsStayInTheHostBin}</p>
             <div className="flow-row">
               <Button
                 variant="secondary"
@@ -962,19 +964,18 @@ function SettingsStep() {
                 onClick={async () => {
                   await bridge().restore(finished.backupId);
                   setRestored(true);
-                  notify('Backup restored.', 'success');
+                  notify(COPY.silences.backupRestored, 'success');
                 }}
               >
                 <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
-                {restored ? 'Backup restored' : 'Restore backup'}
+                {restored ? COPY.silences.backupRestored2 : COPY.silences.restoreBackup}
               </Button>
               <Button
                 variant="ghost"
-                onClick={() => notify('Backups live in the host bin SvaraFlow/Backups.', 'info')}
+                onClick={() => notify(COPY.silences.backupsLiveInTheHostBin, 'info')}
               >
                 <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
-                Open backups bin
-              </Button>
+                {COPY.silences.openBackupsBin}</Button>
             </div>
           </div>
         ) : null}
@@ -991,6 +992,7 @@ function RunDialog({
   onClose,
   onCancelled,
   onFinished,
+  onOpenPacks,
   notify,
 }: {
   open: boolean;
@@ -1000,12 +1002,14 @@ function RunDialog({
   onClose: () => void;
   onCancelled: () => void;
   onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
+  onOpenPacks: () => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
   const [stage, setStage] = useState<'idle' | 'analysing' | 'backing' | 'cutting' | 'done'>('idle');
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [failed, setFailed] = useState<string | null>(null);
+  const [failedCode, setFailedCode] = useState<string | undefined>();
   const backupRef = useRef<string | null>(null);
   const cancelled = useRef(false);
   const restored = useRef(false);
@@ -1047,7 +1051,15 @@ function RunDialog({
         const ranges = removals;
         await new Promise((resolve) => setTimeout(resolve, 350));
         if (cancelled.current) return;
-        await bridge().cutApply(backup, ranges);
+        const report = await bridge().cutApply(backup, ranges);
+        if (report.applied !== ranges.length) {
+          throw Object.assign(
+            new Error(
+              `The host applied ${report.applied} of ${ranges.length} cuts.`,
+            ),
+            { code: 'partial_apply' },
+          );
+        }
         if (cancelled.current) {
           if (!restored.current) {
             restored.current = true;
@@ -1068,20 +1080,23 @@ function RunDialog({
           restored.current = true;
           try {
             await bridge().restore(backupRef.current);
-            notify('The cut failed: the backup was restored.', 'warning');
+            notify(COPY.silences.theCutFailedTheBackupWas, 'warning');
           } catch {
-            notify('The cut failed and the backup could not be restored.', 'error');
+            notify(COPY.silences.theCutFailedAndTheBackup, 'error');
           }
         }
         const code = (error as { code?: string }).code;
+        setFailedCode(code);
         setFailed(
-          code === 'host_disconnected'
-            ? stateCopy('bridgeLost')
-            : code === 'disk_full'
-              ? stateCopy('diskLow')
-              : code === 'backup_failed'
-                ? stateCopy('backupFailed')
-                : describeError(error),
+          isPackError(code)
+            ? stateCopy('modelMissing')
+            : code === 'host_disconnected'
+              ? stateCopy('bridgeLost')
+              : code === 'disk_full'
+                ? stateCopy('diskLow')
+                : code === 'backup_failed'
+                  ? stateCopy('backupFailed')
+                  : describeError(error),
         );
         setStage('idle');
       }
@@ -1094,7 +1109,7 @@ function RunDialog({
     if (stage === 'cutting' && backup && !restored.current) {
       restored.current = true;
       await bridge().restore(backup);
-      notify('Cancelled during cutting: the backup was restored.', 'warning');
+      notify(COPY.silences.cancelledDuringCuttingTheBackupWas, 'warning');
     } else {
       onCancelled();
     }
@@ -1112,13 +1127,12 @@ function RunDialog({
   return (
     <Modal
       open={open}
-      title="Cutting silences"
+      title={COPY.silences.cuttingSilences}
       onRequestClose={() => void cancel()}
       footer={
         stage !== 'done' ? (
           <Button variant="secondary" onClick={() => void cancel()}>
-            Cancel
-          </Button>
+            {COPY.silences.cancel}</Button>
         ) : null
       }
     >
@@ -1136,12 +1150,36 @@ function RunDialog({
       </div>
       <Progress label={labels[stage]} value={percent} />
       <p className="flow-meta">
-        {settings.removeLongerThanMs} ms minimum silence ·{' '}
-        {result?.remove.length ?? 0} cuts · {elapsed.toFixed(1)} s elapsed.
-        Cancel during cutting restores the backup automatically.
-      </p>
+        {settings.removeLongerThanMs} {COPY.silences.msMinimumSilence}{' '}
+        {result?.remove.length ?? 0} {COPY.silences.cuts}{elapsed.toFixed(1)} {COPY.silences.sElapsedCancelDuringCuttingRestores}</p>
       {failed ? (
-        <Banner kind="error" title="The run stopped">
+        <Banner
+          kind="error"
+          title={COPY.silences.theRunStopped}
+          action={
+            failedCode === 'host_disconnected' && backupRef.current ? (
+              <Button
+                variant="secondary"
+                onClick={async () => {
+                  const backup = backupRef.current;
+                  if (!backup) return;
+                  try {
+                    await bridge().restore(backup);
+                    setFailed(null);
+                    setFailedCode(undefined);
+                    notify(COPY.silences.backupRestored, 'success');
+                  } catch (error) {
+                    notify(`Restore failed: ${describeError(error)}`, 'error');
+                  }
+                }}
+              >
+                {COPY.silences.restoreBackup}</Button>
+            ) : isPackError(failedCode) ? (
+              <Button variant="secondary" onClick={onOpenPacks}>
+                {COPY.silences.openPacks}</Button>
+            ) : undefined
+          }
+        >
           {failed}
         </Banner>
       ) : null}
