@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "hosts": [
+    {
+      "id": "premiere",
+      "name": "Adobe Premiere Pro",
+      "testedMajors": [26],
+      "testedVersions": [],
+      "minSupportedMajor": 24,
+      "note": "v1 claims Premiere 26.x only; 24 and 25 are untested."
+    },
+    {
+      "id": "resolve",
+      "name": "DaVinci Resolve Studio",
+      "testedMajors": [21],
+      "testedVersions": ["21.2.1"],
+      "minSupportedMajor": 20,
+      "note": "Studio 21.2.1 is tested; other versions from 20 are untested."
+    }
+  ]
+}

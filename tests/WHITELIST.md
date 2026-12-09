@@ -14,4 +14,4 @@ folder and is not on this list, or if a whitelisted file does not point its
 
 | File | Reason |
 |---|---|
-| _(none)_ | No hooks yet. |
+| `app/src-tauri/src/settings.rs` | Tests the per-user settings JSON, atomic write and schema migration through the private module. |
