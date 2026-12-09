@@ -89,6 +89,9 @@ export interface Bridge {
   ): Promise<Transcript>;
   importSrt(text: string, name: string, language: string): Promise<Transcript>;
   exportSrt(transcript: Transcript): Promise<string>;
+  listTranscripts(): Promise<Transcript[]>;
+  deleteTranscript(id: string): Promise<void>;
+  renameTranscript(id: string, name: string): Promise<Transcript>;
   flowTranscript(
     transcript: Transcript,
     language: string,
@@ -253,19 +256,21 @@ function mockAnalyze(settings: SilenceSettings): SilenceResult {
   }
 
   const remove: Range[] = [];
-  runStart = 0;
-  for (let index = 0; index <= frameCount; index += 1) {
-    if (index === frameCount || !quiet[index]) {
-      const startMs = runStart * FRAME_MS;
-      const endMs = Math.min(index * FRAME_MS, MOCK_DURATION_MS);
-      if (
-        quiet[runStart] &&
-        endMs - startMs >= settings.removeLongerThanMs
-      ) {
+  let index = 0;
+  while (index < frameCount) {
+    const isQuiet = quiet[index];
+    let end = index;
+    while (end < frameCount && quiet[end] === isQuiet) {
+      end += 1;
+    }
+    if (isQuiet) {
+      const startMs = index * FRAME_MS;
+      const endMs = Math.min(end * FRAME_MS, MOCK_DURATION_MS);
+      if (endMs - startMs >= settings.removeLongerThanMs) {
         remove.push({ startMs, endMs });
       }
-      runStart = index;
     }
+    index = end;
   }
 
   // Extend speech by the margins: shrink each removal and drop slivers.
@@ -648,7 +653,30 @@ export class MockBridge implements Bridge {
     transcript.name = name;
     transcript.language = language;
     transcript.pack = '';
+    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
+    writeJson('svaraflow.transcripts', [transcript, ...history].slice(0, 20));
     return transcript;
+  }
+
+  async listTranscripts(): Promise<Transcript[]> {
+    return readJson<Transcript[]>('svaraflow.transcripts', []);
+  }
+
+  async deleteTranscript(id: string): Promise<void> {
+    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
+    writeJson(
+      'svaraflow.transcripts',
+      history.filter((transcript) => transcript.id !== id),
+    );
+  }
+
+  async renameTranscript(id: string, name: string): Promise<Transcript> {
+    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
+    const next = history.map((transcript) =>
+      transcript.id === id ? { ...transcript, name } : transcript,
+    );
+    writeJson('svaraflow.transcripts', next);
+    return next.find((transcript) => transcript.id === id) ?? mockTranscript();
   }
 
   async exportSrt(transcript: Transcript): Promise<string> {
@@ -860,6 +888,18 @@ export class TauriBridge implements Bridge {
 
   async exportSrt(transcript: Transcript): Promise<string> {
     return invoke<string>('export_srt', { transcript });
+  }
+
+  async listTranscripts(): Promise<Transcript[]> {
+    return [];
+  }
+
+  async deleteTranscript(): Promise<void> {
+    throw new Error('Transcript history arrives with T7 storage');
+  }
+
+  async renameTranscript(): Promise<Transcript> {
+    throw new Error('Transcript history arrives with T7 storage');
   }
 
   async flowTranscript(

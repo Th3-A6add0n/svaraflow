@@ -1,0 +1,64 @@
+/**
+ * Bridge and Tauri error codes mapped to one user-facing sentence each.
+ *
+ * The mapping is data: a new code without an entry falls back to the message
+ * the layer sent, so a host never blocks silently.
+ */
+
+export const ERROR_MESSAGES: Record<string, string> = {
+  host_disconnected: 'The host bridge disconnected. Reopen the host panel or restart the app.',
+  host_timeout: 'The host did not answer in time. Check that the sequence is open and try again.',
+  host_unauthorized: 'The bridge token did not match. Restart the app so a fresh token is written.',
+  host_busy: 'Another bridge client is already connected. Close the other panel and try again.',
+  bridge_unavailable: 'The local bridge server did not start. Restart the app.',
+  bridge_failed: 'The bridge could not complete the request. Try again.',
+  media_missing: 'The audio file is missing. Relink the media in the host and try again.',
+  media_unsupported: 'The audio codec is not supported. Convert the file to WAV, FLAC, MP3 or AAC.',
+  audio_decode: 'The audio could not be decoded. Check the file and try again.',
+  transcript_invalid: 'The transcript is not valid. Fix the highlighted word or chunk and try again.',
+  preset_invalid: 'The preset file is not valid. Import a preset exported by SvaraFlow.',
+  worker_failed: 'The background worker stopped. Try again.',
+  settings_read: 'The settings file could not be read. Defaults are in use.',
+  settings_write: 'The settings file could not be saved. Check the folder permissions.',
+  settings_invalid: 'The settings file is not valid. Defaults are in use.',
+  settings_newer: 'The settings file comes from a newer build. Defaults are in use.',
+  settings_version: 'The settings version is not supported by this build.',
+  settings_threads: 'Threads must be between 1 and 256.',
+  settings_pack: 'The selected pack list is invalid.',
+  pack_missing: 'That language pack is not installed. Download it from the packs screen.',
+  pack_checksum: 'The download failed its SHA-256 check. Download it again.',
+  host_locked: 'The host reports a locked track. The run is still allowed.',
+  sequence_missing: 'Open a sequence in the host first.',
+  unsupported_protocol_version: 'The host bridge speaks a newer protocol. Update both sides.',
+  malformed_json: 'The host bridge sent a malformed message. Restart the host panel.',
+  authentication_required: 'The host bridge did not authenticate. Restart the app.',
+  unsupported_request: 'The host sent a request the app does not accept.',
+  transcribe_failed: 'Transcription failed. Check the model pack and try again.',
+  captions_failed: 'The caption sequence could not be created. The backup is untouched.',
+  silence_failed: 'The silence analysis failed. Check the audio and try again.',
+  restore_failed: 'The backup could not be restored. Open the host bin and restore it by hand.',
+};
+
+export function errorMessage(code: string, fallback?: string): string {
+  return ERROR_MESSAGES[code] ?? fallback ?? `Something went wrong (${code}).`;
+}
+
+export function describeError(error: unknown): string {
+  if (typeof error === 'string') {
+    return errorMessage(error, error);
+  }
+  if (error && typeof error === 'object') {
+    const record = error as { code?: unknown; message?: unknown };
+    if (typeof record.code === 'string') {
+      return errorMessage(
+        record.code,
+        typeof record.message === 'string' ? record.message : undefined,
+      );
+    }
+    if (typeof record.message === 'string') {
+      return record.message;
+    }
+  }
+  if (error instanceof Error) return error.message;
+  return 'Something went wrong.';
+}

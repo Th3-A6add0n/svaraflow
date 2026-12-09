@@ -1,0 +1,905 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ArrowRight,
+  Captions as CaptionsIcon,
+  CheckCircle2,
+  DownloadCloud,
+  FileText,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+
+import { useApp } from '../app-context';
+import { bridge, defaultStyle } from '../bridge';
+import { describeError } from '../errors';
+import { readTextFile } from '../file';
+import { formatDuration } from '../format';
+import type {
+  BreakRules,
+  CaptionStyle,
+  Chunk,
+  FlowSettings,
+  InstalledPack,
+  Preset,
+  PresetDocuments,
+  ScopeMode,
+  Transcript,
+} from '../types';
+import {
+  Banner,
+  Button,
+  Card,
+  Modal,
+  NumberField,
+  Progress,
+  SearchableList,
+  SegmentedControl,
+  Toggle,
+  TrackRow,
+} from '../ui';
+import { CaptionPreview } from '../components/CaptionPreview';
+import { PositionSize, StyleEditor } from '../components/StyleEditor';
+import { TranscriptEditor } from '../components/TranscriptEditor';
+
+const LANGUAGES = [
+  ['hinglish', 'Hinglish (Roman)', 'Hinglish', '874 MB'],
+  ['hi', 'Hindi (Devanagari)', 'Indic', '610 MB'],
+  ['en', 'English', 'Global', '874 MB'],
+  ['es', 'Spanish', 'Global', '874 MB'],
+  ['ja', 'Japanese', 'Global', '874 MB'],
+  ['fr', 'French', 'Global', '874 MB'],
+  ['it', 'Italian', 'Global', '874 MB'],
+  ['de', 'German', 'Global', '874 MB'],
+  ['zh', 'Chinese', 'Global', '874 MB'],
+  ['te', 'Telugu', 'Indic', '610 MB'],
+  ['ta', 'Tamil', 'Indic', '610 MB'],
+  ['ml', 'Malayalam', 'Indic', '610 MB'],
+  ['kn', 'Kannada', 'Indic', '610 MB'],
+  ['bn', 'Bengali', 'Indic', '610 MB'],
+  ['vi', 'Vietnamese', 'Global', '874 MB'],
+  ['th', 'Thai', 'Global', '874 MB'],
+  ['mr', 'Marathi', 'Indic', '610 MB'],
+  ['ur', 'Urdu', 'Indic', '610 MB'],
+  ['ar', 'Arabic', 'Global', '874 MB'],
+  ['ru', 'Russian', 'Global', '874 MB'],
+  ['pt', 'Portuguese', 'Global', '874 MB'],
+  ['ko', 'Korean', 'Global', '874 MB'],
+] as const;
+
+const PACK_FOR_LANGUAGE: Record<string, string> = {
+  hinglish: 'hinglish',
+  hi: 'indic',
+  te: 'indic',
+  ta: 'indic',
+  ml: 'indic',
+  kn: 'indic',
+  bn: 'indic',
+  mr: 'indic',
+  ur: 'indic',
+};
+
+const DEFAULT_RULES: BreakRules = {
+  language: 'default',
+  noBreakAfter: ['ke', 'ki', 'ka', 'ko', 'se', 'mein', 'par', 'ne'],
+  noBreakBefore: [],
+  conjunctions: ['aur', 'lekin', 'par', 'because', 'but', 'and'],
+  clauseOpeners: ['toh', 'so', 'then'],
+  sentenceEnd: ['.', '!', '?', '।'],
+  clausePunctuation: [',', ';', ':'],
+};
+
+function flowDefaults(): FlowSettings {
+  return {
+    style: 'follow_speech',
+    charsPerLine: 40,
+    lines: 2,
+    lineGapPct: 12,
+    minGapBetweenCaptionsMs: 80,
+    maxWordsPerCaption: 5,
+    maxDurationMs: 3500,
+    pauseMs: 200,
+    maxCps: 20,
+    minDurationMs: 300,
+  };
+}
+
+export function Captions({ step }: { step: 'sections' | 'language' | 'transcribing' | 'settings' }) {
+  switch (step) {
+    case 'sections':
+      return <CaptionsSections />;
+    case 'language':
+      return <CaptionsLanguage />;
+    case 'transcribing':
+      return <CaptionsTranscribing />;
+    case 'settings':
+      return <CaptionsSettings />;
+  }
+}
+
+function CaptionsSections() {
+  const { sequence, hosts, navigate, setCaptionDraft } = useApp();
+  const [scope, setScope] = useState<ScopeMode | null>(null);
+  const [trackIds, setTrackIds] = useState<string[]>(
+    sequence?.tracks.map((track) => track.id) ?? [],
+  );
+  const canValidate = scope !== null && trackIds.length > 0;
+  const locked = (sequence?.tracks ?? []).some(
+    (track) => trackIds.includes(track.id) && track.locked,
+  );
+
+  const validate = () => {
+    if (!canValidate) return;
+    setCaptionDraft({ transcript: null, language: '', packId: '' });
+    navigate('captions-language');
+  };
+
+  return (
+    <main className="content flow-page">
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Captions · Sections</h1>
+          <p className="page-subtitle">
+            Captions are built from the audio in the chosen range, then placed
+            on a nested sequence without renaming the original.
+          </p>
+        </div>
+      </header>
+      {hosts.length === 0 ? (
+        <Banner kind="warning" title="No host connected">
+          Open Premiere Pro or DaVinci Resolve and load a sequence first.
+        </Banner>
+      ) : null}
+      <Card title="Scope" help="Selected clips becomes available after the range is validated.">
+        <SegmentedControl<ScopeMode>
+          label="Scope"
+          value={scope}
+          options={[
+            { value: 'entire', label: 'Entire timeline' },
+            { value: 'inout', label: 'In/Out points' },
+          ]}
+          onChange={setScope}
+        />
+        <p className="flow-meta">
+          {scope === null
+            ? 'Choose the entire timeline or the in/out range.'
+            : `${formatDuration(scope === 'inout' ? 37_000 : 90_000)} selected`}
+        </p>
+        <div className="track-list">
+          {(sequence?.tracks ?? []).map((track, index) => (
+            <TrackRow
+              key={track.id}
+              name={track.name}
+              checked={trackIds.includes(track.id)}
+              locked={track.locked}
+              seed={index + 3}
+              onCheckedChange={(checked) =>
+                setTrackIds((current) =>
+                  checked ? [...current, track.id] : current.filter((id) => id !== track.id),
+                )
+              }
+            />
+          ))}
+        </div>
+        {locked ? (
+          <span className="flow-warning">A selected track is locked. The run is still allowed.</span>
+        ) : null}
+      </Card>
+      <footer className="flow-actions">
+        <span className={`flow-actions__hint ${canValidate ? '' : 'is-warning'}`}>
+          {canValidate ? 'Ready to choose the language.' : 'Please define audio sections'}
+        </span>
+        <span />
+        <Button variant="primary" disabled={!canValidate} onClick={validate}>
+          Validate sections
+        </Button>
+      </footer>
+    </main>
+  );
+}
+
+function CaptionsLanguage() {
+  const {
+    captionDraft,
+    setCaptionDraft,
+    navigate,
+    notify,
+  } = useApp();
+  const [mode, setMode] = useState<'auto' | 'pick'>('auto');
+  const [language, setLanguage] = useState(captionDraft?.language ?? '');
+  const [questionAnswered, setQuestionAnswered] = useState(false);
+  const [transcripts, setTranscripts] = useState<Transcript[]>([]);
+  const [showAll, setShowAll] = useState(false);
+  const [imported, setImported] = useState<Transcript | null>(
+    captionDraft?.transcript ?? null,
+  );
+  const [packs, setPacks] = useState<InstalledPack[]>([]);
+
+  useEffect(() => {
+    void bridge().listTranscripts().then(setTranscripts);
+    void bridge().installedPacks().then(setPacks);
+  }, []);
+
+  const languageInfo = LANGUAGES.find(([value]) => value === language);
+  const packId = PACK_FOR_LANGUAGE[language] ?? 'global';
+  const packInstalled = packs.find((pack) => pack.id === packId)?.state === 'installed';
+  const canStart = Boolean(language) && (mode === 'pick' || questionAnswered);
+
+  const chooseQuestion = (value: string) => {
+    setLanguage(value);
+    setQuestionAnswered(true);
+  };
+
+  const importSrt = async (file: File) => {
+    try {
+      const text = await readTextFile(file);
+      const transcript = await bridge().importSrt(text, file.name, language || 'unknown');
+      setImported(transcript);
+      setTranscripts(await bridge().listTranscripts());
+      notify(`Imported ${file.name}. Word timings are estimated.`, 'success');
+    } catch (error) {
+      notify(`SRT import failed: ${describeError(error)}`, 'error');
+    }
+  };
+
+  const start = () => {
+    if (!language) return;
+    setCaptionDraft({ transcript: imported, language, packId });
+    navigate(imported ? 'captions-settings' : 'captions-transcribing');
+  };
+
+  const exportTranscript = async (transcript: Transcript) => {
+    const text = await bridge().exportSrt(transcript);
+    const blob = new Blob([text], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `${transcript.name}.srt`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const rename = async (transcript: Transcript) => {
+    const name = window.prompt('Rename transcript', transcript.name);
+    if (!name || name === transcript.name) return;
+    await bridge().renameTranscript(transcript.id, name);
+    setTranscripts(await bridge().listTranscripts());
+  };
+
+  const remove = async (transcript: Transcript) => {
+    await bridge().deleteTranscript(transcript.id);
+    setTranscripts(await bridge().listTranscripts());
+  };
+
+  return (
+    <main className="content flow-page">
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Captions · Language</h1>
+          <p className="page-subtitle">
+            Hinglish and Hindi are separate entries. Auto detection can confuse
+            mixed Hindi, Urdu and English, so it asks before decoding.
+          </p>
+        </div>
+      </header>
+
+      <Card title="Language" help="Auto runs detection first; Pick shows all 22 v1 entries.">
+        <SegmentedControl<'auto' | 'pick'>
+          label="Language mode"
+          value={mode}
+          options={[
+            { value: 'auto', label: 'Auto language' },
+            { value: 'pick', label: 'Pick language' },
+          ]}
+          onChange={(next) => {
+            setMode(next);
+            setQuestionAnswered(false);
+          }}
+        />
+        {mode === 'auto' ? (
+          <div className="question-card">
+            <p>
+              The detector returned a Hindi, Urdu or English-mixed result. Which
+              one do you want?
+            </p>
+            <div className="flow-row">
+              {[
+                ['hinglish', 'Hinglish (Roman)'],
+                ['hi', 'Hindi (Devanagari)'],
+                ['ur', 'Urdu'],
+                ['en', 'English'],
+              ].map(([value, label]) => (
+                <Button
+                  key={value}
+                  variant={language === value ? 'primary' : 'secondary'}
+                  onClick={() => chooseQuestion(value)}
+                >
+                  {label}
+                </Button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <SearchableList
+            label="Search languages"
+            value={language || null}
+            placeholder="Search 22 languages"
+            options={LANGUAGES.map(([value, label, pack, size]) => ({
+              value,
+              label,
+              description: `${pack} pack · ${size}`,
+            }))}
+            onChange={(value) => {
+              setLanguage(value);
+              setQuestionAnswered(true);
+            }}
+          />
+        )}
+        {languageInfo ? (
+          <p className="flow-meta">
+            {languageInfo[1]} uses the {languageInfo[2]} pack ({languageInfo[3]}).
+            {packInstalled ? ' Installed.' : ' Download it first.'}
+          </p>
+        ) : null}
+        {!packInstalled && language ? (
+          <Banner
+            kind="warning"
+            title="Pack missing"
+            action={
+              <Button variant="secondary" onClick={() => navigate('packs')}>
+                <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
+                Download ({languageInfo?.[3]})
+              </Button>
+            }
+          >
+            The {languageInfo?.[2]} pack is not installed. Download it instead of
+            starting the run.
+          </Banner>
+        ) : null}
+        <Banner kind="info" title="CPU only">
+          On this build without a GPU, 10 minutes of audio can take 3 to 5
+          minutes. The estimate appears before the run starts.
+        </Banner>
+      </Card>
+
+      <Card
+        title="Import SRT"
+        help="Imported words are timed approximately and tagged Unknown."
+      >
+        <label className="drop-zone">
+          <Upload size={20} strokeWidth={1.75} aria-hidden="true" />
+          <span>Drop an SRT file here or choose one</span>
+          <input
+            type="file"
+            accept=".srt,text/plain"
+            className="sr-only"
+            aria-label="Import SRT"
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void importSrt(file);
+              event.target.value = '';
+            }}
+          />
+        </label>
+        {imported ? (
+          <p className="flow-meta">
+            <FileText size={14} strokeWidth={1.75} aria-hidden="true" /> {imported.name} ·{' '}
+            {imported.chunks.length} chunks · Unknown
+          </p>
+        ) : null}
+      </Card>
+
+      <Card title="Previous transcriptions">
+        {transcripts.length === 0 ? (
+          <p className="flow-meta">No previous transcriptions yet.</p>
+        ) : (
+          <ul className="run-list">
+            {transcripts.slice(0, showAll ? transcripts.length : 3).map((transcript) => (
+              <li key={transcript.id} className="run-list__item">
+                <div>
+                  <strong>{transcript.name}</strong>
+                  <span className="flow-meta">
+                    {new Date(transcript.createdAt).toLocaleString()} ·{' '}
+                    {transcript.chunks.length} chunks
+                  </span>
+                </div>
+                <div className="flow-row">
+                  <Button variant="ghost" onClick={() => void exportTranscript(transcript)}>
+                    Export
+                  </Button>
+                  <Button variant="ghost" onClick={() => void rename(transcript)}>
+                    Rename
+                  </Button>
+                  <Button variant="ghost" onClick={() => void remove(transcript)}>
+                    <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+                    Delete
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setImported(transcript);
+                      setLanguage(transcript.language);
+                    }}
+                  >
+                    Choose
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {transcripts.length > 3 ? (
+          <Button variant="ghost" onClick={() => setShowAll((value) => !value)}>
+            {showAll ? 'Show less' : 'Show more'}
+          </Button>
+        ) : null}
+      </Card>
+
+      <footer className="flow-actions">
+        <span className="flow-actions__hint">
+          {canStart ? 'Ready to transcribe.' : 'Choose a language first.'}
+        </span>
+        <span />
+        <Button variant="primary" disabled={!canStart} onClick={start}>
+          {imported ? 'Open editor' : 'Transcribe'}
+          <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+        </Button>
+      </footer>
+    </main>
+  );
+}
+
+function CaptionsTranscribing() {
+  const { captionDraft, navigate, setCaptionDraft, notify } = useApp();
+  const [progress, setProgress] = useState(0);
+  const [stage, setStage] = useState('Starting');
+  const [eta, setEta] = useState<number | undefined>();
+  const [done, setDone] = useState(false);
+  const cancelled = useRef(false);
+
+  useEffect(() => {
+    if (!captionDraft?.language) return;
+    void (async () => {
+      try {
+        const transcript = await bridge().transcribe(
+          {
+            audioPath: 'mock://audio.wav',
+            language: captionDraft.language,
+            packId: captionDraft.packId,
+          },
+          {
+            onProgress: (event) => {
+              if (cancelled.current) return;
+              setProgress(event.percent);
+              setStage(event.stage);
+              setEta(event.etaMs);
+            },
+          },
+        );
+        if (cancelled.current) return;
+        setDone(true);
+        setCaptionDraft({
+          ...captionDraft,
+          transcript,
+        });
+        notify(
+          transcript.guardEvents.length
+            ? `Re-decoded windows: ${transcript.guardEvents.length}`
+            : 'Transcription finished.',
+          'success',
+        );
+        navigate('captions-settings');
+      } catch (error) {
+        notify(`Transcription failed: ${describeError(error)}`, 'error');
+      }
+    })();
+  }, [captionDraft, navigate, notify, setCaptionDraft]);
+
+  return (
+    <main className="content flow-page">
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Captions · Transcribing</h1>
+          <p className="page-subtitle">
+            Windows are decoded in order; the loop guard re-decodes only the bad
+            ones.
+          </p>
+        </div>
+        <span className="status-pill status-pill--warning">CPU</span>
+      </header>
+      {!captionDraft?.language ? (
+        <Banner kind="warning" title="No language">
+          Choose a language before transcribing.
+        </Banner>
+      ) : null}
+      <Card>
+        <Progress label={stage} value={progress} etaMs={eta} />
+        <p className="flow-meta">
+          {progress}% · {captionDraft?.language} ·{' '}
+          {done ? 'Finishing the transcript' : 'Cancel stops between windows.'}
+        </p>
+        <div className="flow-row">
+          <Button
+            variant="secondary"
+            onClick={() => {
+              cancelled.current = true;
+              navigate('captions-language');
+            }}
+          >
+            Cancel
+          </Button>
+          {done ? (
+            <span className="status-pill status-pill--success">
+              <CheckCircle2 size={14} strokeWidth={1.75} aria-hidden="true" />
+              Done
+            </span>
+          ) : null}
+        </div>
+      </Card>
+    </main>
+  );
+}
+
+function CaptionsSettings() {
+  const {
+    captionDraft,
+    setCaptionDraft,
+    sequence,
+    navigate,
+    notify,
+  } = useApp();
+  const transcript = captionDraft?.transcript ?? null;
+  const [flowSettings, setFlowSettings] = useState<FlowSettings>(flowDefaults());
+  const [chunks, setChunks] = useState<Chunk[]>(transcript?.chunks ?? []);
+  const [style, setStyle] = useState<CaptionStyle>(defaultStyle());
+  const [presets, setPresets] = useState<PresetDocuments['captions'] | null>(null);
+  const [presetId, setPresetId] = useState('clean');
+  const [styleOpen, setStyleOpen] = useState(false);
+  const [positionOpen, setPositionOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [mergeGap, setMergeGap] = useState(400);
+  const [runOpen, setRunOpen] = useState(false);
+  const [runProgress, setRunProgress] = useState(0);
+  const [finished, setFinished] = useState(false);
+
+  useEffect(() => {
+    void bridge().bundledPresets().then((documents) => {
+      setPresets(documents.captions);
+      const defaultPreset =
+        documents.captions.presets.find(
+          (preset) => preset.id === documents.captions.defaultId,
+        ) ?? documents.captions.presets[0];
+      if (defaultPreset) {
+        setPresetId(defaultPreset.id);
+        setStyle(defaultPreset.value);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!transcript) return;
+    void bridge()
+      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings, DEFAULT_RULES)
+      .then((result) => setChunks(result.chunks));
+  }, [transcript, captionDraft?.language, flowSettings]);
+
+  const reflow = () => {
+    if (!transcript) return;
+    void bridge()
+      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings, DEFAULT_RULES)
+      .then((result) => {
+        setChunks(result.chunks);
+        notify(`${result.chunks.length} captions re-flowed.`, 'success');
+      });
+  };
+
+  const mergeNearby = () => {
+    const merged: Chunk[] = [];
+    for (const chunk of chunks) {
+      const previous = merged[merged.length - 1];
+      if (
+        previous &&
+        !previous.locked &&
+        !chunk.locked &&
+        (chunk.words[0]?.startMs ?? 0) - (previous.words[previous.words.length - 1]?.endMs ?? 0) <=
+          mergeGap
+      ) {
+        merged[merged.length - 1] = {
+          ...previous,
+          id: previous.id,
+          words: [...previous.words, ...chunk.words],
+        };
+      } else {
+        merged.push(chunk);
+      }
+    }
+    setChunks(merged);
+    setMergeOpen(false);
+    notify(`Merged to ${merged.length} captions.`, 'info');
+  };
+
+  const presetList = presets?.presets ?? [];
+  const previewChunks = chunks.slice(0, 1);
+  const flowPreview = chunks.slice(0, 2);
+  const aspect = sequence ? sequence.width / sequence.height : 16 / 9;
+
+  const applyStylePreset = (preset: Preset<CaptionStyle>) => {
+    setPresetId(preset.id);
+    setStyle(preset.value);
+  };
+
+  const runCaptions = async () => {
+    setRunOpen(true);
+    setRunProgress(15);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    setRunProgress(55);
+    await bridge().captionsApply({ chunks });
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    setRunProgress(100);
+    setRunOpen(false);
+    setFinished(true);
+  };
+
+  if (!transcript) {
+    return (
+      <main className="content">
+        <Banner kind="warning" title="No transcript">
+          Choose a language or import an SRT first.
+        </Banner>
+        <Button variant="primary" onClick={() => navigate('captions-language')}>
+          Choose language
+        </Button>
+      </main>
+    );
+  }
+
+  return (
+    <main className="content flow-page">
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Captions · Settings</h1>
+          <p className="page-subtitle">
+            Style the captions, tune the line flow and check the preview before
+            adding them to the timeline.
+          </p>
+        </div>
+      </header>
+
+      <div className="flow-grid">
+        <Card
+          title="Caption style"
+          help="The preview follows the sequence's aspect ratio."
+          actions={
+            <Button variant="secondary" onClick={() => setStyleOpen(true)}>
+              Edit style
+            </Button>
+          }
+        >
+          <CaptionPreview
+            style={style}
+            chunks={previewChunks}
+            language={captionDraft?.language ?? 'hinglish'}
+            aspectRatio={aspect}
+            testId="caption-preview"
+          />
+          <div className="preset-row">
+            {presetList.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`chip ${presetId === preset.id ? 'chip--selected' : ''}`.trim()}
+                aria-pressed={presetId === preset.id}
+                onClick={() => applyStylePreset(preset)}
+              >
+                {preset.name}
+              </button>
+            ))}
+          </div>
+          <div className="flow-row">
+            <Button variant="ghost" onClick={() => setPositionOpen(true)}>
+              Position & size
+            </Button>
+          </div>
+        </Card>
+
+        <Card
+          title="Transcript"
+          help="Hand edits lock the chunks they touch."
+          actions={
+            <Button variant="secondary" onClick={() => setTranscriptOpen(true)}>
+              Edit transcript
+            </Button>
+          }
+        >
+          <div className="transcript-preview">
+            {chunks.slice(0, 4).map((chunk) => (
+              <p key={chunk.id}>{chunk.words.map((word) => word.text).join(' ')}</p>
+            ))}
+          </div>
+          <p className="flow-meta">
+            {chunks.length} captions · {transcript.guardEvents.length} guard{' '}
+            {transcript.guardEvents.length === 1 ? 'action' : 'actions'}
+          </p>
+        </Card>
+      </div>
+
+      <Card
+        title="Line flow"
+        help="Follow speech breaks at pauses and punctuation; Strict breaks at the character limit."
+        actions={
+          <Button variant="secondary" onClick={reflow}>
+            Re-flow
+          </Button>
+        }
+      >
+        <div className="flow-grid">
+          <SegmentedControl<'follow_speech' | 'strict_chars'>
+            label="Break style"
+            value={flowSettings.style}
+            options={[
+              { value: 'follow_speech', label: 'Follow speech' },
+              { value: 'strict_chars', label: 'Strict by characters' },
+            ]}
+            onChange={(styleValue) => setFlowSettings({ ...flowSettings, style: styleValue })}
+          />
+          <SegmentedControl<'1' | '2'>
+            label="Lines"
+            value={String(flowSettings.lines) as '1' | '2'}
+            options={[
+              { value: '1', label: 'One line' },
+              { value: '2', label: 'Two lines' },
+            ]}
+            onChange={(value) => setFlowSettings({ ...flowSettings, lines: Number(value) as 1 | 2 })}
+          />
+        </div>
+        <div className="flow-grid flow-grid--two">
+          <NumberField
+            label="Characters per line"
+            value={flowSettings.charsPerLine}
+            min={10}
+            max={80}
+            onValueChange={(charsPerLine) => setFlowSettings({ ...flowSettings, charsPerLine })}
+          />
+          <NumberField
+            label="Max words per caption"
+            value={flowSettings.maxWordsPerCaption}
+            min={1}
+            max={20}
+            onValueChange={(maxWordsPerCaption) =>
+              setFlowSettings({ ...flowSettings, maxWordsPerCaption })
+            }
+          />
+          <NumberField
+            label="Max duration"
+            value={flowSettings.maxDurationMs}
+            min={300}
+            max={20_000}
+            unit="ms"
+            onValueChange={(maxDurationMs) => setFlowSettings({ ...flowSettings, maxDurationMs })}
+          />
+          <NumberField
+            label="Pause sensitivity"
+            value={flowSettings.pauseMs}
+            min={0}
+            max={2_000}
+            unit="ms"
+            onValueChange={(pauseMs) => setFlowSettings({ ...flowSettings, pauseMs })}
+          />
+        </div>
+        <div className="flow-preview">
+          {flowPreview.map((chunk) => (
+            <span key={chunk.id}>{chunk.words.map((word) => word.text).join(' ')}</span>
+          ))}
+        </div>
+        <div className="flow-row">
+          <Toggle label="Merge nearby captions" checked={mergeOpen} onChange={setMergeOpen} />
+          {mergeOpen ? (
+            <NumberField
+              label="Gap up to"
+              value={mergeGap}
+              min={0}
+              max={2_000}
+              unit="ms"
+              onValueChange={setMergeGap}
+            />
+          ) : null}
+          {mergeOpen ? (
+            <Button variant="secondary" onClick={mergeNearby}>
+              Merge
+            </Button>
+          ) : null}
+        </div>
+      </Card>
+
+      <footer className="flow-actions">
+        <span className="flow-actions__hint">{chunks.length} captions ready.</span>
+        <span />
+        <Button variant="primary" onClick={() => void runCaptions()}>
+          <CaptionsIcon size={16} strokeWidth={1.75} aria-hidden="true" />
+          Add captions
+        </Button>
+      </footer>
+
+      <StyleEditor
+        open={styleOpen}
+        style={style}
+        language={captionDraft?.language ?? 'hinglish'}
+        chunks={previewChunks}
+        onChange={setStyle}
+        onClose={() => setStyleOpen(false)}
+        onApply={() => {
+          setStyleOpen(false);
+          notify('Style applied.', 'success');
+        }}
+        onSavePreset={(saved) => {
+          const preset: Preset<CaptionStyle> = {
+            id: `custom-${Date.now()}`,
+            name: 'My caption style',
+            builtin: false,
+            schemaVersion: 1,
+            value: saved,
+          };
+          setPresets((current) =>
+            current
+              ? { ...current, presets: [...current.presets, preset] }
+              : current,
+          );
+          notify('Saved as a custom preset.', 'success');
+        }}
+      />
+      <PositionSize
+        open={positionOpen}
+        style={style}
+        language={captionDraft?.language ?? 'hinglish'}
+        chunks={previewChunks}
+        onChange={setStyle}
+        onClose={() => setPositionOpen(false)}
+      />
+      <TranscriptEditor
+        open={transcriptOpen}
+        transcript={transcript}
+        language={captionDraft?.language ?? 'hinglish'}
+        style={style}
+        onSave={(next) => {
+          setCaptionDraft({
+            ...(captionDraft ?? { language: 'hinglish', packId: 'hinglish' }),
+            transcript: next,
+          });
+          setChunks(next.chunks);
+        }}
+        onClose={() => setTranscriptOpen(false)}
+      />
+      <Modal
+        open={runOpen}
+        title="Adding captions"
+        onRequestClose={() => setRunOpen(false)}
+      >
+        <Progress label="Building the caption sequence" value={runProgress} />
+        <p className="flow-meta">
+          A nested sequence appears on the first free video track; the original
+          sequence is never renamed.
+        </p>
+      </Modal>
+      <Modal
+        open={finished}
+        title="Finished"
+        onRequestClose={() => setFinished(false)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setFinished(false)}>
+              Close
+            </Button>
+            <Button variant="primary" onClick={() => navigate('home')}>
+              Done
+            </Button>
+          </>
+        }
+      >
+        <p>{chunks.length} captions were added to the nested sequence.</p>
+      </Modal>
+    </main>
+  );
+}
+
+
+

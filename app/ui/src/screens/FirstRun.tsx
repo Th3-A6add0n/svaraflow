@@ -11,6 +11,7 @@ import {
 
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
+import { describeError } from '../errors';
 import { formatBytes } from '../format';
 import type {
   DetectedHost,
@@ -135,7 +136,7 @@ export function FirstRun() {
       await refreshHosts();
       notify('Premiere bridge installed. Restart Premiere Pro.', 'success');
     } catch (error) {
-      notify(`Install failed: ${String(error)}`, 'error');
+      notify(`Install failed: ${describeError(error)}`, 'error');
     } finally {
       setInstalling(false);
     }
@@ -153,7 +154,7 @@ export function FirstRun() {
         ok ? 'success' : 'warning',
       );
     } catch (error) {
-      notify(`Check failed: ${String(error)}`, 'error');
+      notify(`Check failed: ${describeError(error)}`, 'error');
     } finally {
       setChecking(false);
     }
@@ -180,7 +181,7 @@ export function FirstRun() {
           state,
         ]);
       } catch (error) {
-        notify(`Download of ${pack.name} failed: ${String(error)}`, 'error');
+        notify(`Download of ${pack.name} failed: ${describeError(error)}`, 'error');
         setDownloading(null);
         return;
       }
@@ -473,3 +474,5 @@ function StatusPill({ status }: { status: HostStatus }) {
     </span>
   );
 }
+
+

@@ -75,11 +75,12 @@ export interface ChipProps {
   selected?: boolean;
   editing?: boolean;
   onClick?: () => void;
+  onDoubleClick?: () => void;
   onEdit?: (value: string) => void;
   title?: string;
 }
 
-export function Chip({ label, selected, editing, onClick, onEdit, title }: ChipProps) {
+export function Chip({ label, selected, editing, onClick, onDoubleClick, onEdit, title }: ChipProps) {
   const [value, setValue] = useState(label);
   if (editing) {
     return (
@@ -106,6 +107,7 @@ export function Chip({ label, selected, editing, onClick, onEdit, title }: ChipP
       aria-pressed={selected}
       title={title}
       onClick={onClick}
+      onDoubleClick={onDoubleClick}
     >
       {label}
     </button>
@@ -253,8 +255,7 @@ export function WaveformView({
             onSeek(ratio * duration);
           }}
         >
-          <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">
-            <rect className="waveform__background" x={0} y={0} width={WIDTH} height={HEIGHT} />
+          <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} preserveAspectRatio="none" aria-hidden="true">            <rect className="waveform__background" x={0} y={0} width={WIDTH} height={HEIGHT} />
             {margins.map((range, index) => (
               <rect
                 key={`margin-${index}`}
@@ -307,6 +308,16 @@ export function WaveformView({
               y2={lineY}
             />
           </svg>
+          <div className="waveform__axis" aria-hidden="true">
+            {[0, -20, -40, -60, -80, -100, -120].map((db) => (
+              <span
+                key={db}
+                style={{ top: `${(dbToY(db, HEIGHT) / HEIGHT) * 100}%` }}
+              >
+                {db}
+              </span>
+            ))}
+          </div>
           <div
             className="waveform__threshold-hit"
             data-role="threshold"

@@ -588,7 +588,7 @@
 .toast {
   position: fixed;
   right: var(--space-24);
-  bottom: var(--space-24);
+  bottom: calc(64px + var(--space-12));
   z-index: 50;
   display: flex;
   align-items: center;
@@ -860,6 +860,21 @@
 
 .waveform__background {
   fill: var(--bg);
+}
+
+.waveform__axis {
+  position: absolute;
+  top: 0;
+  left: var(--space-4);
+  height: 160px;
+  color: var(--faint);
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.waveform__axis span {
+  position: absolute;
+  transform: translateY(-50%);
 }
 
 .waveform__peak {
