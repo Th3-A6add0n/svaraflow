@@ -134,8 +134,11 @@ function CaptionsSections() {
   } | null>(null);
   const [checking, setChecking] = useState(false);
   const [scopeIssue, setScopeIssue] = useState<'emptyScope' | null>(null);
+  const selectedAvailable = (selected?.trackIds ?? []).filter((id) =>
+    trackIds.includes(id),
+  );
   const canValidate =
-    sequence !== null && scope !== null && selected !== null && trackIds.length > 0;
+    sequence !== null && scope !== null && selected !== null && selectedAvailable.length > 0;
   const locked = (sequence?.tracks ?? []).some(
     (track) => trackIds.includes(track.id) && track.locked,
   );
@@ -177,9 +180,9 @@ function CaptionsSections() {
     : 0;
 
   const validate = async () => {
-    if (!sequence || !scope || !selected) return;
+    if (!sequence || !scope || !selected || selectedAvailable.length === 0) return;
     try {
-      const map = await bridge().audioMap(selected.trackIds);
+      const map = await bridge().audioMap(selectedAvailable);
       if (map.clips.length === 0) {
         notify(COPY.captions.theHostReturnedNoAudioFor, 'error');
         return;
@@ -302,6 +305,8 @@ function CaptionsLanguage() {
   const [language, setLanguage] = useState(captionDraft?.language ?? '');
   const [questionAnswered, setQuestionAnswered] = useState(false);
   const [transcripts, setTranscripts] = useState<Transcript[]>([]);
+  const [listIssue, setListIssue] = useState<string | null>(null);
+  const [srtError, setSrtError] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [imported, setImported] = useState<Transcript | null>(
     captionDraft?.transcript ?? null,
@@ -314,9 +319,14 @@ function CaptionsLanguage() {
     const list = await bridge().listTranscripts(sequenceId);
     setTranscripts(list.transcripts);
     if (list.unreadable) {
+      setListIssue(COPY.captions.theTranscriptFolderCouldNotBe);
       notify(COPY.captions.theTranscriptFolderCouldNotBe, 'error');
     } else if (list.skipped > 0) {
-      notify(`${list.skipped} transcript file(s) were skipped as unreadable.`, 'warning');
+      const message = `${list.skipped} transcript file(s) were skipped as unreadable.`;
+      setListIssue(message);
+      notify(message, 'warning');
+    } else {
+      setListIssue(null);
     }
   };
 
@@ -352,7 +362,9 @@ function CaptionsLanguage() {
       await loadTranscripts();
       notify(`Imported ${file.name}. Word timings are estimated.`, 'success');
     } catch (error) {
-      notify(`SRT import failed: ${describeError(error)}`, 'error');
+      const message = `SRT import failed: ${describeError(error)}`;
+      setSrtError(message);
+      notify(message, 'error');
     }
   };
 
@@ -511,6 +523,11 @@ function CaptionsLanguage() {
             }}
           />
         </label>
+        {srtError ? (
+          <Banner kind="error" title={COPY.captions.actionFailed}>
+            {srtError}
+          </Banner>
+        ) : null}
         {imported ? (
           <p className="flow-meta">
             <FileText size={14} strokeWidth={1.75} aria-hidden="true" /> {imported.name} ·{' '}
@@ -519,7 +536,9 @@ function CaptionsLanguage() {
       </Card>
 
       <Card title={COPY.captions.previousTranscriptions}>
-        {transcripts.length === 0 ? (
+        {listIssue ? (
+          <Banner kind="error">{listIssue}</Banner>
+        ) : transcripts.length === 0 ? (
           <p className="flow-meta">{COPY.captions.noPreviousTranscriptionsYet}</p>
         ) : (
           <ul className="run-list">
@@ -712,6 +731,10 @@ function CaptionsTranscribing() {
     }
     setQuestion(false);
     setPending(null);
+    jobId.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `job-${Date.now()}`;
     setCaptionDraft({
       ...(captionDraft ?? {
         transcript: null,
@@ -841,6 +864,7 @@ function CaptionsSettings() {
   const [runBackup, setRunBackup] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [runErrorCode, setRunErrorCode] = useState<string | undefined>();
+  const [actionError, setActionError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
@@ -857,7 +881,9 @@ function CaptionsSettings() {
           ],
         };
       } catch (error) {
-        notify(`Presets could not be loaded: ${describeError(error)}`, 'error');
+        const message = `Presets could not be loaded: ${describeError(error)}`;
+        setActionError(message);
+        notify(message, 'error');
       }
       setPresets(merged);
       const defaultPreset =
@@ -901,7 +927,9 @@ function CaptionsSettings() {
       setChunks(result.chunks);
       notify(`${result.chunks.length} captions re-flowed.`, 'success');
     } catch (error) {
-      notify(`Re-flow failed: ${describeError(error)}`, 'error');
+      const message = `Re-flow failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -931,7 +959,9 @@ function CaptionsSettings() {
         'info',
       );
     } catch (error) {
-      notify(`Merge failed: ${describeError(error)}`, 'error');
+      const message = `Merge failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     } finally {
       if (sessionId) await bridge().editorClose(sessionId);
       setMergeOpen(false);
@@ -989,7 +1019,9 @@ function CaptionsSettings() {
       notify(COPY.captions.savedAsACustomPreset, 'success');
       return true;
     } catch (error) {
-      notify(`Preset save failed: ${describeError(error)}`, 'error');
+      const message = `Preset save failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
       return false;
     }
   };
@@ -1012,7 +1044,9 @@ function CaptionsSettings() {
       replaceUserPresets(saved.presets);
       notify(`Imported ${imported.length} preset${imported.length === 1 ? '' : 's'}.`, 'success');
     } catch (error) {
-      notify(`Preset import failed: ${describeError(error)}`, 'error');
+      const message = `Preset import failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -1035,7 +1069,9 @@ function CaptionsSettings() {
       anchor.click();
       URL.revokeObjectURL(url);
     } catch (error) {
-      notify(`Preset export failed: ${describeError(error)}`, 'error');
+      const message = `Preset export failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -1056,7 +1092,9 @@ function CaptionsSettings() {
       }
       notify(COPY.captions.presetDeleted, 'info');
     } catch (error) {
-      notify(`Preset delete failed: ${describeError(error)}`, 'error');
+      const message = `Preset delete failed: ${describeError(error)}`;
+      setActionError(message);
+      notify(message, 'error');
     }
   };
 
@@ -1160,6 +1198,11 @@ function CaptionsSettings() {
         ) : null}
       </header>
 
+      {actionError ? (
+        <Banner kind="error" title={COPY.captions.actionFailed}>
+          {actionError}
+        </Banner>
+      ) : null}
       {captionDraft?.gpuFallback ? (
         <Banner kind="warning" title={COPY.captions.runningOnTheCPU}>
           {stateCopy('gpuFallback')} {captionDraft.gpuFallback}

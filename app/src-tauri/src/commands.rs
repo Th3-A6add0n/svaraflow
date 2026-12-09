@@ -210,35 +210,6 @@ fn mix_key(clips: &[core_audio::ClipSpec], range: core_audio::Range) -> u64 {
     hash
 }
 
-/// Mix a clip map without the Tauri state, for tests.
-#[cfg(test)]
-pub(crate) fn map_pcm(
-    clips: &[core_audio::ClipSpec],
-    range: core_audio::Range,
-) -> Result<Vec<f32>, AppError> {
-    if clips.is_empty() {
-        return Err(AppError::new(
-            "media_missing",
-            "the host returned no audio clips for the selected tracks",
-        ));
-    }
-    core_audio::mix(clips, range)
-        .map(|mixed| mixed.samples)
-        .map_err(audio_error)
-}
-
-async fn mixed_pcm(
-    state: &State<'_, AppState>,
-    clips: Vec<core_audio::ClipSpec>,
-    range: core_audio::Range,
-) -> Result<Arc<Vec<f32>>, AppError> {
-    let pcm_cache = state.pcm_cache.clone();
-    let mix_cache = state.mix_cache.clone();
-    tauri::async_runtime::spawn_blocking(move || mix_cached(&clips, range, &pcm_cache, &mix_cache))
-        .await
-        .map_err(|error| AppError::new("worker_failed", error.to_string()))?
-}
-
 /// Mixed PCM with shared caches; state-free so tests can call it directly.
 pub(crate) fn mix_cached(
     clips: &[core_audio::ClipSpec],
@@ -285,6 +256,45 @@ pub(crate) fn mix_cached(
     Ok(mixed)
 }
 
+/// Waveform transform used by `waveform_map`; state-free so tests call the
+/// same code as the command.
+pub(crate) fn waveform_map_from_pcm(pcm: &[f32], window_ms: u32) -> WaveformData {
+    waveform_data(pcm, window_ms.clamp(5, 200))
+}
+
+/// Silence transform used by `analyze_silence_map`; state-free so tests call
+/// the same code as the command.
+pub(crate) fn analyze_silence_map_from_pcm(
+    pcm: &[f32],
+    settings: &core_audio::SilenceSettings,
+) -> Result<core_audio::SilenceResult, AppError> {
+    core_audio::analyze(pcm, settings).map_err(audio_error)
+}
+
+/// Command body for `waveform_map`, including the shared cache path.
+pub(crate) fn waveform_map_cached(
+    clips: &[core_audio::ClipSpec],
+    range: core_audio::Range,
+    window_ms: u32,
+    pcm_cache: &Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    mix_cache: &Mutex<HashMap<u64, Arc<Vec<f32>>>>,
+) -> Result<WaveformData, AppError> {
+    let pcm = mix_cached(clips, range, pcm_cache, mix_cache)?;
+    Ok(waveform_map_from_pcm(&pcm, window_ms))
+}
+
+/// Command body for `analyze_silence_map`, including the shared cache path.
+pub(crate) fn analyze_silence_map_cached(
+    clips: &[core_audio::ClipSpec],
+    range: core_audio::Range,
+    settings: &core_audio::SilenceSettings,
+    pcm_cache: &Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    mix_cache: &Mutex<HashMap<u64, Arc<Vec<f32>>>>,
+) -> Result<core_audio::SilenceResult, AppError> {
+    let pcm = mix_cached(clips, range, pcm_cache, mix_cache)?;
+    analyze_silence_map_from_pcm(&pcm, settings)
+}
+
 /// Waveform for the selected clip map and range.
 #[tauri::command]
 pub async fn waveform_map(
@@ -293,8 +303,13 @@ pub async fn waveform_map(
     range: core_audio::Range,
     window_ms: u32,
 ) -> Result<WaveformData, AppError> {
-    let pcm = mixed_pcm(&state, clips, range).await?;
-    Ok(waveform_data(&pcm, window_ms.clamp(5, 200)))
+    let pcm_cache = state.pcm_cache.clone();
+    let mix_cache = state.mix_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        waveform_map_cached(&clips, range, window_ms, &pcm_cache, &mix_cache)
+    })
+    .await
+    .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 /// Analyse silences in the selected clip map and range.
@@ -305,8 +320,13 @@ pub async fn analyze_silence_map(
     range: core_audio::Range,
     settings: core_audio::SilenceSettings,
 ) -> Result<core_audio::SilenceResult, AppError> {
-    let pcm = mixed_pcm(&state, clips, range).await?;
-    core_audio::analyze(&pcm, &settings).map_err(audio_error)
+    let pcm_cache = state.pcm_cache.clone();
+    let mix_cache = state.mix_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        analyze_silence_map_cached(&clips, range, &settings, &pcm_cache, &mix_cache)
+    })
+    .await
+    .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 fn cache_key(path: &Path) -> String {
@@ -383,13 +403,6 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
     }
 }
 
-/// Return the speech backend the stored settings select.
-#[tauri::command]
-pub fn configured_backend(state: State<'_, AppState>) -> Result<core_stt::Backend, AppError> {
-    let load = settings::load(&state.settings_path).map_err(AppError::from)?;
-    Ok(settings::speech_backend(&load.settings))
-}
-
 /// Decode a media file and analyse its silences.
 #[tauri::command]
 pub async fn analyze_silence_file(
@@ -457,15 +470,6 @@ pub fn flow_transcript(
     core_captions::flow(&transcript.chunks, &language, &settings, &rules).map_err(caption_error)
 }
 
-/// Parse and validate a transcript document.
-#[tauri::command]
-pub fn validate_transcript(
-    transcript: core_captions::Transcript,
-) -> Result<core_captions::Transcript, AppError> {
-    transcript.validate().map_err(caption_error)?;
-    Ok(transcript)
-}
-
 /// Write a transcript as SRT text.
 #[tauri::command]
 pub fn export_srt(transcript: core_captions::Transcript) -> Result<String, AppError> {
@@ -505,12 +509,6 @@ pub fn bundled_presets() -> Result<BundledPresets, AppError> {
         silence: crate::presets::validate_bundle(crate::presets::PresetKind::Silence, &silence)?,
         captions: crate::presets::validate_bundle(crate::presets::PresetKind::Captions, &captions)?,
     })
-}
-
-/// Return whether a path is a readable file, for file pickers and drop zones.
-#[tauri::command]
-pub fn file_exists(path: String) -> bool {
-    Path::new(&path).is_file()
 }
 
 /// Record the first interactive frame for the release-shell measurement.

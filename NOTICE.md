@@ -19,8 +19,9 @@ corresponding packages or the files named below.
   the OFL texts ship next to the files as `OFL-Inter.txt` and `OFL-Poppins.txt`
 - whisper.cpp and ggml - MIT, Copyright (c) 2023-2024 The ggml authors
 - ONNX Runtime (`ort` / `ort-sys` 2.0.0-rc.15) - MIT, Copyright (c) Microsoft
-  Corporation. ONNX Runtime's third-party notices are published by the
-  upstream project; the packaged runtime includes them in T7.
+  Corporation. The MIT text and the upstream third-party notice index are
+  reproduced in `assets/licenses/onnxruntime-LICENSE.txt`; the packaged runtime
+  ships the upstream notice bundle unchanged.
 - Silero VAD 6.3 - MIT, Copyright (c) 2021 Silero Team
 - Symphonia 0.6.1 and its format and codec crates - MPL-2.0, Copyright (c) 2017
   The Symphonia Project Developers. Symphonia is used unmodified; its source is
@@ -48,9 +49,10 @@ first-run wizard show the same text and link.
 - Hinglish: Oriserve Whisper-Hindi2Hinglish-Apex weights (Apache-2.0); the GGML
   conversion is a derived copy of those weights and is redistributed with the
   licence notice.
-- Global: OpenAI Whisper large-v3-turbo weights (MIT), converted to GGML by the
-  whisper.cpp project. OpenAI's Whisper base model attribution is reproduced
-  here for the converted file.
+- Global: OpenAI Whisper large-v3-turbo weights (MIT, Copyright (c) 2022
+  OpenAI), converted to GGML by the whisper.cpp project. The MIT licence and
+  this attribution are reproduced for the converted file; the source weights
+  are published by OpenAI at `https://github.com/openai/whisper`.
 - Speech detector: Silero VAD 6.3 (MIT).
 
 The bundled Inter and Poppins subsets are OFL 1.1 and include their licence

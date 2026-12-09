@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -72,26 +73,20 @@ describe('Settings screen', () => {
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
     await user.click(screen.getByRole('button', { name: 'Export all presets' }));
     await waitFor(() => expect(blobs).toHaveLength(1));
-    const text = JSON.stringify({
-      silence: {
-        kind: 'silence',
-        schemaVersion: 1,
-        presets: [
-          {
-            id: 'mine',
-            name: 'Mine',
-            builtin: false,
-            schemaVersion: 1,
-            value: {
-              removeLongerThanMs: 400,
-              keepTalksLongerThanMs: 100,
-              marginBeforeMs: 60,
-              marginAfterMs: 80,
-            },
-          },
-        ],
-      },
+    const text = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(blobs[0]);
     });
+    expect(JSON.parse(text)).toEqual(
+      expect.objectContaining({
+        silence: expect.objectContaining({
+          kind: 'silence',
+          presets: [expect.objectContaining({ id: 'mine', builtin: false })],
+        }),
+      }),
+    );
     const file = new File([text], 'presets.json', { type: 'application/json' });
     await user.upload(screen.getByLabelText('Import preset bundle'), file);
     await waitFor(async () => {

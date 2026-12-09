@@ -257,6 +257,36 @@ fn merge_hide_lock_and_rename_work() {
 }
 
 #[test]
+fn merge_nearby_matches_the_three_chunk_core_run() {
+    let transcript = Transcript::new(
+        "merge",
+        "Merge",
+        TranscriptSource::Generated,
+        "hinglish",
+        "hinglish",
+        "2026-12-09T00:00:00Z",
+        vec![
+            Chunk::new("m1", vec![Word::new("w1", 0, 50, false)]),
+            Chunk::new("m2", vec![Word::new("w2", 100, 150, false)]),
+            Chunk::new("m3", vec![Word::new("w3", 200, 250, false)]),
+        ],
+    );
+    let store = EditorStore::new();
+    let view = open_session(&store, transcript).expect("open");
+    let next = apply_session(
+        &store,
+        &view.session_id,
+        EditorCommand::MergeNearby { gap_ms: Some(400) },
+    )
+    .expect("merge");
+    assert_eq!(next.changed, 2);
+    assert_eq!(next.transcript.chunks.len(), 1);
+    assert!(next.transcript.chunks[0].locked);
+    assert_eq!(next.undo_len, 1);
+    close_session(&store, &view.session_id).expect("close");
+}
+
+#[test]
 fn a_missing_session_is_a_typed_error() {
     assert_eq!(missing("editor-99").code, "editor_missing");
 }
@@ -432,4 +462,65 @@ fn open_apply_close_use_the_unmanaged_session_store() {
     assert!(applied.can_undo);
     close_session(&store, &view.session_id).expect("close");
     assert!(apply_session(&store, &view.session_id, EditorCommand::Undo).is_err());
+}
+
+#[test]
+fn the_app_command_mapping_matches_the_shared_parity_fixture() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/editor/parity.json");
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).expect("fixture")).expect("json");
+    let transcript: core_captions::Transcript =
+        serde_json::from_value(value["transcript"].clone()).expect("transcript");
+    let commands: Vec<EditorCommand> =
+        serde_json::from_value(value["commands"].clone()).expect("commands");
+    let expected = &value["expected"];
+    let chunk_ids: Vec<String> =
+        serde_json::from_value(expected["chunkIds"].clone()).expect("chunk ids");
+    let hidden: Vec<bool> = serde_json::from_value(expected["hidden"].clone()).expect("hidden");
+    let locked: Vec<bool> = serde_json::from_value(expected["locked"].clone()).expect("locked");
+    let expected_changed: Vec<usize> =
+        serde_json::from_value(expected["changed"].clone()).expect("changed");
+    let undo_len: usize = serde_json::from_value(expected["undoLen"].clone()).expect("undo len");
+    let can_undo: bool = serde_json::from_value(expected["canUndo"].clone()).expect("can undo");
+    let can_redo: bool = serde_json::from_value(expected["canRedo"].clone()).expect("can redo");
+    let edited_text: String =
+        serde_json::from_value(expected["editedText"].clone()).expect("edited text");
+    let store = EditorStore::new();
+    let mut view = open_session(&store, transcript).expect("open");
+    let mut changed = Vec::new();
+    for command in commands {
+        view = apply_session(&store, &view.session_id, command).expect("apply");
+        changed.push(view.changed);
+    }
+    assert_eq!(changed, expected_changed);
+    assert_eq!(
+        view.transcript
+            .chunks
+            .iter()
+            .map(|chunk| chunk.id.clone())
+            .collect::<Vec<_>>(),
+        chunk_ids
+    );
+    assert_eq!(
+        view.transcript
+            .chunks
+            .iter()
+            .map(|chunk| chunk.hidden)
+            .collect::<Vec<_>>(),
+        hidden
+    );
+    assert_eq!(
+        view.transcript
+            .chunks
+            .iter()
+            .map(|chunk| chunk.locked)
+            .collect::<Vec<_>>(),
+        locked
+    );
+    assert_eq!(view.undo_len, undo_len);
+    assert_eq!(view.can_undo, can_undo);
+    assert_eq!(view.can_redo, can_redo);
+    assert_eq!(view.transcript.chunks[1].words[0].text, edited_text);
+    close_session(&store, &view.session_id).expect("close");
 }

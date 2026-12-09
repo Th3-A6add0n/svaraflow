@@ -2,6 +2,8 @@
 
 use super::*;
 
+use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use core_audio::{ClipSpec, Range};
@@ -78,7 +80,7 @@ fn render_writes_a_decodable_preview() {
 }
 
 #[test]
-fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
+fn waveform_map_and_analyze_silence_map_use_the_clip_map_and_range() {
     let dir = temp_dir("map");
     let first = dir.join("first.wav");
     let second = dir.join("second.wav");
@@ -97,16 +99,36 @@ fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
         },
     ];
     let range = Range {
-        start_ms: 0,
-        end_ms: 1500,
+        start_ms: 500,
+        end_ms: 2000,
     };
-    let mixed = crate::commands::map_pcm(&clips, range).expect("map");
-    assert_eq!(mixed.len(), 24_000);
-    let direct = core_audio::mix(&clips, range).expect("direct mix");
-    assert_eq!(mixed, direct.samples);
-    let wave = crate::commands::waveform_data(&mixed, 20);
+    let pcm_cache = Mutex::new(HashMap::new());
+    let mix_cache = Mutex::new(HashMap::new());
+    let wave = crate::commands::waveform_map_cached(&clips, range, 20, &pcm_cache, &mix_cache)
+        .expect("waveform");
     assert_eq!(wave.duration_ms, 1500);
-    assert_eq!(wave.peaks.len(), 75);
+    let pcm =
+        crate::commands::mix_cached(&clips, range, &pcm_cache, &mix_cache).expect("cached mix");
+    assert_eq!(
+        wave.peaks.len(),
+        crate::commands::waveform_map_from_pcm(&pcm, 20).peaks.len()
+    );
+    assert_eq!(
+        crate::commands::waveform_map_cached(&clips, range, 1, &pcm_cache, &mix_cache)
+            .expect("clamped low")
+            .peaks
+            .len(),
+        crate::commands::waveform_map_from_pcm(&pcm, 5).peaks.len(),
+    );
+    assert_eq!(
+        crate::commands::waveform_map_cached(&clips, range, u32::MAX, &pcm_cache, &mix_cache)
+            .expect("clamped high")
+            .peaks
+            .len(),
+        crate::commands::waveform_map_from_pcm(&pcm, 200)
+            .peaks
+            .len(),
+    );
     let settings = core_audio::SilenceSettings {
         threshold_db: -40.0,
         auto: true,
@@ -116,9 +138,33 @@ fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
         margin_after_ms: 0,
         mode: core_audio::SilenceMode::Remove,
     };
-    let result = core_audio::analyze(&mixed, &settings).expect("analysis");
+    let result = crate::commands::analyze_silence_map_cached(
+        &clips, range, &settings, &pcm_cache, &mix_cache,
+    )
+    .expect("analysis");
     assert_eq!(result.keep.first().map(|range| range.start_ms), Some(0));
-    assert_eq!(result.keep.last().map(|range| range.end_ms), Some(1250));
+    assert_eq!(result.keep.last().map(|range| range.end_ms), Some(750));
+    let aggressive = core_audio::SilenceSettings {
+        threshold_db: 0.0,
+        auto: false,
+        ..settings
+    };
+    let aggressive = crate::commands::analyze_silence_map_cached(
+        &clips,
+        range,
+        &aggressive,
+        &pcm_cache,
+        &mix_cache,
+    )
+    .expect("aggressive analysis");
+    let removed = |result: &core_audio::SilenceResult| {
+        result
+            .remove
+            .iter()
+            .map(|range| range.end_ms.saturating_sub(range.start_ms))
+            .sum::<u64>()
+    };
+    assert!(removed(&aggressive) > removed(&result));
     let _ = std::fs::remove_dir_all(dir);
 }
 

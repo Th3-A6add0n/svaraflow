@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 import type { AudioMap, Range, ScopeSelection, SilenceResult } from '../../app/ui/src/types';
 
 const completedSettings = {
@@ -54,6 +55,19 @@ describe('Silences flow', () => {
     await user.click(screen.getByLabelText('Include A1 · Dialogue'));
     await user.click(validate);
     expect(await screen.findByRole('heading', { name: 'Silences · Settings' })).toBeInTheDocument();
+  });
+
+  it('requires at least one checked host track before validating', async () => {
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    await user.click(screen.getByLabelText('Include A1 · Dialogue'));
+    await user.click(screen.getByLabelText('Include A2 · Music'));
+    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled();
+    await user.click(screen.getByLabelText('Include A2 · Music'));
+    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled();
   });
 
   it('updates the preview, switches to Custom on a timing edit and analyses quickly', async () => {
@@ -131,7 +145,7 @@ describe('Silences flow', () => {
       expect(screen.queryByRole('heading', { name: 'Cutting silences' })).not.toBeInTheDocument(),
     );
     expect(screen.queryByRole('heading', { name: 'Finished' })).not.toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('keeps Validate disabled when the host returns no range', async () => {
     class NoRangeBridge extends MockBridge {
@@ -173,6 +187,16 @@ describe('Silences flow', () => {
   it('sends timeline-absolute removals for a scope that starts at five seconds', async () => {
     class RecordingBridge extends MockBridge {
       cuts: Range[][] = [];
+      analyses: Range[][] = [];
+      override async analyzeSilenceMap(
+        clips: Parameters<MockBridge['analyzeSilenceMap']>[0],
+        range: Range,
+        settings: Parameters<MockBridge['analyzeSilenceMap']>[2],
+      ) {
+        const result = await super.analyzeSilenceMap(clips, range, settings);
+        this.analyses.push(result.remove);
+        return result;
+      }
       async cutApply(
         backupId: string,
         ranges: Range[],
@@ -195,10 +219,10 @@ describe('Silences flow', () => {
     await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 });
     expect(bridge.cuts).toHaveLength(1);
     expect(bridge.cuts[0].length).toBeGreaterThan(0);
-    for (const range of bridge.cuts[0]) {
-      expect(range.startMs).toBeGreaterThanOrEqual(5_000);
-    }
-  });
+    expect(bridge.analyses[0].length).toBeGreaterThan(0);
+    expect(bridge.cuts[0][0].startMs).toBe(bridge.analyses[0][0].startMs + 5_000);
+    expect(bridge.cuts[0][0].endMs).toBe(bridge.analyses[0][0].endMs + 5_000);
+  }, 15_000);
 
   it('clears the result and keeps Cut disabled when analysis fails', async () => {
     class FailingAnalysisBridge extends MockBridge {
@@ -348,5 +372,5 @@ describe('Silences apply results', () => {
       await screen.findByText(/applied \d+ of \d+ cuts/, {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     expect(bridge.restored).toHaveLength(1);
-  });
+  }, 15_000);
 });

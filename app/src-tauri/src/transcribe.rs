@@ -138,6 +138,38 @@ pub fn break_rules_for(language: &str) -> Result<BreakRules, AppError> {
     BreakRules::from_json(text).map_err(|error| AppError::new("break_rules", error.to_string()))
 }
 
+/// Re-flow a completed auto-detected transcript with the detected language's
+/// break rules. The pipeline has to decode before it knows the language, so
+/// its first flow uses the default rules; this replaces the chunks once the
+/// detector reports a concrete language. Returns true when it re-flowed.
+pub fn apply_detected_language(
+    transcript: &mut Transcript,
+    requested_language: &str,
+    language_question: bool,
+    detected: Option<&str>,
+) -> Result<bool, AppError> {
+    if requested_language != "auto" || language_question {
+        return Ok(false);
+    }
+    let Some(detected) = detected else {
+        return Ok(false);
+    };
+    if detected.is_empty() || detected == "auto" || detected == transcript.language {
+        return Ok(false);
+    }
+    let rules = break_rules_for(detected)?;
+    let flowed = core_captions::flow(
+        &transcript.chunks,
+        detected,
+        &FlowSettings::default(),
+        &rules,
+    )
+    .map_err(|error| AppError::new("flow_failed", error.to_string()))?;
+    transcript.chunks = flowed.chunks;
+    transcript.language = detected.to_string();
+    Ok(true)
+}
+
 fn backend_label(backend: BackendUsed) -> &'static str {
     match backend {
         BackendUsed::Cpu => "cpu",
@@ -319,7 +351,7 @@ pub fn transcribe_job(
     let pack = pack_for(&request.pack_id, &request.language)?;
     let rules = break_rules_for(&request.language)?;
     progress(TranscribeProgressInfo {
-        job_id: String::new(),
+        job_id: request.job_id.clone(),
         stage: "setup".to_string(),
         percent: 2,
         message: "Checking the installed model".to_string(),
@@ -346,7 +378,7 @@ pub fn transcribe_job(
 
     let (pcm, offset_ms) = caption_pcm(&request.audio_path, &request.clips, request.range)?;
     progress(TranscribeProgressInfo {
-        job_id: String::new(),
+        job_id: request.job_id.clone(),
         stage: "setup".to_string(),
         percent: 4,
         message: "Loading the speech model".to_string(),
@@ -372,7 +404,7 @@ pub fn transcribe_job(
     .map_err(stt_error)?;
     let info = engine.model_info().clone();
     progress(TranscribeProgressInfo {
-        job_id: String::new(),
+        job_id: request.job_id.clone(),
         stage: "loading".to_string(),
         percent: 6,
         message: format!("Model ready on {}", backend_label(info.backend)),
@@ -415,6 +447,16 @@ pub fn transcribe_job(
         || cancel.load(Ordering::Relaxed),
     )?;
     let mut transcript = result.transcript;
+    let detected = result
+        .detected_language
+        .as_ref()
+        .map(|language| language.as_str().to_string());
+    let _ = apply_detected_language(
+        &mut transcript,
+        &request.language,
+        result.language_question,
+        detected.as_deref(),
+    )?;
     offset_transcript(&mut transcript, offset_ms);
     if !result.language_question {
         transcripts.save(&request.sequence_id, &transcript)?;

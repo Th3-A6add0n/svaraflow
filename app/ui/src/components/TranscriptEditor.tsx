@@ -58,6 +58,17 @@ export function TranscriptEditor({
   );
   const session = useRef<string | null>(null);
 
+  const closeSession = (sessionId: string) => {
+    if (session.current === sessionId) session.current = null;
+    try {
+      void bridge()
+        .editorClose(sessionId)
+        .catch(() => undefined);
+    } catch {
+      // The bridge can disappear while a modal unmounts; closing is best effort.
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     let alive = true;
@@ -72,7 +83,7 @@ export function TranscriptEditor({
       .editorOpen(transcript)
       .then((view) => {
         if (!alive) {
-          void bridge().editorClose(view.sessionId);
+          closeSession(view.sessionId);
           return;
         }
         session.current = view.sessionId;
@@ -85,10 +96,7 @@ export function TranscriptEditor({
       });
     return () => {
       alive = false;
-      if (session.current) {
-        void bridge().editorClose(session.current);
-        session.current = null;
-      }
+      if (session.current) closeSession(session.current);
     };
   }, [open, transcript]);
 

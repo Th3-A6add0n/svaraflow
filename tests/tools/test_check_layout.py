@@ -261,7 +261,7 @@ class CheckLayoutTests(unittest.TestCase):
                 os.remove(self.root / "assets" / ("clip" + extension))
 
     def test_secret_shaped_file_names_fail(self) -> None:
-        for relative in (".env", ".env.local", "app/.env.production"):
+        for relative in (".env", ".env.local", "app/.env.production", ".envrc", ".env-local"):
             with self.subTest(path=relative):
                 self.write(relative, "TOKEN=value\n")
                 self.git("add", "-A")

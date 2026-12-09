@@ -12,7 +12,8 @@ mod error;
 mod manifest;
 
 pub use download::{
-    download, sha256_file, DownloadOptions, DownloadProgress, DOWNLOAD_CHUNK_BYTES,
+    download, sha256_file, verify_and_install, DownloadOptions, DownloadProgress,
+    DOWNLOAD_CHUNK_BYTES,
 };
 pub use error::{Error, Result};
 pub use manifest::{

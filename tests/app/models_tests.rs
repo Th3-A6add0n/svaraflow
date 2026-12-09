@@ -263,6 +263,15 @@ fn installed_state_requires_the_exact_size() {
     assert_eq!(status.total_bytes, 5);
     assert_eq!(pack_status(&dir, &pack, true).state, "downloading");
 
+    // The installed state is a size check. A same-size corrupt file still
+    // reports installed, and only the hash check catches it.
+    std::fs::write(&destination, b"world").expect("corrupt same size");
+    assert_eq!(pack_status(&dir, &pack, false).state, "installed");
+    assert_eq!(
+        verify_pack_files(&dir, &pack).expect_err("hash").code,
+        "pack_checksum"
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -389,6 +398,30 @@ fn deleting_a_pack_removes_model_and_partial_files() {
 }
 
 #[test]
+fn cancelling_after_the_hash_prevents_install() {
+    let dir = temp_dir("cancel-after-hash");
+    let pack = hello_pack("https://example.com/model.bin".to_string(), HELLO_SHA256);
+    let part = dir.join("model.bin.part");
+    let destination = target_path(&dir, &pack, 0);
+    let meta = dir.join("model.bin.part.json");
+    std::fs::write(&part, b"hello").expect("part");
+    let cancel = AtomicBool::new(false);
+    let error = core_models::verify_and_install(
+        &pack.files[0],
+        &part,
+        &destination,
+        &meta,
+        &cancel,
+        &mut || cancel.store(true, Ordering::Relaxed),
+    )
+    .expect_err("cancelled after hashing");
+    assert!(matches!(error, core_models::Error::Cancelled));
+    assert!(!destination.exists());
+    assert!(!part.exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_file_that_cannot_be_deleted_returns_a_structured_error() {
     let dir = temp_dir("delete-locked");
     let pack = hello_pack("https://example.com/model.bin".to_string(), HELLO_SHA256);
@@ -423,6 +456,32 @@ fn a_file_that_cannot_be_deleted_returns_a_structured_error() {
         std::fs::set_permissions(&dir, permissions).expect("writable folder");
     }
 
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn deleting_a_running_pack_cancels_the_worker_and_waits_before_removing_files() {
+    let dir = temp_dir("delete-command");
+    let state = ModelState::new(dir.clone(), catalog().expect("catalog"));
+    let pack = state.catalog.find("hinglish").expect("hinglish").clone();
+    let destination = target_path(&dir, &pack, 0);
+    std::fs::write(&destination, b"partial").expect("model");
+    let token = Arc::new(AtomicBool::new(false));
+    state
+        .downloads
+        .lock()
+        .expect("downloads")
+        .insert("hinglish".to_string(), token.clone());
+    let downloads = state.downloads.clone();
+    let worker = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        downloads.lock().expect("downloads").remove("hinglish");
+    });
+    delete_pack_with_state(&state, "hinglish").expect("delete");
+    worker.join().expect("worker");
+    assert!(token.load(Ordering::Relaxed));
+    assert_eq!(state.generation("hinglish"), 1);
+    assert!(!destination.exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 

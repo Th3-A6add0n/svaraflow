@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { MockBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 
 function request(jobId = 'job-1', sequenceId = 'seq') {
   return {

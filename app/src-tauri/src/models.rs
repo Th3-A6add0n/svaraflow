@@ -179,7 +179,7 @@ pub fn target_path(models_dir: &Path, pack: &PackManifest, index: usize) -> Path
 pub struct PackStatus {
     /// Pack id.
     pub id: String,
-    /// `installed`, `missing`, `downloading` or `error`.
+    /// `installed`, `missing` or `downloading`.
     pub state: String,
     /// Bytes present on disk.
     pub bytes: u64,
@@ -208,6 +208,7 @@ pub struct ModelProgress {
 }
 
 /// Shared model state in the Tauri application.
+#[derive(Clone)]
 pub struct ModelState {
     /// Folder that holds downloaded model files.
     pub models_dir: PathBuf,
@@ -588,45 +589,51 @@ pub async fn verify_pack(state: State<'_, AppState>, id: String) -> Result<(), A
         .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
-/// Delete one pack's files, including a partial download.
-#[tauri::command]
-pub async fn delete_pack(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+/// Delete one pack's files after stopping an active download.
+///
+/// The generation is bumped before the wait, so a transfer that installs late
+/// is discarded by `settle_download`. The wait is bounded; a worker that does
+/// not stop returns `download_busy` and the files are left alone.
+pub fn delete_pack_with_state(state: &ModelState, id: &str) -> Result<(), AppError> {
     let pack = state
-        .models
         .catalog
-        .find(&id)
+        .find(id)
         .cloned()
         .ok_or_else(|| AppError::new("pack_unknown", format!("unknown pack {id}")))?;
-    state.models.bump_generation(&id);
-    if let Ok(downloads) = state.models.downloads.lock() {
-        if let Some(token) = downloads.get(&id) {
+    state.bump_generation(id);
+    if let Ok(downloads) = state.downloads.lock() {
+        if let Some(token) = downloads.get(id) {
             token.store(true, Ordering::Relaxed);
         }
     }
-    let downloads = state.models.downloads.clone();
-    let models_dir = state.models.models_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut still = true;
-        for _ in 0..3000 {
-            still = downloads
-                .lock()
-                .map(|map| map.contains_key(&id))
-                .unwrap_or(false);
-            if !still {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+    let mut still = true;
+    for _ in 0..3000 {
+        still = state
+            .downloads
+            .lock()
+            .map(|map| map.contains_key(id))
+            .unwrap_or(false);
+        if !still {
+            break;
         }
-        if still {
-            return Err(AppError::new(
-                "download_busy",
-                format!("{id} did not stop downloading; try again"),
-            ));
-        }
-        delete_pack_files(&models_dir, &pack)
-    })
-    .await
-    .map_err(|error| AppError::new("worker_failed", error.to_string()))?
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if still {
+        return Err(AppError::new(
+            "download_busy",
+            format!("{id} did not stop downloading; try again"),
+        ));
+    }
+    delete_pack_files(&state.models_dir, &pack)
+}
+
+/// Delete one pack's files, including a partial download.
+#[tauri::command]
+pub async fn delete_pack(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+    let models = state.models.clone();
+    tauri::async_runtime::spawn_blocking(move || delete_pack_with_state(&models, &id))
+        .await
+        .map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 #[cfg(test)]

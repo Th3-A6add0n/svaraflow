@@ -44,6 +44,10 @@ async function capture(page: Page, name: string): Promise<void> {
 }
 
 test('home, first run and packs screens', async ({ page }) => {
+  test.info().annotations.push({
+    type: 'capture-only',
+    description: 'Screenshots are reviewed by eye; there is no pixel baseline.',
+  });
   await completeFirstRun(page);
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we fixing today?' })).toBeVisible();
@@ -183,6 +187,10 @@ async function cutSilencesVisual(page: Page): Promise<void> {
 }
 
 test('dialog, progress and D15 state captures', async ({ page }) => {
+  test.info().annotations.push({
+    type: 'capture-only',
+    description: 'Screenshots are reviewed by eye; there is no pixel baseline.',
+  });
   await completeFirstRun(page);
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'What are we fixing today?' })).toBeVisible();

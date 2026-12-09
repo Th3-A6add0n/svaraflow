@@ -94,12 +94,19 @@ def test_notice_lists_licences_and_real_files() -> None:
     assert "Cole Bemis" in notice and "2013-2023" in notice
     assert "Feather" in notice and "MIT" in notice
     assert "ring" in notice and "Unicode-3.0" in notice
-    assert "ONNX Runtime" in notice and "third-party notices" in notice
+    assert "ONNX Runtime" in notice and "onnxruntime-LICENSE.txt" in notice
     assert "OpenAI Whisper large-v3-turbo" in notice
+    assert "Copyright (c) 2022" in notice and "OpenAI" in notice
     assert "Symphonia 0.6.1" in notice and "source offer" in notice
     assert "aws-lc-sys" in notice and "OpenSSL-style" in notice
     assert "http-range" not in notice
     assert "No model file is included" in notice
+
+    onnx = (ROOT / "assets/licenses/onnxruntime-LICENSE.txt").read_text(encoding="utf-8")
+    assert onnx.startswith("ONNX Runtime")
+    assert "Copyright (c) Microsoft Corporation" in onnx
+    assert "MIT License" in onnx
+    assert "Third-party notices" in onnx
 
     lucide = (ROOT / "assets/licenses/lucide-LICENSE.txt").read_text(encoding="utf-8")
     assert lucide.startswith("ISC License")

@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -54,6 +55,7 @@ describe('screens against the mock bridge', () => {
     await user.click(screen.getByRole('button', { name: /Continue/ }));
     expect(await screen.findByRole('heading', { name: 'Adobe Premiere Pro' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Install Premiere bridge' }));
+    expect(await screen.findByText('Bridge ready')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Continue/ }));
     expect(await screen.findByRole('heading', { name: 'Language models' })).toBeInTheDocument();
     await user.click(screen.getByText('Licence text · Apache-2.0'));

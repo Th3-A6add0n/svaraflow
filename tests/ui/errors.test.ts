@@ -46,6 +46,9 @@ describe('bridge error messages', () => {
     expect(describeError({ code: 'host_timeout', message: 'timed out' })).toContain(
       'did not answer',
     );
+    expect(
+      describeError({ code: 'srt_invalid', message: 'the parser stopped at line 7' }),
+    ).toContain('line 7');
     expect(describeError(new Error('plain failure'))).toBe('plain failure');
     expect(describeError('host_busy')).toContain('Another bridge client');
     expect(describeError(null)).toBe('Something went wrong.');

@@ -45,8 +45,13 @@ pub fn wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     bytes
 }
 
+static RENDER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Mix the clip map and write the WAV. Returns the absolute path.
 pub fn render(clips: &[ClipSpec], range: Range, directory: &Path) -> Result<PathBuf, AppError> {
+    let _guard = RENDER_LOCK
+        .lock()
+        .map_err(|_| AppError::new("playback_write", "the preview renderer was poisoned"))?;
     if clips.is_empty() {
         return Err(AppError::new(
             "media_missing",

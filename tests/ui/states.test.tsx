@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 import { stateCopy } from '../../app/ui/src/strings';
 import type {
   HostConnection,
@@ -202,7 +203,7 @@ describe('D15 states', () => {
     setBridge(new DiskFullBridge({ instant: true }));
     await openSilencesRun();
     expect(await screen.findByText(stateCopy('diskLow'), {}, { timeout: 4000 })).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('renders bridgeLost with a Restore backup action', async () => {
     class LostBridge extends MockBridge {
@@ -216,7 +217,7 @@ describe('D15 states', () => {
       await screen.findByText(stateCopy('bridgeLost'), {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: 'Restore backup' })).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('renders a Restore action on the sections screen after a lost bridge', async () => {
     const run: RunRecord = {

@@ -1,10 +1,19 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TranscriptEditor } from '../../app/ui/src/components/TranscriptEditor';
-import { defaultStyle, MockBridge, setBridge } from '../../app/ui/src/bridge';
-import type { Transcript } from '../../app/ui/src/types';
+import { defaultStyle, setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
+import type { EditorCommand, Transcript } from '../../app/ui/src/types';
+
+beforeEach(() => {
+  setBridge(new MockBridge({ instant: true }));
+});
+
+afterEach(() => {
+  setBridge(null);
+});
 
 function transcript(): Transcript {
   return {
@@ -157,6 +166,9 @@ describe('Transcript editor', () => {
   });
 
   it('edits a word by double-click, removes punctuation and renames', async () => {
+    const editorBridge = new MockBridge({ instant: true });
+    const applySpy = vi.spyOn(editorBridge, 'editorApply');
+    setBridge(editorBridge);
     const { user, onSave } = renderEditor();
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     fireEvent.doubleClick(within(dialog).getByRole('button', { name: 'aaj' }));
@@ -175,6 +187,52 @@ describe('Transcript editor', () => {
     const saved: Transcript = onSave.mock.calls[0][0];
     expect(saved.name).toBe('Take 2');
     expect(saved.chunks[0].words[0].text).toBe('aaj');
+    expect(applySpy).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ kind: 'rename', name: 'Take 2' }),
+    );
+  });
+
+  it('cancels a word edit with Escape without an undo step', async () => {
+    class SpyBridge extends MockBridge {
+      applied: EditorCommand[] = [];
+      override async editorApply(sessionId: string, command: EditorCommand) {
+        this.applied.push(command);
+        return super.editorApply(sessionId, command);
+      }
+    }
+    const bridge = new SpyBridge({ instant: true });
+    setBridge(bridge);
+    const { user } = renderEditor();
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    fireEvent.doubleClick(within(dialog).getByRole('button', { name: 'aaj' }));
+    const input = within(dialog).getByRole('textbox', { name: 'Edit word' });
+    await user.clear(input);
+    await user.type(input, 'changed');
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(within(dialog).getByRole('button', { name: 'aaj' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: 'changed' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Undo' })).toBeDisabled();
+    expect(bridge.applied).toEqual([]);
+  });
+
+  it('disables Save while an asynchronous save is in flight', async () => {
+    let resolveSave: () => void = () => undefined;
+    const onSave = vi.fn(
+      () => new Promise<void>((resolve) => {
+        resolveSave = resolve;
+      }),
+    );
+    const { user } = renderEditor(onSave);
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    const save = within(dialog).getByRole('button', { name: 'Save' });
+    await user.click(save);
+    expect(save).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeInTheDocument();
+    resolveSave();
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Save' })).toBeEnabled(),
+    );
   });
 
   it('keeps the editor open with an error when saving fails', async () => {
