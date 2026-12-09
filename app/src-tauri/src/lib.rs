@@ -1,15 +1,19 @@
-//! SvaraFlow desktop shell: Tauri setup, settings storage and commands.
+//! SvaraFlow desktop shell: Tauri setup, settings storage, bridge server and
+//! commands.
 //!
 //! The shell is deliberately thin. Product logic lives in the core crates;
-//! this crate owns the window, the per-user settings file and the command
-//! boundary between the UI and Rust.
+//! this crate owns the window, the per-user settings file, the loopback bridge
+//! server and the command boundary between the UI and Rust.
 
 #![deny(missing_docs)]
 
 mod commands;
+mod host;
 mod settings;
 
-use tauri::Manager;
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager};
 
 use commands::AppState;
 
@@ -18,8 +22,23 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
+            let bridge = tauri::async_runtime::block_on(core_host::BridgeServer::start(
+                config_dir.join("bridge.json"),
+            ))
+            .ok()
+            .map(Arc::new);
+            if let Some(server) = bridge.clone() {
+                let app_handle = app.handle().clone();
+                let mut events = server.events();
+                tauri::async_runtime::spawn(async move {
+                    while let Ok(event) = events.recv().await {
+                        let _ = app_handle.emit("bridge-event", &event);
+                    }
+                });
+            }
             app.manage(AppState {
                 settings_path: config_dir.join("settings.json"),
+                bridge,
             });
             Ok(())
         })
@@ -37,6 +56,15 @@ pub fn run() {
             commands::import_srt,
             commands::bundled_presets,
             commands::file_exists,
+            host::detect_hosts,
+            host::host_connection,
+            host::sequence_get,
+            host::scope_get,
+            host::audio_map,
+            host::backup_create,
+            host::cut_apply,
+            host::restore_backup,
+            host::captions_apply,
         ])
         .run(tauri::generate_context!())
         .expect("failed to run SvaraFlow");

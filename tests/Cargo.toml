@@ -5,6 +5,7 @@ resolver = "2"
 members = [
     "core-audio-tests",
     "core-captions-tests",
+    "contract",
     "core-models-tests",
     "core-presets-tests",
     "core-stt-tests",
