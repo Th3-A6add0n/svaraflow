@@ -102,7 +102,9 @@ export function FirstRun() {
       setPacks(list);
       setInstalled(states);
       const defaults = new Set(
-        list.filter((pack) => pack.default).map((pack) => pack.id),
+        list
+          .filter((pack) => pack.default || pack.kind === 'vad')
+          .map((pack) => pack.id),
       );
       setSelected(defaults);
     })();

@@ -40,7 +40,13 @@ export function Packs() {
       ]);
       notify(`${pack.name} is installed.`, 'success');
     } catch (error) {
-      notify(`Download failed: ${describeError(error)}`, 'error');
+      const code = (error as { code?: string }).code;
+      notify(
+        code === 'download_cancelled'
+          ? `${pack.name} download cancelled.`
+          : `Download failed: ${describeError(error)}`,
+        code === 'download_cancelled' ? 'info' : 'error',
+      );
     } finally {
       setBusy(null);
       setProgress((current) => {
@@ -62,6 +68,11 @@ export function Packs() {
     } finally {
       setBusy(null);
     }
+  };
+
+  const cancel = async (pack: PackManifest) => {
+    await bridge().cancelPack(pack.id);
+    notify(`Cancelling ${pack.name}.`, 'info');
   };
 
   const verify = async (pack: PackManifest) => {
@@ -120,6 +131,11 @@ export function Packs() {
                 SHA-256 before use.
               </p>
               <div className="packs__actions">
+                {busy === pack.id ? (
+                  <Button variant="secondary" onClick={() => void cancel(pack)}>
+                    Cancel
+                  </Button>
+                ) : null}
                 {isInstalled ? (
                   <>
                     <span className="status-pill status-pill--success">Installed</span>
@@ -164,8 +180,7 @@ export function Packs() {
         })}
         {packs.length === 0 ? (
           <Banner kind="info" title="No packs available">
-            This build has no pack catalog yet. T6 adds the real Hinglish and
-            Global packs.
+            The pack catalog is empty. Reinstall the app or add a pack file.
           </Banner>
         ) : null}
       </div>

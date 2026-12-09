@@ -24,6 +24,8 @@ pub struct AppState {
     pub installer: Arc<core_host::MockInstaller>,
     /// Decoded 16 kHz PCM keyed by path and modification time.
     pub pcm_cache: Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    /// Model catalog, folder and active downloads.
+    pub models: crate::models::ModelState,
 }
 
 /// A structured error the UI can show without exposing internals.

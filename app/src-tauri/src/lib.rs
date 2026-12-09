@@ -9,9 +9,11 @@
 
 mod commands;
 mod host;
+mod models;
 mod settings;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tauri::{Emitter, Manager};
@@ -23,6 +25,7 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
+            let data_dir = app.path().app_data_dir()?;
             let bridge = tauri::async_runtime::block_on(core_host::BridgeServer::start(
                 config_dir.join("bridge.json"),
             ))
@@ -37,11 +40,24 @@ pub fn run() {
                     }
                 });
             }
+            let data_override = std::env::var_os("SVARA_DATA").map(PathBuf::from);
+            #[cfg(debug_assertions)]
+            let dev_data =
+                Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../svara-data"));
+            #[cfg(not(debug_assertions))]
+            let dev_data: Option<PathBuf> = None;
+            let models_dir = models::resolve_models_dir(
+                &data_dir,
+                data_override.as_deref(),
+                dev_data.as_deref(),
+            );
+            let model_catalog = models::catalog()?;
             app.manage(AppState {
                 settings_path: config_dir.join("settings.json"),
                 bridge,
                 installer: Arc::new(core_host::MockInstaller::new()),
                 pcm_cache: Mutex::new(HashMap::new()),
+                models: models::ModelState::new(models_dir, model_catalog),
             });
             Ok(())
         })
@@ -59,6 +75,12 @@ pub fn run() {
             commands::import_srt,
             commands::bundled_presets,
             commands::file_exists,
+            models::list_packs,
+            models::installed_packs,
+            models::download_pack,
+            models::cancel_pack_download,
+            models::verify_pack,
+            models::delete_pack,
             host::detect_hosts,
             host::host_setup_info,
             host::install_premiere_bridge,

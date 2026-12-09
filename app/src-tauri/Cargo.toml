@@ -24,4 +24,5 @@ serde_json = "1"
 core-audio = { path = "../../crates/core-audio" }
 core-captions = { path = "../../crates/core-captions" }
 core-host = { path = "../../crates/core-host" }
+core-models = { path = "../../crates/core-models" }
 core-stt = { path = "../../crates/core-stt" }
