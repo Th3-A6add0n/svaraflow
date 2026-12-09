@@ -72,6 +72,25 @@ export function absoluteRemovals(remove: Range[], baseStartMs: number): Range[] 
   }));
 }
 
+/** Resolve the draft language after auto-detection. */
+export function resolvedLanguage(requested: string, transcriptLanguage: string): string {
+  if (requested === 'auto') {
+    return transcriptLanguage.trim() || 'auto';
+  }
+  return requested;
+}
+
+/** Number of distinct windows the guard actually re-decoded (not initial). */
+export function guardRetryCount(
+  events: { action: string; windowStartMs: number }[],
+): number {
+  return new Set(
+    events
+      .filter((event) => event.action !== 'initial')
+      .map((event) => event.windowStartMs),
+  ).size;
+}
+
 /**
  * Advance the playhead by `stepMs` while skipping whole removal intervals.
  *

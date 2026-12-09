@@ -232,10 +232,10 @@ pub fn validate(settings: &Settings) -> Result<(), SettingsError> {
         ));
     }
     if let Some(threads) = settings.compute.threads {
-        if threads == 0 || threads > 256 {
+        if threads == 0 || threads > 64 {
             return Err(SettingsError::new(
                 "settings_threads",
-                "threads must be between 1 and 256",
+                "threads must be between 1 and 64",
             ));
         }
     }

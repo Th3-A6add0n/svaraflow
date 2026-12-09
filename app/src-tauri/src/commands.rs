@@ -88,6 +88,8 @@ pub struct AppInfo {
     pub settings_path: String,
     /// Operating system name.
     pub platform: String,
+    /// True when this build compiles a GPU backend (Vulkan or Metal).
+    pub gpu_built: bool,
 }
 
 /// One peak window for the waveform view.
@@ -339,6 +341,16 @@ fn caption_error(error: core_captions::Error) -> AppError {
     AppError::new("transcript_invalid", error.to_string())
 }
 
+/// Map an SRT parse error to a code that carries the parser line.
+pub(crate) fn srt_error(error: core_captions::Error) -> AppError {
+    match error {
+        core_captions::Error::Srt { line, message } => {
+            AppError::new("srt_invalid", format!("line {line}: {message}"))
+        }
+        other => caption_error(other),
+    }
+}
+
 /// Load settings, migrating older documents.
 #[tauri::command]
 pub fn settings_load(state: State<'_, AppState>) -> Result<SettingsLoad, AppError> {
@@ -364,6 +376,7 @@ pub fn app_info(state: State<'_, AppState>) -> AppInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         settings_path: state.settings_path.display().to_string(),
         platform: std::env::consts::OS.to_string(),
+        gpu_built: cfg!(feature = "vulkan") || cfg!(feature = "metal"),
     }
 }
 
@@ -435,8 +448,9 @@ pub fn flow_transcript(
     transcript: core_captions::Transcript,
     language: String,
     settings: core_captions::FlowSettings,
-    rules: core_captions::BreakRules,
 ) -> Result<core_captions::FlowResult, AppError> {
+    transcript.validate().map_err(caption_error)?;
+    let rules = crate::transcribe::break_rules_for(&language)?;
     core_captions::flow(&transcript.chunks, &language, &settings, &rules).map_err(caption_error)
 }
 
@@ -467,7 +481,7 @@ pub fn import_srt(
     sequence_id: String,
 ) -> Result<core_captions::Transcript, AppError> {
     let mut transcript = core_captions::transcript_from_srt(id, name, created_at, text.as_bytes())
-        .map_err(caption_error)?;
+        .map_err(srt_error)?;
     if !language.trim().is_empty() {
         transcript.language = language;
     }

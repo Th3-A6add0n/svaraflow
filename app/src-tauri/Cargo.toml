@@ -19,6 +19,9 @@ default = []
 # Measurement-only build: compiles the app-owned startup marker in
 # `startup_ready`. Never enabled by default or in release packaging.
 startup-marker = []
+# GPU backends are opt-in per platform and stay off in CI (no Vulkan SDK).
+vulkan = ["core-stt/vulkan"]
+metal = ["core-stt/metal"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

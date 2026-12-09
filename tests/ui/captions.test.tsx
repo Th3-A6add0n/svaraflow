@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -127,7 +127,7 @@ describe('Captions flow', () => {
       await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 }),
     ).toBeInTheDocument();
     expect(await screen.findByTestId('caption-preview')).toBeInTheDocument();
-    expect(screen.getByText(/guard action/)).toBeInTheDocument();
+    expect(screen.getByText(/guard retr/)).toBeInTheDocument();
   });
 
   it('re-flows, edits the style and adds captions', async () => {
@@ -177,6 +177,172 @@ describe('Captions flow', () => {
   });
 });
 
+
+describe('Captions language question', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setBridge(new MockBridge({ instant: true }));
+  });
+
+  afterEach(() => {
+    setBridge(null);
+  });
+
+  class QuestionBridge extends MockBridge {
+    calls = 0;
+    async transcribe(
+      request: Parameters<MockBridge['transcribe']>[0],
+      handlers: Parameters<MockBridge['transcribe']>[1],
+    ): Promise<Awaited<ReturnType<MockBridge['transcribe']>>> {
+      this.calls += 1;
+      const outcome = await super.transcribe(request, handlers);
+      if (this.calls === 1) {
+        return { ...outcome, languageQuestion: true, detectedLanguage: 'hi' };
+      }
+      return outcome;
+    }
+  }
+
+  it('routes Hindi and Urdu to the Packs screen instead of a dead run', async () => {
+    const bridge = new QuestionBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Which language is this?' });
+    await user.click(within(dialog).getByRole('button', { name: 'Hindi (Devanagari)' }));
+    expect(await screen.findByRole('heading', { name: 'Language packs' })).toBeInTheDocument();
+    expect(bridge.calls).toBe(1);
+  });
+
+  it('repeats the run with the chosen pack after an English answer', async () => {
+    const bridge = new QuestionBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    const dialog = await screen.findByRole('dialog', { name: 'Which language is this?' });
+    await user.click(within(dialog).getByRole('button', { name: 'English' }));
+    await waitFor(() => expect(bridge.calls).toBe(2));
+    expect(screen.queryByRole('heading', { name: 'Language packs' })).not.toBeInTheDocument();
+  });
+
+  it('accepts Hinglish and routes Urdu like Hindi', async () => {
+    for (const [answer, expectPacks] of [
+      ['Hinglish (Roman)', false],
+      ['Urdu', true],
+    ] as const) {
+      const bridge = new QuestionBridge({ instant: true });
+      setBridge(bridge);
+      const user = await openLanguage();
+      await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+      const dialog = await screen.findByRole('dialog', { name: 'Which language is this?' });
+      await user.click(within(dialog).getByRole('button', { name: answer }));
+      if (expectPacks) {
+        expect(await screen.findByRole('heading', { name: 'Language packs' })).toBeInTheDocument();
+        expect(bridge.calls).toBe(1);
+      } else {
+        await waitFor(() => expect(bridge.calls).toBe(2));
+      }
+      setBridge(null);
+      cleanup();
+    }
+  });
+
+  it('surfaces skipped or unreadable transcript folders', async () => {
+    class SkippedBridge extends MockBridge {
+      async listTranscripts(): Promise<import('../../app/ui/src/types').TranscriptList> {
+        return { transcripts: [], skipped: 2, unreadable: false };
+      }
+    }
+    setBridge(new SkippedBridge({ instant: true }));
+    await openLanguage();
+    expect(await screen.findByText(/2 transcript file\(s\) were skipped/)).toBeInTheDocument();
+    cleanup();
+    class BlockedBridge extends MockBridge {
+      async listTranscripts(): Promise<import('../../app/ui/src/types').TranscriptList> {
+        return { transcripts: [], skipped: 0, unreadable: true };
+      }
+    }
+    setBridge(new BlockedBridge({ instant: true }));
+    await openLanguage();
+    expect(await screen.findByText(/transcript folder could not be read/)).toBeInTheDocument();
+  });
+
+  it('shows the real backend as soon as the model reports it', async () => {
+    class GpuBridge extends MockBridge {
+      async transcribe(
+        request: Parameters<MockBridge['transcribe']>[0],
+        handlers: Parameters<MockBridge['transcribe']>[1],
+      ): Promise<Awaited<ReturnType<MockBridge['transcribe']>>> {
+        handlers.onProgress({
+          stage: 'loading',
+          percent: 6,
+          message: 'Model ready on gpu',
+          backend: 'gpu',
+        });
+        const outcome = await super.transcribe(request, handlers);
+        return { ...outcome, backend: 'gpu' };
+      }
+    }
+    setBridge(new GpuBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    expect(await screen.findByText('GPU')).toBeInTheDocument();
+  });
+
+  it('reports a clean guard run without claiming re-decoded windows', async () => {
+    class CleanGuardBridge extends MockBridge {
+      async transcribe(
+        request: Parameters<MockBridge['transcribe']>[0],
+        handlers: Parameters<MockBridge['transcribe']>[1],
+      ): Promise<Awaited<ReturnType<MockBridge['transcribe']>>> {
+        const outcome = await super.transcribe(request, handlers);
+        return {
+          ...outcome,
+          uncertainWindows: 0,
+          transcript: { ...outcome.transcript, guardEvents: [] },
+        };
+      }
+    }
+    setBridge(new CleanGuardBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    expect(await screen.findByText(/without guard retries/)).toBeInTheDocument();
+  });
+
+  it('reports one retried window and the uncertain count', async () => {
+    class RetryBridge extends MockBridge {
+      async transcribe(
+        request: Parameters<MockBridge['transcribe']>[0],
+        handlers: Parameters<MockBridge['transcribe']>[1],
+      ): Promise<Awaited<ReturnType<MockBridge['transcribe']>>> {
+        const outcome = await super.transcribe(request, handlers);
+        return {
+          ...outcome,
+          uncertainWindows: 1,
+          transcript: {
+            ...outcome.transcript,
+            guardEvents: [
+              { windowStartMs: 0, action: 'initial' },
+              { windowStartMs: 0, action: 'retry_no_context' },
+            ],
+          },
+        };
+      }
+    }
+    setBridge(new RetryBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    expect(await screen.findByText(/Guard re-decoded 1 window/)).toBeInTheDocument();
+    expect(screen.getByText(/1 window stayed uncertain/)).toBeInTheDocument();
+  });
+
+  it('shows a CPU estimate for this build before a run starts', async () => {
+    await openLanguage();
+    const banner = await screen.findByText('CPU only');
+    expect(banner.closest('.banner')?.textContent).toContain('about 17 minutes');
+  });
+});
 
 describe('Captions failure path', () => {
   beforeEach(() => {

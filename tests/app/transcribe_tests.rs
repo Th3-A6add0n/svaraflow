@@ -245,7 +245,7 @@ fn transcribes_the_48_second_clip_with_the_real_pack() {
     );
     assert!(outcome.transcript.validate().is_ok());
     assert!(!outcome.transcript.chunks.is_empty());
-    assert_eq!(store.list("author-48s").len(), 1);
+    assert_eq!(store.list("author-48s").transcripts.len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -330,4 +330,17 @@ fn offset_transcript_shifts_words_and_display_times() {
     assert_eq!(transcript.chunks[0].display_start_ms, Some(5_000));
     assert_eq!(transcript.chunks[0].display_end_ms, Some(5_900));
     transcript.validate().expect("shifted transcript is valid");
+}
+
+#[test]
+fn break_rules_are_resolved_in_rust_for_every_script() {
+    for language in ["hinglish", "hi", "en", "ar", "th", "zh"] {
+        let rules = break_rules_for(language).expect(language);
+        assert!(!rules.language.is_empty(), "{language}");
+    }
+    let unknown = break_rules_for("ke").expect("default rules");
+    assert!(!unknown.language.is_empty());
+    let hindi = break_rules_for("hi").expect("hindi");
+    let hinglish = break_rules_for("hinglish").expect("hinglish");
+    assert_ne!(hindi.language, hinglish.language);
 }

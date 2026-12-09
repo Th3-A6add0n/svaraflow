@@ -148,6 +148,12 @@ export interface Transcript {
   guardEvents: GuardEvent[];
 }
 
+export interface TranscriptList {
+  transcripts: Transcript[];
+  skipped: number;
+  unreadable: boolean;
+}
+
 export interface FlowSettings {
   style: 'follow_speech' | 'strict_chars';
   charsPerLine: number;
@@ -166,16 +172,6 @@ export interface FlowResult {
   lineGapPct: number;
   minGapBetweenCaptionsMs: number;
   maxCps?: number;
-}
-
-export interface BreakRules {
-  language: string;
-  noBreakAfter: string[];
-  noBreakBefore: string[];
-  conjunctions: string[];
-  clauseOpeners: string[];
-  sentenceEnd: string[];
-  clausePunctuation: string[];
 }
 
 export interface CaptionBox {
@@ -289,6 +285,7 @@ export interface AppInfo {
   version: string;
   settingsPath: string;
   platform: string;
+  gpuBuilt: boolean;
 }
 
 export type PackKind = 'speech' | 'vad' | 'font';
@@ -338,6 +335,7 @@ export interface ProgressInfo {
   detail?: string;
   jobId?: string;
   packId?: string;
+  backend?: 'cpu' | 'gpu';
 }
 
 export interface JobHandle {

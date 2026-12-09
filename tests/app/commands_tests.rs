@@ -138,3 +138,17 @@ fn waveform_data_caps_a_long_frame_series() {
     assert!(window >= 400);
     assert!(day_ms.div_ceil(u64::from(window)) <= 200_000);
 }
+
+#[test]
+fn a_malformed_srt_reports_the_parser_line() {
+    let error = core_captions::transcript_from_srt(
+        "t1".to_string(),
+        "Broken".to_string(),
+        "2026-12-09T00:00:00Z".to_string(),
+        b"1\nnot a timestamp\nHello\n",
+    )
+    .expect_err("malformed");
+    let app = srt_error(error);
+    assert_eq!(app.code, "srt_invalid");
+    assert!(app.message.contains("line 1"), "{}", app.message);
+}
