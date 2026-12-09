@@ -1,0 +1,188 @@
+name: Warm caches
+
+# Pull-request jobs can only restore caches created on their own ref or on the
+# base branch. Nothing runs on push to main except this workflow: it rebuilds
+# (without running tests) what the pull-request jobs build, so their caches
+# already exist when the next pull request starts. It is not a required check
+# and blocks nothing.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: warm-caches-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_BACKTRACE: "1"
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  SCCACHE_GHA_ENABLED: "true"
+  CMAKE_C_COMPILER_LAUNCHER: sccache
+  CMAKE_CXX_COMPILER_LAUNCHER: sccache
+
+jobs:
+  warm-ubuntu-rust:
+    name: Warm Ubuntu Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          shared-key: ubuntu-rust
+          workspaces: |
+            tests -> ../target
+      - name: Rust clippy
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust docs
+        env:
+          RUSTC_WRAPPER: sccache
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps
+      - name: Rust test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --workspace --no-run
+      - name: Test workspace clippy
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo clippy --manifest-path tests/Cargo.toml --all-targets -- -D warnings
+      - name: Test workspace test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --manifest-path tests/Cargo.toml --no-run
+
+  warm-ubuntu-shell:
+    name: Warm Ubuntu shell
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          shared-key: ubuntu-shell
+          workspaces: |
+            app/src-tauri -> ../../target
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install UI dependencies
+        run: npm ci
+      - name: UI build
+        run: npm run build
+      - name: Install Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
+      - name: Tauri shell clippy
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Tauri shell test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml --no-run
+      - name: Release host gating build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --release --manifest-path app/src-tauri/Cargo.toml --no-run
+      - name: Tauri shell build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo build --manifest-path app/src-tauri/Cargo.toml
+
+  warm-windows:
+    name: Warm Windows
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/playwright-browsers
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          shared-key: windows-hosted
+          workspaces: |
+            app/src-tauri -> ../../target
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Cache Playwright browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: playwright-browsers
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+      - name: Rust test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --workspace --no-run
+      - name: Test workspace test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --manifest-path tests/Cargo.toml --no-run
+      - name: Install UI dependencies
+        run: npm ci
+      - name: Build UI
+        run: npm run build
+      - name: Install Playwright Chromium
+        run: npx playwright install chromium
+      - name: Tauri shell test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml --no-run
+      - name: Build Tauri shell
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo build --manifest-path app/src-tauri/Cargo.toml
+
+  warm-macos:
+    name: Warm macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@9d47c6ad4b02e050fd481d890b2ea34778fd09d6 # v2.7.8
+        with:
+          shared-key: macos-${{ matrix.arch }}
+          workspaces: |
+            tests -> ../target
+      - name: Rust clippy
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Rust test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --workspace --no-run
+      - name: Test workspace test build
+        env:
+          RUSTC_WRAPPER: sccache
+        run: cargo test --manifest-path tests/Cargo.toml --no-run
