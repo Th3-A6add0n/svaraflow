@@ -568,6 +568,9 @@ function CaptionsSettings() {
   const [mergeGap, setMergeGap] = useState(400);
   const [runOpen, setRunOpen] = useState(false);
   const [runProgress, setRunProgress] = useState(0);
+  const [runStage, setRunStage] = useState('Analysing');
+  const [runBackup, setRunBackup] = useState<string | null>(null);
+  const [runError, setRunError] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
@@ -638,14 +641,35 @@ function CaptionsSettings() {
 
   const runCaptions = async () => {
     setRunOpen(true);
-    setRunProgress(15);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    setRunProgress(55);
-    await bridge().captionsApply({ sequenceId: sequence?.id ?? 'current', chunks });
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    setRunProgress(100);
+    setRunError(null);
+    setRunStage('Analysing');
+    setRunProgress(8);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      setRunStage('Backing up');
+      setRunProgress(30);
+      const backup = await bridge().backupCreate();
+      setRunBackup(backup);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      setRunStage('Cutting');
+      setRunProgress(55);
+      await bridge().captionsApply({ sequenceId: sequence?.id ?? 'current', chunks });
+      setRunProgress(100);
+      setRunStage('Done');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      setRunOpen(false);
+      setFinished(true);
+    } catch (error) {
+      setRunError(describeError(error));
+    }
+  };
+
+  const cancelCaptions = async () => {
+    if (runBackup) {
+      await bridge().restore(runBackup);
+      notify('Cancelled: the backup was restored.', 'warning');
+    }
     setRunOpen(false);
-    setFinished(true);
   };
 
   if (!transcript) {
@@ -898,13 +922,41 @@ function CaptionsSettings() {
       <Modal
         open={runOpen}
         title="Adding captions"
-        onRequestClose={() => setRunOpen(false)}
+        onRequestClose={() => void cancelCaptions()}
+        footer={
+          runError ? (
+            <Button variant="secondary" onClick={() => setRunOpen(false)}>
+              Close
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => void cancelCaptions()}>
+              Cancel
+            </Button>
+          )
+        }
       >
-        <Progress label="Building the caption sequence" value={runProgress} />
+        <div className="run-stages">
+          {['Analysing', 'Backing up', 'Cutting', 'Done'].map((stage) => (
+            <span
+              key={stage}
+              className={`run-stage ${
+                runStage === stage ? 'run-stage--current' : ''
+              }`.trim()}
+            >
+              {stage}
+            </span>
+          ))}
+        </div>
+        <Progress label={runStage} value={runProgress} />
         <p className="flow-meta">
           A nested sequence appears on the first free video track; the original
-          sequence is never renamed.
+          sequence is never renamed. Cancel during cutting restores the backup.
         </p>
+        {runError ? (
+          <Banner kind="error" title="The run stopped">
+            {runError}
+          </Banner>
+        ) : null}
       </Modal>
       <Modal
         open={finished}
@@ -922,6 +974,19 @@ function CaptionsSettings() {
         }
       >
         <p>{chunks.length} captions were added to the nested sequence.</p>
+        {runBackup ? (
+          <div className="flow-row">
+            <Button
+              variant="secondary"
+              onClick={async () => {
+                await bridge().restore(runBackup);
+                notify('Backup restored.', 'success');
+              }}
+            >
+              Restore backup
+            </Button>
+          </div>
+        ) : null}
       </Modal>
     </main>
   );
