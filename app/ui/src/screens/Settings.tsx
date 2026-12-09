@@ -3,22 +3,33 @@ import { FolderOpen, RotateCcw, Wand2 } from 'lucide-react';
 
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
-import type { AppInfo, Settings as SettingsValue } from '../types';
+import { readTextFile } from '../file';
+import type { AppInfo, HostStatus, InstalledPack, Settings as SettingsValue } from '../types';
 import {
   Banner,
   Button,
   Card,
+  Modal,
   NumberField,
   Select,
   TextField,
   Toggle,
 } from '../ui';
 
+const STATUS_LABEL: Record<HostStatus, string> = {
+  ready: 'Ready',
+  needsSetup: 'Needs setup',
+  untested: 'Untested',
+  unsupported: 'Unsupported',
+};
+
 export function Settings() {
   const { settings, saveSettings, reloadSettings, navigate, notify, hosts, reduceMotion } =
     useApp();
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [draft, setDraft] = useState<SettingsValue | null>(settings);
+  const [packs, setPacks] = useState<InstalledPack[]>([]);
+  const [licencesOpen, setLicencesOpen] = useState(false);
 
   useEffect(() => {
     setDraft(settings);
@@ -26,6 +37,7 @@ export function Settings() {
 
   useEffect(() => {
     void bridge().appInfo().then(setInfo);
+    void bridge().installedPacks().then(setPacks);
   }, []);
 
   if (!draft) {
@@ -42,6 +54,7 @@ export function Settings() {
   };
 
   const reset = async () => {
+    if (!window.confirm('Reset every setting to its default?')) return;
     const next = await bridge().settingsReset();
     setDraft(next);
     await reloadSettings();
@@ -110,7 +123,9 @@ export function Settings() {
           }
         />
         <p className="settings__meta">
-          Installed packs: {draft.models.selectedPacks.length || 'none'}
+          Installed packs:{' '}
+          {packs.filter((pack) => pack.state === 'installed').map((pack) => pack.id).join(', ') ||
+            'none'}
         </p>
       </Card>
 
@@ -136,12 +151,48 @@ export function Settings() {
           }
         />
         <div className="settings__actions">
+          <label className="btn btn--secondary">
+            <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
+            Import preset bundle
+            <input
+              type="file"
+              className="sr-only"
+              accept="application/json,.json"
+              aria-label="Import preset bundle"
+              onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                try {
+                  const parsed = JSON.parse(await readTextFile(file)) as {
+                    silence?: unknown;
+                    captions?: unknown;
+                  };
+                  if (!parsed.silence && !parsed.captions) {
+                    throw new Error('the bundle has no silence or captions presets');
+                  }
+                  localStorage.setItem('svaraflow.presets', JSON.stringify(parsed));
+                  notify('Preset bundle imported.', 'success');
+                } catch (error) {
+                  notify(`Preset import failed: ${String(error)}`, 'error');
+                }
+              }}
+            />
+          </label>
           <Button
             variant="secondary"
-            onClick={() => notify('Preset import and export arrive with the editor milestone.', 'info')}
+            onClick={() => {
+              const stored = localStorage.getItem('svaraflow.presets') ?? '{}';
+              const blob = new Blob([stored], { type: 'application/json' });
+              const url = URL.createObjectURL(blob);
+              const anchor = document.createElement('a');
+              anchor.href = url;
+              anchor.download = 'svaraflow-presets.json';
+              anchor.click();
+              URL.revokeObjectURL(url);
+            }}
           >
-            <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
-            Import or export all
+            Export all presets
           </Button>
         </div>
       </Card>
@@ -154,7 +205,7 @@ export function Settings() {
             {hosts.map((host) => (
               <li key={host.id}>
                 <strong>{host.name}</strong> {host.version}
-                <span className="settings__host-status">{host.status}</span>
+                <span className="settings__host-status">{STATUS_LABEL[host.status]}</span>
               </li>
             ))}
           </ul>
@@ -173,7 +224,7 @@ export function Settings() {
           Settings file: <code>{info?.settingsPath ?? ''}</code>
         </p>
         <div className="settings__actions">
-          <Button variant="secondary" onClick={() => notify('Licence texts arrive with the release task.', 'info')}>
+          <Button variant="secondary" onClick={() => setLicencesOpen(true)}>
             Open-source licences
           </Button>
           <Button variant="secondary" onClick={() => void patch({ ...draft, updateCheck: !draft.updateCheck })}>
@@ -185,6 +236,25 @@ export function Settings() {
           </Button>
         </div>
       </Card>
+
+      <Modal
+        open={licencesOpen}
+        title="Open-source licences"
+        onRequestClose={() => setLicencesOpen(false)}
+        footer={
+          <Button variant="primary" onClick={() => setLicencesOpen(false)}>
+            Close
+          </Button>
+        }
+      >
+        <div className="licence-list">
+          <p><strong>SvaraFlow</strong> — MIT, copyright Th3 A6add0n.</p>
+          <p><strong>Lucide icons</strong> — ISC.</p>
+          <p><strong>Tauri</strong> — MIT or Apache-2.0.</p>
+          <p><strong>Symphonia, Rubato, whisper.cpp, ONNX Runtime</strong> — their own licences ship with the binary notices.</p>
+          <p>Model packs are separate downloads with their own licence screens.</p>
+        </div>
+      </Modal>
     </main>
   );
 }

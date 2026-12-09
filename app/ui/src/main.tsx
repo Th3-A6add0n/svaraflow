@@ -21,6 +21,15 @@ async function start() {
     );
     return;
   }
+  if (import.meta.env.DEV && window.location.pathname === '/preview-gallery') {
+    const { PreviewGallery } = await import('./PreviewGallery');
+    createRoot(container!).render(
+      <StrictMode>
+        <PreviewGallery />
+      </StrictMode>,
+    );
+    return;
+  }
   createRoot(container!).render(
     <StrictMode>
       <App />

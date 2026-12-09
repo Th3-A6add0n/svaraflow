@@ -13,10 +13,13 @@ import { bridge } from './bridge';
 import type {
   DetectedHost,
   HostConnection,
+  Range,
+  ScopeMode,
   Screen,
   SequenceInfo,
   Settings,
   SettingsLoad,
+  Transcript,
 } from './types';
 
 export type ToastKind = 'info' | 'success' | 'warning' | 'error';
@@ -41,6 +44,14 @@ interface AppContextValue {
   refreshHosts: () => Promise<void>;
   sequence: SequenceInfo | null;
   setSequence: (sequence: SequenceInfo | null) => void;
+  silenceSelection: { scope: ScopeMode; trackIds: string[]; range: Range | null } | null;
+  setSilenceSelection: (
+    selection: { scope: ScopeMode; trackIds: string[]; range: Range | null } | null,
+  ) => void;
+  captionDraft: { transcript: Transcript | null; language: string; packId: string } | null;
+  setCaptionDraft: (
+    draft: { transcript: Transcript | null; language: string; packId: string } | null,
+  ) => void;
   toast: Toast | null;
   notify: (message: string, kind?: ToastKind) => void;
   dismissToast: () => void;
@@ -61,6 +72,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     host: null,
   });
   const [sequence, setSequence] = useState<SequenceInfo | null>(null);
+  const [silenceSelection, setSilenceSelection] = useState<{
+    scope: ScopeMode;
+    trackIds: string[];
+    range: Range | null;
+  } | null>(null);
+  const [captionDraft, setCaptionDraft] = useState<{
+    transcript: Transcript | null;
+    language: string;
+    packId: string;
+  } | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [reduceMotion, setReduceMotionState] = useState(false);
   const toastTimer = useRef<number | null>(null);
@@ -184,6 +205,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshHosts,
       sequence,
       setSequence,
+      silenceSelection,
+      setSilenceSelection,
+      captionDraft,
+      setCaptionDraft,
       toast,
       notify,
       dismissToast,
@@ -203,6 +228,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       hostConnection,
       refreshHosts,
       sequence,
+      silenceSelection,
+      setSilenceSelection,
+      captionDraft,
+      setCaptionDraft,
       toast,
       notify,
       dismissToast,

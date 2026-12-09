@@ -1,0 +1,901 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Download,
+  FolderOpen,
+  Lock,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Scissors,
+  Upload,
+  Volume2,
+} from 'lucide-react';
+
+import { useApp } from '../app-context';
+import { bridge } from '../bridge';
+import { describeError } from '../errors';
+import { formatDuration, formatSaved, percentSaved } from '../format';
+import type {
+  Preset,
+  PresetDocuments,
+  Range,
+  RunRecord,
+  ScopeMode,
+  SilenceResult,
+  SilenceSettings,
+  WaveformData,
+} from '../types';
+import {
+  Banner,
+  Button,
+  Card,
+  Chip,
+  Modal,
+  NumberField,
+  Progress,
+  RangeStrip,
+  SegmentedControl,
+  Slider,
+  Toggle,
+  TrackRow,
+  WaveformView,
+} from '../ui';
+
+type SilenceTiming = PresetDocuments['silence']['presets'][number]['value'];
+
+const SPEEDS = [1, 1.2, 1.5, 1.7, 2];
+
+const DEFAULT_TIMING: SilenceTiming = {
+  removeLongerThanMs: 50,
+  keepTalksLongerThanMs: 100,
+  marginBeforeMs: 60,
+  marginAfterMs: 80,
+};
+
+function defaultSettings(timing: SilenceTiming = DEFAULT_TIMING): SilenceSettings {
+  return {
+    thresholdDb: -40,
+    auto: true,
+    ...timing,
+    mode: 'remove',
+  };
+}
+
+export function Silences({ step }: { step: 'sections' | 'settings' }) {
+  return step === 'sections' ? <SectionsStep /> : <SettingsStep />;
+}
+
+function SectionsStep() {
+  const {
+    sequence,
+    hosts,
+    notify,
+    navigate,
+    setSilenceSelection,
+  } = useApp();
+  const [scope, setScope] = useState<ScopeMode | null>(null);
+  const [trackIds, setTrackIds] = useState<string[]>(
+    sequence?.tracks.map((track) => track.id) ?? [],
+  );
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [restoring, setRestoring] = useState<string | null>(null);
+
+  useEffect(() => {
+    void bridge().runHistory().then(setRuns);
+  }, []);
+
+  useEffect(() => {
+    if (sequence) {
+      setTrackIds((current) =>
+        current.length > 0 ? current : sequence.tracks.map((track) => track.id),
+      );
+    }
+  }, [sequence]);
+
+  const selectedTracks = (sequence?.tracks ?? []).filter((track) =>
+    trackIds.includes(track.id),
+  );
+  const locked = selectedTracks.some((track) => track.locked);
+  const canValidate = scope !== null && trackIds.length > 0;
+
+  const validate = async () => {
+    if (!scope || !canValidate) return;
+    const selection = await bridge().scopeGet(scope);
+    setSilenceSelection({
+      scope,
+      trackIds,
+      range: selection.ranges[0] ?? null,
+    });
+    navigate('silences-settings');
+  };
+
+  const restore = async (run: RunRecord) => {
+    setRestoring(run.id);
+    try {
+      await bridge().restore(run.backupId);
+      setRuns(await bridge().runHistory());
+      notify(`Restored ${run.sequenceName}.`, 'success');
+    } catch (error) {
+      notify(`Restore failed: ${describeError(error)}`, 'error');
+    } finally {
+      setRestoring(null);
+    }
+  };
+
+  return (
+    <main className="content flow-page">
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Silences · Sections</h1>
+          <p className="page-subtitle">
+            Choose where to analyse and which audio tracks count. Locked tracks
+            are warned about, never blocked.
+          </p>
+        </div>
+      </header>
+
+      {hosts.length === 0 ? (
+        <Banner kind="warning" title="No host connected">
+          Open Premiere Pro or DaVinci Resolve and load a sequence first.
+        </Banner>
+      ) : null}
+
+      <Card title="Scope" help="The scope decides which time ranges are analysed.">
+        <SegmentedControl<ScopeMode>
+          label="Scope"
+          value={scope}
+          options={[
+            { value: 'entire', label: 'Entire timeline' },
+            { value: 'inout', label: 'In/Out points' },
+            { value: 'selected', label: 'Selected clips' },
+          ]}
+          onChange={setScope}
+        />
+        <p className="flow-meta">
+          {scope === null
+            ? 'Choose one of the three scopes to continue.'
+            : `${formatDuration(
+                scope === 'inout' ? 37_000 : 90_000,
+              )} selected in ${scope === 'entire' ? 'the entire timeline' : scope === 'inout' ? 'the in/out range' : 'the selected clips'}`}
+        </p>
+        <div className="flow-legend" aria-label="Track legend">
+          <span><i className="legend-swatch legend-swatch--analysed" /> Analysed</span>
+          <span><i className="legend-swatch legend-swatch--ignored" /> Ignored</span>
+          <span><i className="legend-swatch legend-swatch--affected" /> Affected</span>
+        </div>
+        <div className="track-list">
+          {(sequence?.tracks ?? []).map((track, index) => (
+            <TrackRow
+              key={track.id}
+              name={track.name}
+              checked={trackIds.includes(track.id)}
+              locked={track.locked}
+              seed={index + 1}
+              affected={trackIds.includes(track.id) && !track.locked}
+              onCheckedChange={(checked) =>
+                setTrackIds((current) =>
+                  checked
+                    ? [...current, track.id]
+                    : current.filter((id) => id !== track.id),
+                )
+              }
+            />
+          ))}
+          {(sequence?.tracks.length ?? 0) === 0 ? (
+            <p className="flow-meta">No audio tracks were returned by the host.</p>
+          ) : null}
+        </div>
+        <div className="flow-row">
+          <Button
+            variant="ghost"
+            onClick={() => setTrackIds([])}
+            disabled={trackIds.length === 0}
+          >
+            Clear selection
+          </Button>
+          {locked ? (
+            <span className="flow-warning">
+              <Lock size={14} strokeWidth={1.75} aria-hidden="true" />
+              A selected track is locked. The run is still allowed.
+            </span>
+          ) : null}
+        </div>
+      </Card>
+
+      {runs.length > 0 ? (
+        <Card title="Previous runs" help="Backups stay in the host bin until you delete them.">
+          <ul className="run-list">
+            {runs.slice(0, 5).map((run) => (
+              <li key={run.id} className="run-list__item">
+                <div>
+                  <strong>{run.sequenceName}</strong>
+                  <span className="flow-meta">
+                    {run.kind === 'silence' ? 'Silences' : 'Captions'} · {new Date(run.at).toLocaleString()}
+                  </span>
+                </div>
+                <Button
+                  variant="secondary"
+                  loading={restoring === run.id}
+                  disabled={!run.restoreAvailable}
+                  onClick={() => void restore(run)}
+                >
+                  <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
+                  Restore
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
+
+      <footer className="flow-actions">
+        <span className={`flow-actions__hint ${canValidate ? '' : 'is-warning'}`}>
+          {canValidate ? 'Ready to preview the cuts.' : 'Please define audio sections'}
+        </span>
+        <RangeStrip durationMs={90_000} range={null} />
+        <Button variant="primary" disabled={!canValidate} onClick={() => void validate()}>
+          Validate sections
+        </Button>
+      </footer>
+    </main>
+  );
+}
+
+function SettingsStep() {
+  const {
+    sequence,
+    silenceSelection,
+    navigate,
+    notify,
+  } = useApp();
+  const selection = silenceSelection ?? {
+    scope: 'entire' as ScopeMode,
+    trackIds: sequence?.tracks.map((track) => track.id) ?? [],
+    range: null as Range | null,
+  };
+
+  const [settings, setSettings] = useState<SilenceSettings>(defaultSettings());
+  const [result, setResult] = useState<SilenceResult | null>(null);
+  const [wave, setWave] = useState<WaveformData | null>(null);
+  const [audioPath, setAudioPath] = useState<string | null>(null);
+  const [analysisMs, setAnalysisMs] = useState(0);
+  const [presets, setPresets] = useState<PresetDocuments['silence'] | null>(null);
+  const [presetId, setPresetId] = useState('jumpy');
+  const [customPresets, setCustomPresets] = useState<Preset<SilenceTiming>[]>([]);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(1);
+  const [skipSilences, setSkipSilences] = useState(false);
+  const [playhead, setPlayhead] = useState(0);
+  const [runOpen, setRunOpen] = useState(false);
+  const [finished, setFinished] = useState<{
+    savedMs: number;
+    elapsedMs: number;
+    backupId: string;
+  } | null>(null);
+  const [restored, setRestored] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const trackKey = selection.trackIds.join('|');
+
+  useEffect(() => {
+    void (async () => {
+      const presetsDoc = await bridge().bundledPresets();
+      setPresets(presetsDoc.silence);
+      const defaultPreset =
+        presetsDoc.silence.presets.find(
+          (preset) => preset.id === presetsDoc.silence.defaultId,
+        ) ?? presetsDoc.silence.presets[0];
+      if (defaultPreset) {
+        setPresetId(defaultPreset.id);
+        setSettings((current) => ({
+          ...current,
+          ...defaultPreset.value,
+        }));
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    void (async () => {
+      const map = await bridge().audioMap(selection.trackIds);
+      const path = map.clips[0]?.path ?? 'mock://audio.wav';
+      setAudioPath(path);
+      setWave(await bridge().waveform(path, 20));
+    })();
+    // The key changes only when the selected tracks change.
+  }, [trackKey]);
+
+  useEffect(() => {
+    if (!audioPath) return;
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      const started = performance.now();
+      const next = await bridge().analyzeSilence(audioPath, settings);
+      if (!alive) return;
+      setResult(next);
+      setAnalysisMs(performance.now() - started);
+    }, 80);
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [audioPath, settings]);
+
+  const duration = wave?.durationMs ?? 90_000;
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setInterval(() => {
+      setPlayhead((current) => {
+        let next = current + 50 * speed;
+        if (skipSilences && result) {
+          const inside = result.remove.find(
+            (range) => next >= range.startMs && next < range.endMs,
+          );
+          if (inside) next = inside.endMs;
+        }
+        if (next >= duration) {
+          setPlaying(false);
+          return duration;
+        }
+        return next;
+      });
+    }, 50);
+    return () => window.clearInterval(timer);
+  }, [playing, speed, skipSilences, result, duration]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        tag === 'BUTTON' ||
+        tag === 'A' ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+      if (event.code === 'Space') {
+        event.preventDefault();
+        setPlaying((value) => !value);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const allPresets = useMemo(
+    () => [...(presets?.presets ?? []), ...customPresets],
+    [presets, customPresets],
+  );
+
+  const displayPresets = useMemo(() => {
+    if (presetId !== 'custom') return allPresets;
+    const custom: Preset<SilenceTiming> = {
+      id: 'custom',
+      name: 'Custom',
+      builtin: false,
+      schemaVersion: 1,
+      value: {
+        removeLongerThanMs: settings.removeLongerThanMs,
+        keepTalksLongerThanMs: settings.keepTalksLongerThanMs,
+        marginBeforeMs: settings.marginBeforeMs,
+        marginAfterMs: settings.marginAfterMs,
+      },
+    };
+    return [...allPresets, custom];
+  }, [allPresets, presetId, settings]);
+
+  const requestAnalysis = (next: SilenceSettings) => {
+    setSettings(next);
+  };
+
+  const changeTiming = (patch: Partial<SilenceTiming>) => {
+    setPresetId('custom');
+    requestAnalysis({ ...settings, ...patch });
+  };
+
+  const applyPreset = (preset: Preset<SilenceTiming>) => {
+    setPresetId(preset.id);
+    requestAnalysis({ ...settings, ...preset.value });
+  };
+
+  const addCustomPreset = () => {
+    const preset: Preset<SilenceTiming> = {
+      id: `custom-${Date.now()}`,
+      name: `Custom ${customPresets.length + 1}`,
+      builtin: false,
+      schemaVersion: 1,
+      value: {
+        removeLongerThanMs: settings.removeLongerThanMs,
+        keepTalksLongerThanMs: settings.keepTalksLongerThanMs,
+        marginBeforeMs: settings.marginBeforeMs,
+        marginAfterMs: settings.marginAfterMs,
+      },
+    };
+    setCustomPresets((current) => [...current, preset]);
+    setPresetId(preset.id);
+    notify(`${preset.name} saved for this session.`, 'success');
+  };
+
+  const importPresets = async (file: File) => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as PresetDocuments['silence'];
+      if (!Array.isArray(parsed.presets)) throw new Error('no presets array');
+      const valid = parsed.presets.filter(
+        (preset) =>
+          typeof preset.id === 'string' &&
+          typeof preset.name === 'string' &&
+          preset.value &&
+          typeof preset.value.removeLongerThanMs === 'number',
+      );
+      if (valid.length === 0) throw new Error('no valid presets');
+      setCustomPresets((current) => [
+        ...current,
+        ...valid.map((preset) => ({ ...preset, builtin: false })),
+      ]);
+      notify(`Imported ${valid.length} preset${valid.length === 1 ? '' : 's'}.`, 'success');
+    } catch (error) {
+      notify(`Preset import failed: ${describeError(error)}`, 'error');
+    }
+  };
+
+  const exportPresets = () => {
+    const bundle: PresetDocuments['silence'] = {
+      kind: 'silence',
+      schemaVersion: 1,
+      defaultId: presetId === 'custom' ? undefined : presetId,
+      presets: allPresets,
+    };
+    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
+      type: 'application/json',
+    });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'svaraflow-silence-presets.json';
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const remove = result?.remove ?? [];
+  const margins: Range[] = remove.flatMap((range) => [
+    {
+      startMs: Math.max(0, range.startMs - settings.marginBeforeMs),
+      endMs: range.startMs,
+    },
+    {
+      startMs: range.endMs,
+      endMs: Math.min(duration, range.endMs + settings.marginAfterMs),
+    },
+  ]);
+  const range = selection.range ?? { startMs: 0, endMs: duration };
+  const percent = result ? percentSaved(result.savedMs, duration) : 0;
+  const lockedSelected = (sequence?.tracks ?? []).some(
+    (track) => selection.trackIds.includes(track.id) && track.locked,
+  );
+
+  return (
+    <main className="content flow-page">
+      <header className="page-head">
+        <div>
+          <h1 className="page-title">Silences · Settings</h1>
+          <p className="page-subtitle">
+            Drag the threshold or pick a preset. The waveform and the summary
+            update as you change the timing.
+          </p>
+        </div>
+        <span className="flow-meta" data-testid="analysis-ms">
+          Re-analysis {analysisMs.toFixed(1)} ms from cached frames
+        </span>
+      </header>
+
+      {lockedSelected ? (
+        <Banner kind="warning" title="Locked track selected">
+          The host reports a locked track in scope. The run is still allowed.
+        </Banner>
+      ) : null}
+
+      <Card title="Preview" help="Silences are red; the green edges are the keep margins.">
+        <WaveformView
+          durationMs={duration}
+          peaks={wave?.peaks ?? []}
+          remove={remove}
+          margins={margins}
+          thresholdDb={settings.auto ? result?.detectedDb ?? settings.thresholdDb : settings.thresholdDb}
+          autoThreshold={settings.auto}
+          onThresholdChange={(thresholdDb) =>
+            requestAnalysis({ ...settings, auto: false, thresholdDb })
+          }
+          playheadMs={playhead}
+          onSeek={setPlayhead}
+        />
+        <div className="player">
+          <Button
+            variant="secondary"
+            aria-label={playing ? 'Pause preview' : 'Play preview'}
+            onClick={() => setPlaying((value) => !value)}
+          >
+            {playing ? (
+              <Pause size={16} strokeWidth={1.75} aria-hidden="true" />
+            ) : (
+              <Play size={16} strokeWidth={1.75} aria-hidden="true" />
+            )}
+            {playing ? 'Pause' : 'Play'}
+          </Button>
+          <div className="player__speeds" role="group" aria-label="Playback speed">
+            {SPEEDS.map((value) => (
+              <button
+                key={value}
+                type="button"
+                className={`player__speed ${speed === value ? 'is-selected' : ''}`.trim()}
+                aria-pressed={speed === value}
+                onClick={() => setSpeed(value)}
+              >
+                ×{value}
+              </button>
+            ))}
+          </div>
+          <Toggle
+            label="Skip silences"
+            checked={skipSilences}
+            onChange={setSkipSilences}
+          />
+          <span className="player__time">{formatDuration(playhead)} / {formatDuration(duration)}</span>
+        </div>
+      </Card>
+
+      <div className="flow-summary" aria-live="polite">
+        <strong>{remove.length} silence{remove.length === 1 ? '' : 's'}</strong>
+        <span>saves {formatSaved(result?.savedMs ?? 0)} ({percent}%)</span>
+        {result?.thresholdFallback ? (
+          <span className="flow-warning">Automatic threshold used the safe fallback.</span>
+        ) : null}
+      </div>
+
+      <div className="flow-grid">
+        <Card
+          title="Detection"
+          help="Auto finds the noise floor. Dragging the threshold switches to manual."
+        >
+          <Toggle
+            label="Auto threshold"
+            checked={settings.auto}
+            onChange={(auto) => requestAnalysis({ ...settings, auto })}
+          />
+          <div className="detection-value">
+            <span className="field__label">Detected</span>
+            <strong>{Math.round(result?.detectedDb ?? settings.thresholdDb)} dB</strong>
+          </div>
+          <Slider
+            label="Threshold"
+            value={settings.auto ? Math.round(result?.detectedDb ?? settings.thresholdDb) : settings.thresholdDb}
+            min={-120}
+            max={0}
+            unit="dB"
+            disabled={settings.auto}
+            onChange={(thresholdDb) =>
+              requestAnalysis({ ...settings, auto: false, thresholdDb })
+            }
+          />
+          <div className="preset-row">
+            {displayPresets.map((preset) => (
+              <Chip
+                key={preset.id}
+                label={preset.name}
+                selected={presetId === preset.id}
+                title={preset.builtin ? 'Built-in preset' : 'Your preset'}
+                onClick={() => applyPreset(preset)}
+              />
+            ))}
+            <button
+              type="button"
+              className="chip chip--add"
+              aria-label="Save current timing as a preset"
+              title="Save current timing as a preset"
+              onClick={addCustomPreset}
+            >
+              <Plus size={14} strokeWidth={1.75} />
+            </button>
+          </div>
+          <div className="flow-row">
+            <input
+              ref={fileInput}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              aria-label="Import silence presets"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void importPresets(file);
+                event.target.value = '';
+              }}
+            />
+            <Button variant="ghost" onClick={() => fileInput.current?.click()}>
+              <Upload size={16} strokeWidth={1.75} aria-hidden="true" />
+              Import
+            </Button>
+            <Button variant="ghost" onClick={exportPresets}>
+              <Download size={16} strokeWidth={1.75} aria-hidden="true" />
+              Export
+            </Button>
+          </div>
+        </Card>
+
+        <Card title="Timing" help="Editing any field switches the preset to Custom.">
+          <NumberField
+            label="Remove silences longer than"
+            value={settings.removeLongerThanMs}
+            min={0}
+            max={60_000}
+            unit="ms"
+            onValueChange={(removeLongerThanMs) => changeTiming({ removeLongerThanMs })}
+          />
+          <NumberField
+            label="Keep talks longer than"
+            value={settings.keepTalksLongerThanMs}
+            min={0}
+            max={60_000}
+            unit="ms"
+            onValueChange={(keepTalksLongerThanMs) => changeTiming({ keepTalksLongerThanMs })}
+          />
+          <div className="flow-grid flow-grid--two">
+            <NumberField
+              label="Margin before"
+              value={settings.marginBeforeMs}
+              min={0}
+              max={2_000}
+              unit="ms"
+              onValueChange={(marginBeforeMs) => changeTiming({ marginBeforeMs })}
+            />
+            <NumberField
+              label="Margin after"
+              value={settings.marginAfterMs}
+              min={0}
+              max={2_000}
+              unit="ms"
+              onValueChange={(marginAfterMs) => changeTiming({ marginAfterMs })}
+            />
+          </div>
+          <div className="timing-mode">
+            <span className="field__label">Mode</span>
+            <Button variant="secondary" disabled>
+              <Volume2 size={16} strokeWidth={1.75} aria-hidden="true" />
+              Remove (v1)
+            </Button>
+          </div>
+        </Card>
+      </div>
+
+      <footer className="flow-actions">
+        <span className="flow-actions__hint">
+          {result ? `${formatSaved(result.savedMs)} will be removed.` : 'Analysing…'}
+        </span>
+        <RangeStrip durationMs={duration} range={range} playheadMs={playhead} />
+        <Button
+          variant="primary"
+          disabled={!result || remove.length === 0}
+          onClick={() => setRunOpen(true)}
+        >
+          <Scissors size={16} strokeWidth={1.75} aria-hidden="true" />
+          Cut silences
+        </Button>
+      </footer>
+
+      <RunDialog
+        open={runOpen}
+        settings={settings}
+        result={result}
+        onClose={() => setRunOpen(false)}
+        onCancelled={() => {
+          setRunOpen(false);
+          notify('The run was cancelled before the cuts were applied.', 'info');
+        }}
+        onFinished={(info) => {
+          setRunOpen(false);
+          setFinished(info);
+          setRestored(false);
+        }}
+        notify={notify}
+      />
+
+      <Modal
+        open={finished !== null}
+        title="Finished"
+        onRequestClose={() => setFinished(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setFinished(null)}>
+              Close
+            </Button>
+            <Button variant="primary" onClick={() => navigate('captions-sections')}>
+              Next: Captions
+            </Button>
+          </>
+        }
+      >
+        {finished ? (
+          <div className="finish-copy">
+            <p>
+              Finished in <strong>{formatDuration(finished.elapsedMs)}</strong>,
+              saved you <strong>{formatSaved(finished.savedMs)}</strong>.
+            </p>
+            <p>Backups stay in the host bin until you delete them.</p>
+            <div className="flow-row">
+              <Button
+                variant="secondary"
+                disabled={restored}
+                onClick={async () => {
+                  await bridge().restore(finished.backupId);
+                  setRestored(true);
+                  notify('Backup restored.', 'success');
+                }}
+              >
+                <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
+                {restored ? 'Backup restored' : 'Restore backup'}
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => notify('Backups live in the host bin SvaraFlow/Backups.', 'info')}
+              >
+                <FolderOpen size={16} strokeWidth={1.75} aria-hidden="true" />
+                Open backups bin
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </Modal>
+    </main>
+  );
+}
+
+function RunDialog({
+  open,
+  settings,
+  result,
+  onClose,
+  onCancelled,
+  onFinished,
+  notify,
+}: {
+  open: boolean;
+  settings: SilenceSettings;
+  result: SilenceResult | null;
+  onClose: () => void;
+  onCancelled: () => void;
+  onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
+  notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
+}) {
+  const [stage, setStage] = useState<'idle' | 'analysing' | 'backing' | 'cutting' | 'done'>('idle');
+  const [percent, setPercent] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [backupId, setBackupId] = useState<string | null>(null);
+  const cancelled = useRef(false);
+  const restored = useRef(false);
+  const started = useRef(0);
+  const onFinishedRef = useRef(onFinished);
+  onFinishedRef.current = onFinished;
+  const resultRef = useRef(result);
+  resultRef.current = result;
+
+  useEffect(() => {
+    if (!open) {
+      setStage('idle');
+      setPercent(0);
+      setBackupId(null);
+      return;
+    }
+    cancelled.current = false;
+    restored.current = false;
+    setFailed(null);
+    setElapsed(0);
+    started.current = performance.now();
+    void (async () => {
+      try {
+        setStage('analysing');
+        setPercent(8);
+        setElapsed(0);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (cancelled.current) return;
+        setStage('backing');
+        setPercent(30);
+        setElapsed(0.3);
+        const backup = await bridge().backupCreate();
+        setBackupId(backup);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (cancelled.current) return;
+        setStage('cutting');
+        setPercent(55);
+        setElapsed(0.55);
+        const ranges = resultRef.current?.remove ?? [];
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        if (cancelled.current) return;
+        await bridge().cutApply(backup, ranges);
+        if (cancelled.current) {
+          if (!restored.current) {
+            restored.current = true;
+            await bridge().restore(backup);
+          }
+          return;
+        }
+        setPercent(100);
+        setElapsed(Number(((performance.now() - started.current) / 1000).toFixed(1)));
+        setStage('done');
+        onFinishedRef.current({
+          savedMs: resultRef.current?.savedMs ?? 0,
+          elapsedMs: performance.now() - started.current,
+          backupId: backup,
+        });
+      } catch (error) {
+        setFailed(describeError(error));
+        setStage('idle');
+      }
+    })();
+  }, [open]);
+
+  const cancel = async () => {
+    cancelled.current = true;
+    if (stage === 'cutting' && backupId && !restored.current) {
+      restored.current = true;
+      await bridge().restore(backupId);
+      notify('Cancelled during cutting: the backup was restored.', 'warning');
+    } else {
+      onCancelled();
+    }
+    onClose();
+  };
+
+  const labels = {
+    idle: 'Starting',
+    analysing: 'Analysing',
+    backing: 'Backing up',
+    cutting: 'Cutting',
+    done: 'Done',
+  };
+
+  return (
+    <Modal
+      open={open}
+      title="Cutting silences"
+      onRequestClose={() => void cancel()}
+      footer={
+        stage !== 'done' ? (
+          <Button variant="secondary" onClick={() => void cancel()}>
+            Cancel
+          </Button>
+        ) : null
+      }
+    >
+      <div className="run-stages">
+        {(['analysing', 'backing', 'cutting', 'done'] as const).map((key, index) => {
+          const order = ['analysing', 'backing', 'cutting', 'done'];
+          const state =
+            order.indexOf(stage) > index ? 'done' : stage === key ? 'current' : 'future';
+          return (
+            <span key={key} className={`run-stage run-stage--${state}`.trim()}>
+              {labels[key]}
+            </span>
+          );
+        })}
+      </div>
+      <Progress label={labels[stage]} value={percent} />
+      <p className="flow-meta">
+        {settings.removeLongerThanMs} ms minimum silence ·{' '}
+        {result?.remove.length ?? 0} cuts · {elapsed.toFixed(1)} s elapsed.
+        Cancel during cutting restores the backup automatically.
+      </p>
+      {failed ? (
+        <Banner kind="error" title="The run stopped">
+          {failed}
+        </Banner>
+      ) : null}
+    </Modal>
+  );
+}
+
+

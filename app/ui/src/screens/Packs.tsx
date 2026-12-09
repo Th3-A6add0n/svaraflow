@@ -3,6 +3,7 @@ import { DownloadCloud, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
+import { describeError } from '../errors';
 import { formatBytes } from '../format';
 import type { InstalledPack, PackManifest, ProgressInfo } from '../types';
 import { Banner, Button, Card, Progress } from '../ui';
@@ -39,7 +40,7 @@ export function Packs() {
       ]);
       notify(`${pack.name} is installed.`, 'success');
     } catch (error) {
-      notify(`Download failed: ${String(error)}`, 'error');
+      notify(`Download failed: ${describeError(error)}`, 'error');
     } finally {
       setBusy(null);
       setProgress((current) => {
@@ -57,7 +58,7 @@ export function Packs() {
       await reload();
       notify(`${pack.name} was deleted.`, 'info');
     } catch (error) {
-      notify(`Delete failed: ${String(error)}`, 'error');
+      notify(`Delete failed: ${describeError(error)}`, 'error');
     } finally {
       setBusy(null);
     }
@@ -171,3 +172,5 @@ export function Packs() {
     </main>
   );
 }
+
+

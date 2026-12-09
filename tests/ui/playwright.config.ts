@@ -3,6 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 export default defineConfig({
   testDir: '.',
   testMatch: '**/*.visual.spec.ts',
+  snapshotPathTemplate: '{testDir}/../fixtures/preview/{arg}{ext}',
   timeout: 120_000,
   fullyParallel: false,
   use: {

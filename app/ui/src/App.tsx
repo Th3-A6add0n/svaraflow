@@ -15,6 +15,8 @@ import { FirstRun } from './screens/FirstRun';
 import { Home } from './screens/Home';
 import { Packs } from './screens/Packs';
 import { Settings } from './screens/Settings';
+import { Silences } from './screens/Silences';
+import { Captions } from './screens/Captions';
 
 function useWindowControls() {
   const [pinned, setPinned] = useState(false);
@@ -184,19 +186,19 @@ function ScreenHost() {
     case 'packs':
       return <Packs />;
     case 'silences-sections':
-      return <Placeholder title="Silences · Sections" />;
+      return <Silences step="sections" />;
     case 'silences-settings':
-      return <Placeholder title="Silences · Settings" />;
+      return <Silences step="settings" />;
     case 'silences-run':
-      return <Placeholder title="Silences · Run" />;
+      return <Silences step="settings" />;
     case 'captions-sections':
-      return <Placeholder title="Captions · Sections" />;
+      return <Captions step="sections" />;
     case 'captions-language':
-      return <Placeholder title="Captions · Language" />;
+      return <Captions step="language" />;
     case 'captions-transcribing':
-      return <Placeholder title="Captions · Transcribing" />;
+      return <Captions step="transcribing" />;
     case 'captions-settings':
-      return <Placeholder title="Captions · Settings" />;
+      return <Captions step="settings" />;
     case 'gallery':
       return <Placeholder title="Component gallery" />;
     default:

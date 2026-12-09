@@ -152,7 +152,9 @@ export function NumberField({
       setLocalError(null);
     }
     setText(String(clamped));
-    onValueChange(clamped);
+    if (clamped !== value) {
+      onValueChange(clamped);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -240,6 +242,7 @@ export function TextField({
           value={value}
           placeholder={placeholder}
           disabled={disabled}
+          aria-label={label}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? `${id}-error` : help ? `${id}-help` : undefined}
           onChange={(event) => onChange(event.target.value)}
@@ -383,7 +386,7 @@ export interface SegmentOption<T extends string> {
 export interface SegmentedControlProps<T extends string> {
   label: string;
   options: SegmentOption<T>[];
-  value: T;
+  value: T | null;
   onChange: (value: T) => void;
   disabled?: boolean;
 }
@@ -399,10 +402,13 @@ export function SegmentedControl<T extends string>({
     const index = options.findIndex((option) => option.value === value);
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault();
-      onChange(options[(index + 1) % options.length].value);
+      onChange(options[index < 0 ? 0 : (index + 1) % options.length].value);
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault();
-      onChange(options[(index - 1 + options.length) % options.length].value);
+      onChange(
+        options[index < 0 ? options.length - 1 : (index - 1 + options.length) % options.length]
+          .value,
+      );
     }
   };
   return (
@@ -412,13 +418,13 @@ export function SegmentedControl<T extends string>({
       aria-label={label}
       onKeyDown={onKeyDown}
     >
-      {options.map((option) => (
+      {options.map((option, index) => (
         <button
           key={option.value}
           type="button"
           role="radio"
           aria-checked={option.value === value}
-          tabIndex={option.value === value ? 0 : -1}
+          tabIndex={option.value === value ? 0 : value === null && index === 0 ? 0 : -1}
           disabled={disabled}
           className={`segmented__item ${
             option.value === value ? 'is-selected' : ''
