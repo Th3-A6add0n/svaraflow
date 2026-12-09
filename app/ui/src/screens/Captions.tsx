@@ -81,10 +81,16 @@ const PACK_FOR_LANGUAGE: Record<string, string> = {
   ur: 'indic',
 };
 
-function flowDefaults(): FlowSettings {
+function charsFor(width = 1920, height = 1080): number {
+  if (height > width) return 22;
+  if (height === width) return 28;
+  return 40;
+}
+
+function flowDefaults(width = 1920, height = 1080): FlowSettings {
   return {
     style: 'follow_speech',
-    charsPerLine: 40,
+    charsPerLine: charsFor(width, height),
     lines: 2,
     lineGapPct: 12,
     minGapBetweenCaptionsMs: 80,
@@ -822,7 +828,9 @@ function CaptionsSettings() {
   const sequenceId = captionDraft?.sequenceId ?? sequence?.id ?? 'default';
   const guardRetries = guardRetryCount(transcript?.guardEvents ?? []);
   const uncertainWindows = captionDraft?.uncertainWindows ?? 0;
-  const [flowSettings, setFlowSettings] = useState<FlowSettings>(flowDefaults());
+  const [flowSettings, setFlowSettings] = useState<FlowSettings>(() =>
+    flowDefaults(sequence?.width, sequence?.height),
+  );
   const [chunks, setChunks] = useState<Chunk[]>(transcript?.chunks ?? []);
   const [style, setStyle] = useState<CaptionStyle>(defaultStyle());
   const [presets, setPresets] = useState<PresetDocuments['captions'] | null>(null);
@@ -869,25 +877,45 @@ function CaptionsSettings() {
 
   useEffect(() => {
     if (!transcript) return;
-    void bridge()
-      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings)
-      .then((result) => setChunks(result.chunks));
-  }, [transcript, captionDraft?.language, flowSettings]);
+    let alive = true;
+    void (async () => {
+      try {
+        const result = await bridge().flowTranscript(
+          transcript,
+          captionDraft?.language ?? 'hinglish',
+          flowSettings,
+        );
+        if (alive) setChunks(result.chunks);
+      } catch (error) {
+        if (alive) notify(`Re-flow failed: ${describeError(error)}`, 'error');
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [transcript, captionDraft?.language, flowSettings, notify]);
 
-  const reflow = () => {
+  const reflow = async () => {
     if (!transcript) return;
-    void bridge()
-      .flowTranscript(transcript, captionDraft?.language ?? 'hinglish', flowSettings)
-      .then((result) => {
-        setChunks(result.chunks);
-        notify(`${result.chunks.length} captions re-flowed.`, 'success');
-      });
+    try {
+      const result = await bridge().flowTranscript(
+        transcript,
+        captionDraft?.language ?? 'hinglish',
+        flowSettings,
+      );
+      setChunks(result.chunks);
+      notify(`${result.chunks.length} captions re-flowed.`, 'success');
+    } catch (error) {
+      notify(`Re-flow failed: ${describeError(error)}`, 'error');
+    }
   };
 
   const mergeNearby = async () => {
     if (!transcript) return;
-    const session = await bridge().editorOpen({ ...transcript, chunks });
+    let sessionId: string | null = null;
     try {
+      const session = await bridge().editorOpen({ ...transcript, chunks });
+      sessionId = session.sessionId;
       const view = await bridge().editorApply(session.sessionId, {
         kind: 'mergeNearby',
         gapMs: mergeGap,
@@ -910,7 +938,7 @@ function CaptionsSettings() {
     } catch (error) {
       notify(`Merge failed: ${describeError(error)}`, 'error');
     } finally {
-      await bridge().editorClose(session.sessionId);
+      if (sessionId) await bridge().editorClose(sessionId);
       setMergeOpen(false);
     }
   };
@@ -977,7 +1005,13 @@ function CaptionsSettings() {
         ...preset,
         builtin: false,
       }));
-      const saved = await saveUserCaptions([...userCaptionPresets(), ...imported]);
+      const byId = new Map(
+        userCaptionPresets().map((preset) => [preset.id, preset]),
+      );
+      for (const preset of imported) {
+        byId.set(preset.id, preset);
+      }
+      const saved = await saveUserCaptions([...byId.values()]);
       replaceUserPresets(saved.presets);
       notify(`Imported ${imported.length} preset${imported.length === 1 ? '' : 's'}.`, 'success');
     } catch (error) {
@@ -988,9 +1022,13 @@ function CaptionsSettings() {
   const exportCaptionPresets = async () => {
     if (!presets) return;
     try {
+      const userPresets = userCaptionPresets();
       const text = await bridge().presetExport('captions', {
         ...presets,
-        defaultId: presetId,
+        defaultId: userPresets.some((preset) => preset.id === presetId)
+          ? presetId
+          : undefined,
+        presets: userPresets,
       });
       const blob = new Blob([text], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -1041,7 +1079,11 @@ function CaptionsSettings() {
       await new Promise((resolve) => setTimeout(resolve, 200));
       setRunStage('Cutting');
       setRunProgress(55);
-      await bridge().captionsApply({ sequenceId: sequence?.id ?? 'current', chunks });
+      await bridge().captionsApply({
+        sequenceId: sequence?.id ?? 'current',
+        chunks,
+        style,
+      });
       setRunProgress(100);
       setRunStage('Done');
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -1348,8 +1390,8 @@ function CaptionsSettings() {
           transcript={editorTranscript}
           language={captionDraft?.language ?? 'hinglish'}
           style={style}
-          onSave={(next) => {
-            void bridge().saveTranscript(sequenceId, next);
+          onSave={async (next) => {
+            await bridge().saveTranscript(sequenceId, next);
             setCaptionDraft({
               ...(captionDraft ?? {
                 language: 'hinglish',

@@ -77,10 +77,20 @@ export interface ChipProps {
   onClick?: () => void;
   onDoubleClick?: () => void;
   onEdit?: (value: string) => void;
+  onCancel?: () => void;
   title?: string;
 }
 
-export function Chip({ label, selected, editing, onClick, onDoubleClick, onEdit, title }: ChipProps) {
+export function Chip({
+  label,
+  selected,
+  editing,
+  onClick,
+  onDoubleClick,
+  onEdit,
+  onCancel,
+  title,
+}: ChipProps) {
   const [value, setValue] = useState(label);
   if (editing) {
     return (
@@ -94,7 +104,11 @@ export function Chip({ label, selected, editing, onClick, onDoubleClick, onEdit,
           onBlur={() => onEdit?.(value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') onEdit?.(value);
-            if (event.key === 'Escape') onEdit?.(label);
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              setValue(label);
+              onCancel?.();
+            }
           }}
         />
       </span>

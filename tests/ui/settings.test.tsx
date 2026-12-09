@@ -36,6 +36,71 @@ describe('Settings screen', () => {
     setBridge(null);
   });
 
+  it('exports and re-imports user presets through the bridge without duplicates', async () => {
+    const bridge = new MockBridge({ instant: true });
+    setBridge(bridge);
+    await bridge.presetUserSave('silence', {
+      kind: 'silence',
+      schemaVersion: 1,
+      presets: [
+        {
+          id: 'mine',
+          name: 'Mine',
+          builtin: false,
+          schemaVersion: 1,
+          value: {
+            removeLongerThanMs: 400,
+            keepTalksLongerThanMs: 100,
+            marginBeforeMs: 60,
+            marginAfterMs: 80,
+          },
+        },
+      ],
+    });
+    const blobs: Blob[] = [];
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, {
+        createObjectURL: (blob: Blob) => {
+          blobs.push(blob);
+          return 'blob:presets';
+        },
+        revokeObjectURL: () => undefined,
+      }),
+    );
+    const user = await openSettings();
+    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    await user.click(screen.getByRole('button', { name: 'Export all presets' }));
+    await waitFor(() => expect(blobs).toHaveLength(1));
+    const text = JSON.stringify({
+      silence: {
+        kind: 'silence',
+        schemaVersion: 1,
+        presets: [
+          {
+            id: 'mine',
+            name: 'Mine',
+            builtin: false,
+            schemaVersion: 1,
+            value: {
+              removeLongerThanMs: 400,
+              keepTalksLongerThanMs: 100,
+              marginBeforeMs: 60,
+              marginAfterMs: 80,
+            },
+          },
+        ],
+      },
+    });
+    const file = new File([text], 'presets.json', { type: 'application/json' });
+    await user.upload(screen.getByLabelText('Import preset bundle'), file);
+    await waitFor(async () => {
+      const saved = await bridge.presetUserLoad('silence');
+      expect(saved.presets.filter((preset) => preset.id === 'mine')).toHaveLength(1);
+    });
+    vi.unstubAllGlobals();
+  }, 15_000);
+
   it('saves the backend, threads and reduce-motion preference', async () => {
     const user = await openSettings();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Backend' }), 'cpu');

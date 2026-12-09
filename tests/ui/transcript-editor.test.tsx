@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
 import { TranscriptEditor } from '../../app/ui/src/components/TranscriptEditor';
-import { defaultStyle } from '../../app/ui/src/bridge';
+import { defaultStyle, MockBridge, setBridge } from '../../app/ui/src/bridge';
 import type { Transcript } from '../../app/ui/src/types';
 
 function transcript(): Transcript {
@@ -141,4 +141,110 @@ describe('Transcript editor', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     expect(onSave.mock.calls[0][0].chunks).toHaveLength(2);
   });
+
+  it('joins chunks, deletes chunks and redoes an undo', async () => {
+    const { user, onSave } = renderEditor();
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    await user.click(within(dialog).getByRole('button', { name: /Join chunk-1 with/ }));
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(1);
+    await user.click(within(dialog).getByRole('button', { name: 'Undo' }));
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(2);
+    await user.click(within(dialog).getByRole('button', { name: 'Redo' }));
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(1);
+    await user.click(within(dialog).getAllByRole('button', { name: 'Delete chunk' })[0]);
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(onSave.mock.calls[0][0].chunks).toHaveLength(0);
+  });
+
+  it('edits a word by double-click, removes punctuation and renames', async () => {
+    const { user, onSave } = renderEditor();
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    fireEvent.doubleClick(within(dialog).getByRole('button', { name: 'aaj' }));
+    const input = within(dialog).getByRole('textbox', { name: 'Edit word' });
+    await user.clear(input);
+    await user.type(input, 'aaj,');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'aaj,' })).toBeInTheDocument(),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Remove punctuation' }));
+    expect(within(dialog).getByRole('button', { name: 'aaj' })).toBeInTheDocument();
+    const rename = within(dialog).getByRole('textbox', { name: 'Rename' });
+    fireEvent.change(rename, { target: { value: 'Take 2' } });
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    const saved: Transcript = onSave.mock.calls[0][0];
+    expect(saved.name).toBe('Take 2');
+    expect(saved.chunks[0].words[0].text).toBe('aaj');
+  });
+
+  it('keeps the editor open with an error when saving fails', async () => {
+    const onSave = vi.fn().mockRejectedValue(new Error('disk full'));
+    const { user } = renderEditor(onSave);
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }));
+    expect(await within(dialog).findByText(/Save failed/)).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Transcript editor' })).toBeInTheDocument();
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
+  it('pages a very large transcript instead of rendering every chunk', async () => {
+    const large: Transcript = {
+      ...transcript(),
+      chunks: Array.from({ length: 250 }, (_, index) => ({
+        id: `chunk-${index}`,
+        hidden: false,
+        locked: false,
+        words: [
+          {
+            text: `w${index}`,
+            startMs: index * 100,
+            endMs: index * 100 + 80,
+            estimated: false,
+          },
+        ],
+      })),
+    };
+    const user = userEvent.setup();
+    render(
+      <TranscriptEditor
+        open
+        transcript={large}
+        language="hinglish"
+        style={defaultStyle()}
+        onSave={async () => undefined}
+        onClose={() => undefined}
+      />,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(100);
+    expect(within(dialog).getByText(/Chunks 1 to 100 of 250/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Next page' }));
+    expect(within(dialog).getByText(/Chunks 101 to 200 of 250/)).toBeInTheDocument();
+  });
+
+  it('sends split-by-characters and exports the SRT through the bridge', async () => {
+    const bridge = new MockBridge({ instant: true });
+    const applySpy = vi.spyOn(bridge, 'editorApply');
+    const exportSpy = vi.spyOn(bridge, 'exportSrt');
+    setBridge(bridge);
+    const createUrl = vi.fn(() => 'blob:transcript');
+    vi.stubGlobal(
+      'URL',
+      Object.assign(URL, { createObjectURL: createUrl, revokeObjectURL: vi.fn() }),
+    );
+    const { user } = renderEditor();
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    await user.click(within(dialog).getByRole('button', { name: 'Split chunks' }));
+    await waitFor(() =>
+      expect(applySpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ kind: 'splitByCharacters' }),
+      ),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Export SRT' }));
+    expect(exportSpy).toHaveBeenCalledOnce();
+    expect(createUrl).toHaveBeenCalled();
+    setBridge(null);
+    vi.unstubAllGlobals();
+  }, 10_000);
 });

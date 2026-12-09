@@ -568,3 +568,61 @@ fn rename_is_metadata_and_not_an_undo_step() {
     assert!(!editor.can_undo());
     assert!(editor.rename("  ").is_err());
 }
+
+#[test]
+fn hidden_chunks_are_barriers_for_merge_and_join() {
+    let mut hidden = common::chunk("c2", &[("secret", 100, 200)]);
+    hidden.hidden = true;
+    let transcript = common::transcript(vec![
+        common::chunk("c1", &[("a", 0, 100)]),
+        hidden,
+        common::chunk("c3", &[("b", 200, 300)]),
+    ]);
+    let mut editor = Editor::new(transcript).expect("editor");
+    assert_eq!(editor.merge_nearby(Some(500)).expect("merge"), 0);
+    assert_eq!(editor.transcript().chunks.len(), 3);
+    assert!(editor.transcript().chunks[1].hidden);
+    assert!(matches!(
+        editor.join_chunks("c1", "c2"),
+        Err(Error::InvalidEdit(_))
+    ));
+}
+
+#[test]
+fn add_and_remove_word_clear_display_times() {
+    let mut chunk = common::chunk("c1", &[("a", 0, 200), ("b", 220, 400)]);
+    chunk.display_start_ms = Some(0);
+    chunk.display_end_ms = Some(400);
+    let mut editor = Editor::new(common::transcript(vec![chunk])).expect("editor");
+    editor.add_word("c1", 1, "new").expect("add");
+    let chunk = &editor.transcript().chunks[0];
+    assert!(chunk.display_start_ms.is_none());
+    assert!(chunk.display_end_ms.is_none());
+    editor.edit_word_text("c1", 0, "changed").expect("edit");
+    assert!(editor.transcript().chunks[0].display_start_ms.is_none());
+    editor.remove_word("c1", 0).expect("remove");
+    assert!(editor.transcript().chunks[0].display_start_ms.is_none());
+}
+
+#[test]
+fn removing_the_last_word_deletes_the_chunk_and_undo_restores_it() {
+    let mut editor = Editor::new(common::transcript(vec![
+        common::chunk("c1", &[("only", 0, 200)]),
+        common::chunk("c2", &[("keep", 300, 500)]),
+    ]))
+    .expect("editor");
+    editor.remove_word("c1", 0).expect("remove");
+    assert_eq!(editor.transcript().chunks.len(), 1);
+    assert_eq!(editor.transcript().chunks[0].id, "c2");
+    assert!(editor.undo());
+    assert_eq!(editor.transcript().chunks.len(), 2);
+    assert_eq!(editor.transcript().chunks[0].id, "c1");
+    editor.transcript().validate().expect("valid");
+}
+
+#[test]
+fn editing_a_word_with_its_own_text_is_not_an_undo_step() {
+    let mut editor = Editor::new(common::sample()).expect("editor");
+    editor.edit_word_text("c1", 0, "hello").expect("no-op");
+    assert!(!editor.can_undo());
+}

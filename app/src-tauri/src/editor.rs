@@ -251,18 +251,13 @@ fn view(session_id: &str, editor: &Editor, changed: usize) -> EditorView {
 }
 
 /// Open an editor session for one transcript.
-#[tauri::command]
-pub fn editor_open(
-    state: State<'_, AppState>,
+pub(crate) fn open_session(
+    store: &EditorStore,
     transcript: Transcript,
 ) -> Result<EditorView, AppError> {
     let editor = Editor::new(transcript).map_err(editor_error)?;
-    let id = format!(
-        "editor-{}",
-        state.editor_store.next.fetch_add(1, Ordering::Relaxed)
-    );
-    let mut sessions = state
-        .editor_store
+    let id = format!("editor-{}", store.next.fetch_add(1, Ordering::Relaxed));
+    let mut sessions = store
         .sessions
         .lock()
         .map_err(|_| AppError::new("worker_failed", "the editor table is poisoned"))?;
@@ -271,35 +266,56 @@ pub fn editor_open(
     Ok(view(&id, editor, 0))
 }
 
-/// Apply one editor command to a session.
+/// Open an editor session for one transcript.
+#[tauri::command]
+pub fn editor_open(
+    state: State<'_, AppState>,
+    transcript: Transcript,
+) -> Result<EditorView, AppError> {
+    open_session(&state.editor_store, transcript)
+}
+
+/// Apply one command to an open session.
+pub(crate) fn apply_session(
+    store: &EditorStore,
+    session_id: &str,
+    command: EditorCommand,
+) -> Result<EditorView, AppError> {
+    let mut sessions = store
+        .sessions
+        .lock()
+        .map_err(|_| AppError::new("worker_failed", "the editor table is poisoned"))?;
+    let editor = sessions
+        .get_mut(session_id)
+        .ok_or_else(|| missing(session_id))?;
+    let changed = apply(editor, command)?;
+    Ok(view(session_id, editor, changed))
+}
+
+/// Apply one command to an open session.
 #[tauri::command]
 pub fn editor_apply(
     state: State<'_, AppState>,
     session_id: String,
     command: EditorCommand,
 ) -> Result<EditorView, AppError> {
-    let mut sessions = state
-        .editor_store
+    apply_session(&state.editor_store, &session_id, command)
+}
+
+/// Close an editor session and drop its history.
+pub(crate) fn close_session(store: &EditorStore, session_id: &str) -> Result<(), AppError> {
+    let mut sessions = store
         .sessions
         .lock()
         .map_err(|_| AppError::new("worker_failed", "the editor table is poisoned"))?;
-    let editor = sessions
-        .get_mut(&session_id)
-        .ok_or_else(|| missing(&session_id))?;
-    let changed = apply(editor, command)?;
-    Ok(view(&session_id, editor, changed))
+    sessions.remove(session_id);
+    Ok(())
 }
 
 /// Close an editor session and drop its history.
 #[tauri::command]
 pub fn editor_close(state: State<'_, AppState>, session_id: String) -> Result<(), AppError> {
-    let mut sessions = state
-        .editor_store
-        .sessions
-        .lock()
-        .map_err(|_| AppError::new("worker_failed", "the editor table is poisoned"))?;
-    sessions.remove(&session_id);
-    Ok(())
+    close_session(&state.editor_store, &session_id)
 }
 
 #[cfg(test)]

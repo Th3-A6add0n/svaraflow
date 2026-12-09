@@ -107,7 +107,11 @@ export interface Bridge {
   backupCreate(): Promise<string>;
   cutApply(backupId: string, ranges: Range[]): Promise<{ applied: number; elapsedMs: number }>;
   restore(backupId: string): Promise<void>;
-  captionsApply(plan: { sequenceId: string; chunks: Chunk[] }): Promise<{ applied: number; elapsedMs: number }>;
+  captionsApply(plan: {
+    sequenceId: string;
+    chunks: Chunk[];
+    style?: CaptionStyle;
+  }): Promise<{ applied: number; elapsedMs: number }>;
   runHistory(): Promise<RunRecord[]>;
 
   bundledPresets(): Promise<PresetDocuments>;
@@ -674,6 +678,7 @@ export class MockBridge implements Bridge {
       settingsPath: 'mock://settings.json',
       platform: 'browser',
       gpuBuilt: false,
+      presetsFolder: 'mock://presets',
     };
   }
 
@@ -1215,12 +1220,24 @@ export class TauriBridge implements Bridge {
   }
 
   async captionsApply(
-    plan: { sequenceId: string; chunks: Chunk[] },
+    plan: { sequenceId: string; chunks: Chunk[]; style?: CaptionStyle },
   ): Promise<{ applied: number; elapsedMs: number }> {
     return invoke('captions_apply', {
       plan: {
         sequenceId: plan.sequenceId,
-        chunks: plan.chunks,
+        chunks: plan.chunks.map((chunk) => ({
+          id: chunk.id,
+          words: chunk.words.map((word) => ({
+            text: word.text,
+            startMs: word.startMs,
+            endMs: word.endMs,
+          })),
+          lines: chunk.lines,
+          startMs: chunk.displayStartMs ?? chunk.words[0]?.startMs,
+          endMs:
+            chunk.displayEndMs ?? chunk.words[chunk.words.length - 1]?.endMs,
+          style: plan.style ?? null,
+        })),
       },
     });
   }

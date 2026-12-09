@@ -806,3 +806,11 @@ proptest! {
         prop_assert_eq!(result, again);
     }
 }
+
+#[test]
+fn aspect_defaults_cover_landscape_square_and_portrait() {
+    use core_captions::FlowSettings;
+    assert_eq!(FlowSettings::for_aspect(1920, 1080).chars_per_line, 40);
+    assert_eq!(FlowSettings::for_aspect(1080, 1080).chars_per_line, 28);
+    assert_eq!(FlowSettings::for_aspect(1080, 1920).chars_per_line, 22);
+}

@@ -21,7 +21,7 @@ export interface TranscriptEditorProps {
   transcript: Transcript;
   language: string;
   style: CaptionStyle;
-  onSave: (transcript: Transcript) => void;
+  onSave: (transcript: Transcript) => Promise<void>;
   onClose: () => void;
 }
 
@@ -48,6 +48,13 @@ export function TranscriptEditor({
   const [matchCase, setMatchCase] = useState(false);
   const [characters, setCharacters] = useState('. , ?');
   const [mergeGap, setMergeGap] = useState(400);
+  const [page, setPage] = useState(0);
+  const PAGE_SIZE = 100;
+  const pageCount = Math.max(1, Math.ceil(working.chunks.length / PAGE_SIZE));
+  const pageChunks = working.chunks.slice(
+    page * PAGE_SIZE,
+    (page + 1) * PAGE_SIZE,
+  );
   const session = useRef<string | null>(null);
 
   useEffect(() => {
@@ -104,15 +111,35 @@ export function TranscriptEditor({
     }
   };
 
-  const save = () => {
-    const next = { ...working, name: name.trim() || working.name };
-    if (session.current) {
-      void bridge().editorClose(session.current);
-      session.current = null;
+  const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      let next = working;
+      const trimmed = name.trim();
+      if (session.current && trimmed && trimmed !== working.name) {
+        const view = await bridge().editorApply(session.current, {
+          kind: 'rename',
+          name: trimmed,
+        });
+        next = view.transcript;
+        setWorking(next);
+        setCanUndo(view.canUndo);
+        setCanRedo(view.canRedo);
+      }
+      await onSave(next);
+      if (session.current) {
+        await bridge().editorClose(session.current);
+        session.current = null;
+      }
+      setDirty(false);
+      onClose();
+    } catch (saveError) {
+      setError(`Save failed: ${describeError(saveError)}`);
+    } finally {
+      setBusy(false);
     }
-    onSave(next);
-    setDirty(false);
-    onClose();
   };
 
   const requestClose = () => {
@@ -162,7 +189,7 @@ export function TranscriptEditor({
       }
       if (event.key.toLowerCase() === 's') {
         event.preventDefault();
-        save();
+        void save();
       } else if (event.key.toLowerCase() === 'z' && !event.shiftKey) {
         event.preventDefault();
         void run({ kind: 'undo' });
@@ -191,6 +218,25 @@ export function TranscriptEditor({
     );
   }, [selected, working]);
 
+  const gapBefore = (chunkId: string, index: number): number => {
+    const chunkIndex = working.chunks.findIndex((chunk) => chunk.id === chunkId);
+    if (chunkIndex < 0) return 0;
+    const chunk = working.chunks[chunkIndex];
+    const word = chunk.words[index];
+    if (!word) return 0;
+    const previousEnd =
+      index > 0
+        ? chunk.words[index - 1].endMs
+        : chunkIndex > 0
+          ? (working.chunks[chunkIndex - 1].words.at(-1)?.endMs ?? 0)
+          : 0;
+    return word.startMs - previousEnd;
+  };
+
+  const canAddBeforeSelected = selected
+    ? gapBefore(selected.chunkId, selected.index) > 0
+    : false;
+
   return (
     <Modal
       open={open}
@@ -202,7 +248,7 @@ export function TranscriptEditor({
           <Button variant="ghost" onClick={requestClose}>
             Cancel
           </Button>
-          <Button variant="primary" onClick={save}>
+          <Button variant="primary" disabled={busy} onClick={() => void save()}>
             Save
           </Button>
         </>
@@ -280,9 +326,37 @@ export function TranscriptEditor({
         {note ? <span className="flow-meta">{note}</span> : null}
       </div>
 
+      {working.chunks.length > PAGE_SIZE ? (
+        <div className="flow-row" aria-label="Transcript pages">
+          <Button
+            variant="ghost"
+            disabled={page === 0}
+            onClick={() => setPage((current) => Math.max(0, current - 1))}
+          >
+            Previous page
+          </Button>
+          <span className="flow-meta">
+            Chunks {page * PAGE_SIZE + 1} to{' '}
+            {Math.min(working.chunks.length, (page + 1) * PAGE_SIZE)} of{' '}
+            {working.chunks.length}
+          </span>
+          <Button
+            variant="ghost"
+            disabled={page + 1 >= pageCount}
+            onClick={() =>
+              setPage((current) => Math.min(pageCount - 1, current + 1))
+            }
+          >
+            Next page
+          </Button>
+        </div>
+      ) : null}
+
       <div className="transcript-layout">
         <div className="transcript-editor">
-          {working.chunks.map((chunk, chunkIndex) => (
+          {pageChunks.map((chunk, localIndex) => {
+            const chunkIndex = page * PAGE_SIZE + localIndex;
+            return (
             <div key={chunk.id} className={`transcript-editor__chunk ${chunk.hidden ? 'is-hidden' : ''}`.trim()}>
               <div className="transcript-editor__chunk-head">
                 <button
@@ -342,6 +416,7 @@ export function TranscriptEditor({
                         {
                           id: 'add-before',
                           label: 'Add word before',
+                          disabled: busy || gapBefore(chunk.id, index) <= 0,
                           onSelect: () => {
                             setSelected({ chunkId: chunk.id, index });
                             void run({ kind: 'addWord', chunkId: chunk.id, index, text: 'new' });
@@ -372,9 +447,12 @@ export function TranscriptEditor({
                         onClick={() => setSelected({ chunkId: chunk.id, index })}
                         onDoubleClick={() => setEditing({ chunkId: chunk.id, index })}
                         onEdit={(text) => {
-                          void run({ kind: 'editWord', chunkId: chunk.id, index, text });
+                          if (text !== word.text) {
+                            void run({ kind: 'editWord', chunkId: chunk.id, index, text });
+                          }
                           setEditing(null);
                         }}
+                        onCancel={() => setEditing(null)}
                         title="Double-click to edit, right-click for actions"
                       />
                     </ContextMenu>
@@ -400,7 +478,8 @@ export function TranscriptEditor({
                 ) : null}
               </div>
             </div>
-          ))}
+          );
+          })}
         </div>
         <aside className="transcript-preview-pane">
           <CaptionPreview
@@ -423,7 +502,12 @@ export function TranscriptEditor({
               <div className="flow-row">
                 <Button
                   variant="ghost"
-                  disabled={busy}
+                  disabled={busy || !canAddBeforeSelected}
+                  title={
+                    canAddBeforeSelected
+                      ? 'Insert a word before this one'
+                      : 'There is no timing gap before this word'
+                  }
                   onClick={() => {
                     const target = selected!;
                     setSelected({ chunkId: target.chunkId, index: target.index });

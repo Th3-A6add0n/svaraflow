@@ -286,6 +286,7 @@ export interface AppInfo {
   settingsPath: string;
   platform: string;
   gpuBuilt: boolean;
+  presetsFolder: string;
 }
 
 export type PackKind = 'speech' | 'vad' | 'font';

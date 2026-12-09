@@ -13,7 +13,7 @@ vi.mock('@tauri-apps/api/event', () => ({
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-import { TauriBridge } from '../../app/ui/src/bridge';
+import { defaultStyle, TauriBridge } from '../../app/ui/src/bridge';
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -95,6 +95,46 @@ describe('Tauri command names and arguments', () => {
     );
     expect(url).toMatch(/^asset:\/\/.+preview\.wav\?v=\d+$/);
     expect(invokeMock).toHaveBeenCalledWith('render_playback', expect.any(Object));
+  });
+
+  it('maps caption display times and style onto the host plan', async () => {
+    const bridge = new TauriBridge();
+    const style = defaultStyle();
+    await bridge.captionsApply({
+      sequenceId: 'seq-1',
+      style,
+      chunks: [
+        {
+          id: 'c1',
+          hidden: false,
+          locked: false,
+          displayStartMs: 1250,
+          displayEndMs: 2400,
+          words: [
+            { text: 'hello', startMs: 1300, endMs: 1700, estimated: false },
+            { text: 'world', startMs: 1800, endMs: 2400, estimated: false },
+          ],
+        },
+      ],
+    });
+    expect(invokeMock).toHaveBeenCalledWith('captions_apply', {
+      plan: {
+        sequenceId: 'seq-1',
+        chunks: [
+          {
+            id: 'c1',
+            words: [
+              { text: 'hello', startMs: 1300, endMs: 1700 },
+              { text: 'world', startMs: 1800, endMs: 2400 },
+            ],
+            lines: undefined,
+            startMs: 1250,
+            endMs: 2400,
+            style,
+          },
+        ],
+      },
+    });
   });
 
   it('returns a new asset URL for each render so a stale file cannot be cached', async () => {
