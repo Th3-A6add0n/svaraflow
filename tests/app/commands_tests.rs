@@ -189,3 +189,24 @@ fn bundled_presets_are_validated_through_the_codec() {
         .as_array()
         .is_some_and(|list| !list.is_empty()));
 }
+
+#[test]
+fn caption_plan_keeps_display_times_and_style_on_the_wire() {
+    let value = serde_json::json!({
+        "sequenceId": "seq-1",
+        "chunks": [{
+            "id": "c1",
+            "words": [{"text": "hello", "startMs": 1300, "endMs": 1700}],
+            "startMs": 1250,
+            "endMs": 2400,
+            "style": {"font": {"family": "Inter"}}
+        }]
+    });
+    let plan: core_host::CaptionPlan = serde_json::from_value(value).expect("plan");
+    assert_eq!(plan.chunks[0].start_ms, Some(1250));
+    assert_eq!(plan.chunks[0].end_ms, Some(2400));
+    assert_eq!(plan.chunks[0].style["font"]["family"], "Inter");
+    let back = serde_json::to_value(&plan).expect("serialize");
+    assert_eq!(back["chunks"][0]["startMs"], 1250);
+    assert_eq!(back["chunks"][0]["endMs"], 2400);
+}

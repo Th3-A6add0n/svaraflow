@@ -88,32 +88,40 @@ describe('Captions flow', () => {
     );
   });
 
-  it('asks the language question after auto detection and re-runs with the answer', async () => {
-    class QuestionBridge extends MockBridge {
-      runs = 0;
+  it('uses 40 characters per line for the default landscape sequence', async () => {
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    expect(screen.getByRole('spinbutton', { name: 'Characters per line' })).toHaveValue(40);
+  });
+
+  it('asks the language question after auto detection and re-runs with a fresh job id', async () => {
+    class JobBridge extends MockBridge {
+      jobs: string[] = [];
 
       override async transcribe(
         request: Parameters<MockBridge['transcribe']>[0],
         handlers: Parameters<MockBridge['transcribe']>[1],
       ) {
-        this.runs += 1;
-        const outcome = await super.transcribe(request, handlers);
-        return this.runs === 1
-          ? { ...outcome, languageQuestion: true, detectedLanguage: 'hi' }
-          : outcome;
+        this.jobs.push(request.jobId);
+        return super.transcribe(request, handlers);
       }
     }
-    const bridge = new QuestionBridge({ instant: true });
+    localStorage.setItem('svaraflow.mock-language-question', '1');
+    const bridge = new JobBridge({ instant: true });
     setBridge(bridge);
     const user = await openLanguage();
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Which language is this?' });
     expect(within(dialog).getByText(/Detected: hi/)).toBeInTheDocument();
+    expect((await bridge.listTranscripts('mock-sequence')).transcripts).toHaveLength(0);
     await user.click(within(dialog).getByRole('button', { name: 'English' }));
     expect(
       await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 }),
     ).toBeInTheDocument();
-    expect(bridge.runs).toBe(2);
+    expect(bridge.jobs).toHaveLength(2);
+    expect(bridge.jobs[0]).not.toBe(bridge.jobs[1]);
+    expect((await bridge.listTranscripts('mock-sequence')).transcripts).toHaveLength(1);
   });
 
   it('blocks Auto when the Global pack is missing', async () => {
@@ -258,7 +266,8 @@ describe('Captions language question', () => {
     }
     setBridge(new SkippedBridge({ instant: true }));
     await openLanguage();
-    expect(await screen.findByText(/2 transcript file\(s\) were skipped/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/2 transcript file\(s\) were skipped/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/No previous transcriptions/)).not.toBeInTheDocument();
     cleanup();
     class BlockedBridge extends MockBridge {
       async listTranscripts(): Promise<import('../../app/ui/src/types').TranscriptList> {
@@ -267,7 +276,8 @@ describe('Captions language question', () => {
     }
     setBridge(new BlockedBridge({ instant: true }));
     await openLanguage();
-    expect(await screen.findByText(/transcript folder could not be read/)).toBeInTheDocument();
+    expect((await screen.findAllByText(/transcript folder could not be read/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/No previous transcriptions/)).not.toBeInTheDocument();
   });
 
   it('uses the sequence aspect for the default characters per line', async () => {
@@ -282,6 +292,20 @@ describe('Captions language question', () => {
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
     expect(screen.getByRole('spinbutton', { name: 'Characters per line' })).toHaveValue(22);
+  });
+
+  it('uses 28 characters per line for a square sequence', async () => {
+    class SquareBridge extends MockBridge {
+      override async sequenceGet() {
+        const sequence = await super.sequenceGet();
+        return { ...sequence, width: 1080, height: 1080 };
+      }
+    }
+    setBridge(new SquareBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    expect(screen.getByRole('spinbutton', { name: 'Characters per line' })).toHaveValue(28);
   });
 
   it('surfaces a rejected re-flow instead of leaving stale chunks', async () => {

@@ -57,6 +57,19 @@ describe('Silences flow', () => {
     expect(await screen.findByRole('heading', { name: 'Silences · Settings' })).toBeInTheDocument();
   });
 
+  it('requires at least one checked host track before validating', async () => {
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    await user.click(screen.getByLabelText('Include A1 · Dialogue'));
+    await user.click(screen.getByLabelText('Include A2 · Music'));
+    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled();
+    await user.click(screen.getByLabelText('Include A2 · Music'));
+    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled();
+  });
+
   it('updates the preview, switches to Custom on a timing edit and analyses quickly', async () => {
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));

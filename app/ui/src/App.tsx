@@ -12,7 +12,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { AppProvider, useApp } from './app-context';
 import { Logo, Wordmark } from './Brand';
 import { hasTauri } from './bridge';
-import { Toast } from './ui';
+import { COPY } from './strings';
+import { ToastHost } from './ToastHost';
 import { FirstRun } from './screens/FirstRun';
 import { Home } from './screens/Home';
 import { Packs } from './screens/Packs';
@@ -58,17 +59,17 @@ function HostBadge() {
       className={`host-badge ${connected ? 'host-badge--on' : 'host-badge--off'}`}
       title={
         connected
-          ? `Connected to ${host?.name} ${host?.version}`
-          : 'No host connected'
+          ? `${COPY.app.connectedTo} ${host?.name} ${host?.version}`
+          : COPY.app.noHostConnected
       }
     >
       <span className="host-badge__dot" aria-hidden="true" />
-      <span className="host-badge__name">{host?.name ?? 'No host'}</span>
+      <span className="host-badge__name">{host?.name ?? COPY.app.noHost}</span>
       {host?.version ? (
         <span className="host-badge__version">{host.version}</span>
       ) : null}
       <span className="sr-only">
-        {connected ? 'Bridge connected' : 'Bridge disconnected'}
+        {connected ? COPY.app.bridgeConnected : COPY.app.bridgeDisconnected}
       </span>
     </div>
   );
@@ -83,8 +84,8 @@ function TitleBar() {
         <button
           type="button"
           className="icon-button"
-          aria-label="Settings"
-          title="Settings"
+          aria-label={COPY.app.settings}
+          title={COPY.app.settings}
           onClick={() => navigate('settings')}
         >
           <SettingsIcon size={20} strokeWidth={1.75} />
@@ -93,8 +94,8 @@ function TitleBar() {
           <button
             type="button"
             className="icon-button"
-            aria-label="Back"
-            title="Back"
+            aria-label={COPY.app.back}
+            title={COPY.app.back}
             onClick={back}
           >
             <ArrowLeft size={20} strokeWidth={1.75} />
@@ -106,8 +107,8 @@ function TitleBar() {
       <div className="titlebar__center" data-tauri-drag-region>
         <HostBadge />
         {hosts.length > 1 ? (
-          <span className="titlebar__host-count" title="Other detected hosts">
-            {hostConnection.connected ? `${hosts.length} hosts found` : ''}
+          <span className="titlebar__host-count" title={COPY.app.otherHosts}>
+            {hostConnection.connected ? `${hosts.length} ${COPY.app.hostsFound}` : ''}
           </span>
         ) : null}
       </div>
@@ -115,8 +116,8 @@ function TitleBar() {
         <button
           type="button"
           className="icon-button"
-          aria-label={pinned ? 'Unpin window' : 'Keep window on top'}
-          title={pinned ? 'Unpin window' : 'Keep window on top'}
+          aria-label={pinned ? COPY.app.unpinWindow : COPY.app.keepOnTop}
+          title={pinned ? COPY.app.unpinWindow : COPY.app.keepOnTop}
           aria-pressed={pinned}
           onClick={() => void togglePin()}
         >
@@ -129,8 +130,8 @@ function TitleBar() {
         <button
           type="button"
           className="icon-button"
-          aria-label="Minimise"
-          title="Minimise"
+          aria-label={COPY.app.minimise}
+          title={COPY.app.minimise}
           onClick={() => void minimise()}
         >
           <Minus size={18} strokeWidth={1.75} />
@@ -138,8 +139,8 @@ function TitleBar() {
         <button
           type="button"
           className="icon-button"
-          aria-label="Close"
-          title="Close"
+          aria-label={COPY.app.close}
+          title={COPY.app.close}
           onClick={() => void close()}
         >
           <X size={18} strokeWidth={1.75} />
@@ -149,24 +150,11 @@ function TitleBar() {
   );
 }
 
-function ToastHost() {
-  const { toast, dismissToast, setToastPaused } = useApp();
-  if (!toast) return null;
-  return (
-    <Toast
-      kind={toast.kind}
-      message={toast.message}
-      onClose={dismissToast}
-      onPauseChange={setToastPaused}
-    />
-  );
-}
-
 function Placeholder({ title }: { title: string }) {
   return (
     <main className="content">
       <h1 className="page-title">{title}</h1>
-      <p className="page-subtitle">This screen arrives with the next milestone.</p>
+      <p className="page-subtitle">{COPY.app.nextMilestone}</p>
     </main>
   );
 }
@@ -197,7 +185,7 @@ function ScreenHost() {
     case 'captions-settings':
       return <Captions step="settings" />;
     case 'gallery':
-      return <Placeholder title="Component gallery" />;
+      return <Placeholder title={COPY.app.gallery} />;
     default:
       return <Home />;
   }
@@ -226,7 +214,7 @@ function Shell() {
       </div>
       <ToastHost />
       <span className="app-version" aria-hidden="true">
-        v0.1
+        {COPY.app.version}
       </span>
     </div>
   );

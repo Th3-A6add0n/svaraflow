@@ -134,8 +134,11 @@ function CaptionsSections() {
   } | null>(null);
   const [checking, setChecking] = useState(false);
   const [scopeIssue, setScopeIssue] = useState<'emptyScope' | null>(null);
+  const selectedAvailable = (selected?.trackIds ?? []).filter((id) =>
+    trackIds.includes(id),
+  );
   const canValidate =
-    sequence !== null && scope !== null && selected !== null && trackIds.length > 0;
+    sequence !== null && scope !== null && selected !== null && selectedAvailable.length > 0;
   const locked = (sequence?.tracks ?? []).some(
     (track) => trackIds.includes(track.id) && track.locked,
   );
@@ -177,9 +180,9 @@ function CaptionsSections() {
     : 0;
 
   const validate = async () => {
-    if (!sequence || !scope || !selected) return;
+    if (!sequence || !scope || !selected || selectedAvailable.length === 0) return;
     try {
-      const map = await bridge().audioMap(selected.trackIds);
+      const map = await bridge().audioMap(selectedAvailable);
       if (map.clips.length === 0) {
         notify(COPY.captions.theHostReturnedNoAudioFor, 'error');
         return;
@@ -302,6 +305,7 @@ function CaptionsLanguage() {
   const [language, setLanguage] = useState(captionDraft?.language ?? '');
   const [questionAnswered, setQuestionAnswered] = useState(false);
   const [transcripts, setTranscripts] = useState<Transcript[]>([]);
+  const [listIssue, setListIssue] = useState<string | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [imported, setImported] = useState<Transcript | null>(
     captionDraft?.transcript ?? null,
@@ -314,9 +318,14 @@ function CaptionsLanguage() {
     const list = await bridge().listTranscripts(sequenceId);
     setTranscripts(list.transcripts);
     if (list.unreadable) {
+      setListIssue(COPY.captions.theTranscriptFolderCouldNotBe);
       notify(COPY.captions.theTranscriptFolderCouldNotBe, 'error');
     } else if (list.skipped > 0) {
-      notify(`${list.skipped} transcript file(s) were skipped as unreadable.`, 'warning');
+      const message = `${list.skipped} transcript file(s) were skipped as unreadable.`;
+      setListIssue(message);
+      notify(message, 'warning');
+    } else {
+      setListIssue(null);
     }
   };
 
@@ -519,7 +528,9 @@ function CaptionsLanguage() {
       </Card>
 
       <Card title={COPY.captions.previousTranscriptions}>
-        {transcripts.length === 0 ? (
+        {listIssue ? (
+          <Banner kind="error">{listIssue}</Banner>
+        ) : transcripts.length === 0 ? (
           <p className="flow-meta">{COPY.captions.noPreviousTranscriptionsYet}</p>
         ) : (
           <ul className="run-list">
@@ -712,6 +723,10 @@ function CaptionsTranscribing() {
     }
     setQuestion(false);
     setPending(null);
+    jobId.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `job-${Date.now()}`;
     setCaptionDraft({
       ...(captionDraft ?? {
         transcript: null,

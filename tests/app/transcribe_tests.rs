@@ -190,6 +190,65 @@ fn cancellation_is_reported_with_its_own_code() {
 }
 
 #[test]
+fn a_missing_pack_stops_before_the_audio_is_decoded() {
+    let dir = std::env::temp_dir().join(format!(
+        "svaraflow-missing-pack-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let store = TranscriptStore::new(dir.join("transcripts"));
+    let request = TranscribeRequest {
+        audio_path: "this-audio-does-not-exist.wav".to_string(),
+        ..sample_request()
+    };
+    let error = transcribe_job(
+        &request,
+        &dir,
+        &store,
+        Backend::Cpu,
+        None,
+        &mut |_| {},
+        &AtomicBool::new(false),
+    )
+    .expect_err("missing pack");
+    assert_eq!(error.code, "pack_missing");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn auto_detected_language_reflows_with_its_own_break_rules() {
+    let mut transcript = core_captions::Transcript::new(
+        "t1",
+        "Detected",
+        core_captions::TranscriptSource::Generated,
+        "en",
+        "global",
+        "2026-12-09T00:00:00Z",
+        vec![core_captions::Chunk::new(
+            "c1",
+            vec![
+                core_captions::Word::new("hola", 0, 300, false),
+                core_captions::Word::new("mundo.", 320, 600, false),
+            ],
+        )],
+    );
+    assert!(apply_detected_language(&mut transcript, "auto", false, Some("es")).expect("reflow"));
+    assert_eq!(transcript.language, "es");
+    assert!(!transcript.chunks.is_empty());
+    assert!(
+        !apply_detected_language(&mut transcript, "auto", false, Some("es"))
+            .expect("same language")
+    );
+    assert!(
+        !apply_detected_language(&mut transcript, "hinglish", false, Some("es"))
+            .expect("explicit language")
+    );
+}
+
+#[test]
 #[ignore = "needs the private data folder with the real Apex Q8 model, Silero v6 and the 48 s clip"]
 fn transcribes_the_48_second_clip_with_the_real_pack() {
     let data = crate::models::data_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")));

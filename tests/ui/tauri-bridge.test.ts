@@ -14,6 +14,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
 import { defaultStyle, TauriBridge } from '../../app/ui/src/bridge';
+import type { EditorCommand } from '../../app/ui/src/types';
 
 const invokeMock = vi.mocked(invoke);
 const listenMock = vi.mocked(listen);
@@ -70,6 +71,34 @@ describe('Tauri command names and arguments', () => {
       sessionId: 'editor-1',
       command: { kind: 'split', chunkId: 'c1', wordIndex: 1 },
     });
+  });
+
+  it('sends all fifteen editor variants on the wire', async () => {
+    const bridge = new TauriBridge();
+    const commands: EditorCommand[] = [
+      { kind: 'split', chunkId: 'c1', wordIndex: 1 },
+      { kind: 'join', leftId: 'c1', rightId: 'c2' },
+      { kind: 'addWord', chunkId: 'c1', index: 1, text: 'new' },
+      { kind: 'removeWord', chunkId: 'c1', index: 1 },
+      { kind: 'editWord', chunkId: 'c1', index: 0, text: 'changed' },
+      { kind: 'findReplace', query: 'a', replacement: 'b', matchCase: false },
+      { kind: 'removePunctuation' },
+      { kind: 'splitByCharacters', characters: '. , ?' },
+      { kind: 'mergeNearby', gapMs: 400 },
+      { kind: 'setHidden', chunkId: 'c1', hidden: true },
+      { kind: 'setLocked', chunkId: 'c1', locked: true },
+      { kind: 'deleteChunk', chunkId: 'c1' },
+      { kind: 'rename', name: 'Take 2' },
+      { kind: 'undo' },
+      { kind: 'redo' },
+    ];
+    for (const command of commands) {
+      await bridge.editorApply('editor-1', command);
+      expect(invokeMock).toHaveBeenLastCalledWith('editor_apply', {
+        sessionId: 'editor-1',
+        command,
+      });
+    }
   });
 
   it('downloads and imports with the sequence and pack arguments', async () => {

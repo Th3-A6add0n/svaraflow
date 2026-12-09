@@ -31,7 +31,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   settings_invalid: 'The settings file is not valid. Defaults are in use.',
   settings_newer: 'The settings file comes from a newer build. Defaults are in use.',
   settings_version: 'The settings version is not supported by this build.',
-  settings_threads: 'Threads must be between 1 and 256.',
+  settings_threads: 'Threads must be between 1 and 64.',
   settings_pack: 'The selected pack list is invalid.',
   pack_missing: 'That language pack is not installed. Download it from the packs screen.',
   pack_checksum: 'The download failed its SHA-256 check. Download it again.',
@@ -65,6 +65,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   authentication_required: 'The host bridge did not authenticate. Restart the app.',
   unsupported_request: 'The host sent a request the app does not accept.',
   transcribe_failed: 'Transcription failed. Check the model pack and try again.',
+  flow_failed: 'The caption line breaks could not be computed. Change the language or settings and try again.',
   captions_failed: 'The caption sequence could not be created. The backup is untouched.',
   silence_failed: 'The silence analysis failed. Check the audio and try again.',
   restore_failed: 'The backup could not be restored. Open the host bin and restore it by hand.',
@@ -93,10 +94,13 @@ export function describeError(error: unknown): string {
   if (error && typeof error === 'object') {
     const record = error as { code?: unknown; message?: unknown };
     if (typeof record.code === 'string') {
-      return errorMessage(
-        record.code,
-        typeof record.message === 'string' ? record.message : undefined,
-      );
+      const fallback = typeof record.message === 'string' ? record.message : undefined;
+      // The SRT parser line is part of the user-facing remedy, so keep it even
+      // though the code has a generic sentence.
+      if (record.code === 'srt_invalid' && fallback) {
+        return `${errorMessage(record.code, fallback)} ${fallback}`;
+      }
+      return errorMessage(record.code, fallback);
     }
     if (typeof record.message === 'string') {
       return record.message;

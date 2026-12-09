@@ -149,8 +149,11 @@ function SectionsStep() {
   );
   const locked = selectedTracks.some((track) => track.locked);
   const noTracks = sequence !== null && sequence.tracks.length === 0;
+  const selectedAvailable = (available?.trackIds ?? []).filter((id) =>
+    trackIds.includes(id),
+  );
   const canValidate =
-    sequence !== null && scope !== null && available !== null && trackIds.length > 0;
+    sequence !== null && scope !== null && available !== null && selectedAvailable.length > 0;
   const selectedDuration = available
     ? available.ranges.reduce(
         (total, range) => total + (range.endMs - range.startMs),
@@ -159,10 +162,10 @@ function SectionsStep() {
     : 0;
 
   const validate = async () => {
-    if (!sequence || !scope || !available) return;
+    if (!sequence || !scope || !available || selectedAvailable.length === 0) return;
     setSilenceSelection({
       scope,
-      trackIds: available.trackIds,
+      trackIds: selectedAvailable,
       ranges: available.ranges,
     });
     navigate('silences-settings');

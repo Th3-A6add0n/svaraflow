@@ -491,9 +491,9 @@ function mockAnalyze(settings: SilenceSettings): SilenceResult {
   for (const range of remove) {
     const start = Math.min(
       range.endMs,
-      range.startMs + settings.marginBeforeMs,
+      range.startMs + settings.marginAfterMs,
     );
-    const end = Math.max(start, range.endMs - settings.marginAfterMs);
+    const end = Math.max(start, range.endMs - settings.marginBeforeMs);
     if (end - start >= settings.removeLongerThanMs) {
       if (start > cursor) keep.push({ startMs: cursor, endMs: start });
       trimmed.push({ startMs: start, endMs: end });
@@ -975,11 +975,12 @@ export class MockBridge implements Bridge {
         { windowStartMs: 0, action: 'retry_no_context' },
       ];
     }
-    const history = readJson<Transcript[]>(transcriptKey(request.sequenceId), []);
-    writeJson(transcriptKey(request.sequenceId), [transcript, ...history].slice(0, 20));
-    const question =
-      mockFlag('language-question') && !this.questionAsked;
+    const question = mockFlag('language-question') && !this.questionAsked;
     if (question) this.questionAsked = true;
+    if (!question) {
+      const history = readJson<Transcript[]>(transcriptKey(request.sequenceId), []);
+      writeJson(transcriptKey(request.sequenceId), [transcript, ...history].slice(0, 20));
+    }
     return {
       transcript,
       backend: 'cpu',

@@ -39,7 +39,7 @@ const TECHNICAL_ATTRS = new Set([
 ]);
 
 function sourceFiles(): string[] {
-  const files: string[] = [];
+  const files: string[] = [join(ROOT, 'app/ui/src/App.tsx')];
   for (const root of ROOTS) {
     for (const name of readdirSync(root)) {
       if (name.endsWith('.tsx')) files.push(join(root, name));

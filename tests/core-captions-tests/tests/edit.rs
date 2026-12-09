@@ -605,6 +605,19 @@ fn add_and_remove_word_clear_display_times() {
 }
 
 #[test]
+fn srt_export_follows_added_and_removed_words() {
+    let mut editor = Editor::new(common::sample()).expect("editor");
+    editor.add_word("c1", 1, "inserted").expect("add");
+    let with_word = core_captions::write_srt(editor.transcript()).expect("write");
+    assert!(with_word.contains("inserted"));
+    assert!(with_word.contains("hello inserted world"));
+    editor.remove_word("c1", 1).expect("remove");
+    let without_word = core_captions::write_srt(editor.transcript()).expect("write");
+    assert!(!without_word.contains("inserted"));
+    assert!(without_word.contains("hello world"));
+}
+
+#[test]
 fn removing_the_last_word_deletes_the_chunk_and_undo_restores_it() {
     let mut editor = Editor::new(common::transcript(vec![
         common::chunk("c1", &[("only", 0, 200)]),
