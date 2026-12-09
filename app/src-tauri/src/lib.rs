@@ -11,6 +11,8 @@ mod commands;
 mod host;
 mod models;
 mod settings;
+mod transcribe;
+mod transcripts;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,6 +60,8 @@ pub fn run() {
                 installer: Arc::new(core_host::MockInstaller::new()),
                 pcm_cache: Mutex::new(HashMap::new()),
                 models: models::ModelState::new(models_dir, model_catalog),
+                transcripts: transcripts::TranscriptStore::new(data_dir.join("transcripts")),
+                jobs: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -81,6 +85,13 @@ pub fn run() {
             models::cancel_pack_download,
             models::verify_pack,
             models::delete_pack,
+            transcribe::transcribe_file,
+            transcribe::cancel_transcribe,
+            transcripts::list_transcripts,
+            transcripts::open_transcript,
+            transcripts::save_transcript,
+            transcripts::rename_transcript,
+            transcripts::delete_transcript,
             host::detect_hosts,
             host::host_setup_info,
             host::install_premiere_bridge,

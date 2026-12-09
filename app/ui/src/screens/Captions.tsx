@@ -25,6 +25,7 @@ import type {
   ScopeMode,
   Transcript,
 } from '../types';
+import type { TranscribeOutcome } from '../bridge';
 import {
   Banner,
   Button,
@@ -117,7 +118,7 @@ export function Captions({ step }: { step: 'sections' | 'language' | 'transcribi
 }
 
 function CaptionsSections() {
-  const { sequence, hosts, navigate, setCaptionDraft } = useApp();
+  const { sequence, hosts, navigate, setCaptionDraft, notify } = useApp();
   const [scope, setScope] = useState<ScopeMode | null>(null);
   const [trackIds, setTrackIds] = useState<string[]>(
     sequence?.tracks.map((track) => track.id) ?? [],
@@ -127,10 +128,27 @@ function CaptionsSections() {
     (track) => trackIds.includes(track.id) && track.locked,
   );
 
-  const validate = () => {
+  const validate = async () => {
     if (!canValidate) return;
-    setCaptionDraft({ transcript: null, language: '', packId: '' });
-    navigate('captions-language');
+    try {
+      const map = await bridge().audioMap(trackIds);
+      const audioPath = map.clips.find((clip) => clip.enabled)?.path ?? '';
+      if (!audioPath) {
+        notify('The host returned no audio for the selected tracks.', 'error');
+        return;
+      }
+      setCaptionDraft({
+        transcript: null,
+        language: '',
+        packId: '',
+        sequenceId: sequence?.id ?? 'default',
+        sequenceName: sequence?.name ?? 'Sequence',
+        audioPath,
+      });
+      navigate('captions-language');
+    } catch (error) {
+      notify(`Cannot read the selected audio: ${describeError(error)}`, 'error');
+    }
   };
 
   return (
@@ -203,6 +221,7 @@ function CaptionsLanguage() {
     setCaptionDraft,
     navigate,
     notify,
+    sequence,
   } = useApp();
   const [mode, setMode] = useState<'auto' | 'pick'>('auto');
   const [language, setLanguage] = useState(captionDraft?.language ?? '');
@@ -213,11 +232,12 @@ function CaptionsLanguage() {
     captionDraft?.transcript ?? null,
   );
   const [packs, setPacks] = useState<InstalledPack[]>([]);
+  const sequenceId = captionDraft?.sequenceId ?? sequence?.id ?? 'default';
 
   useEffect(() => {
-    void bridge().listTranscripts().then(setTranscripts);
+    void bridge().listTranscripts(sequenceId).then(setTranscripts);
     void bridge().installedPacks().then(setPacks);
-  }, []);
+  }, [sequenceId]);
 
   const languageInfo = LANGUAGES.find(([value]) => value === language);
   const packId = PACK_FOR_LANGUAGE[language] ?? 'global';
@@ -232,9 +252,14 @@ function CaptionsLanguage() {
   const importSrt = async (file: File) => {
     try {
       const text = await readTextFile(file);
-      const transcript = await bridge().importSrt(text, file.name, language || 'unknown');
+      const transcript = await bridge().importSrt(
+        text,
+        file.name,
+        language || 'unknown',
+        sequenceId,
+      );
       setImported(transcript);
-      setTranscripts(await bridge().listTranscripts());
+      setTranscripts(await bridge().listTranscripts(sequenceId));
       notify(`Imported ${file.name}. Word timings are estimated.`, 'success');
     } catch (error) {
       notify(`SRT import failed: ${describeError(error)}`, 'error');
@@ -243,7 +268,19 @@ function CaptionsLanguage() {
 
   const start = () => {
     if (!language) return;
-    setCaptionDraft({ transcript: imported, language, packId });
+    setCaptionDraft({
+      ...(captionDraft ?? {
+        transcript: null,
+        language: '',
+        packId: '',
+        sequenceId,
+        sequenceName: sequence?.name ?? 'Sequence',
+        audioPath: '',
+      }),
+      transcript: imported,
+      language,
+      packId,
+    });
     navigate(imported ? 'captions-settings' : 'captions-transcribing');
   };
 
@@ -261,13 +298,13 @@ function CaptionsLanguage() {
   const rename = async (transcript: Transcript) => {
     const name = window.prompt('Rename transcript', transcript.name);
     if (!name || name === transcript.name) return;
-    await bridge().renameTranscript(transcript.id, name);
-    setTranscripts(await bridge().listTranscripts());
+    await bridge().renameTranscript(sequenceId, transcript.id, name);
+    setTranscripts(await bridge().listTranscripts(sequenceId));
   };
 
   const remove = async (transcript: Transcript) => {
-    await bridge().deleteTranscript(transcript.id);
-    setTranscripts(await bridge().listTranscripts());
+    await bridge().deleteTranscript(sequenceId, transcript.id);
+    setTranscripts(await bridge().listTranscripts(sequenceId));
   };
 
   return (
@@ -462,45 +499,103 @@ function CaptionsTranscribing() {
   const [stage, setStage] = useState('Starting');
   const [eta, setEta] = useState<number | undefined>();
   const [done, setDone] = useState(false);
+  const [backend, setBackend] = useState<'detecting' | 'cpu' | 'gpu'>('detecting');
+  const [question, setQuestion] = useState(false);
+  const [pending, setPending] = useState<TranscribeOutcome | null>(null);
   const cancelled = useRef(false);
+  const started = useRef('');
+  const jobId = useRef('');
+  if (!jobId.current) {
+    jobId.current =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `job-${Date.now()}`;
+  }
+  const sequenceId = captionDraft?.sequenceId ?? 'default';
 
   useEffect(() => {
     if (!captionDraft?.language) return;
+    const signature = `${captionDraft.language}|${captionDraft.packId}|${captionDraft.audioPath ?? ''}`;
+    if (signature === started.current) return;
+    started.current = signature;
+    cancelled.current = false;
     void (async () => {
       try {
-        const transcript = await bridge().transcribe(
+        const outcome = await bridge().transcribe(
           {
-            audioPath: 'mock://audio.wav',
+            audioPath: captionDraft.audioPath ?? '',
             language: captionDraft.language,
             packId: captionDraft.packId,
+            sequenceId,
+            sequenceName: captionDraft.sequenceName ?? 'Sequence',
+            jobId: jobId.current,
+            createdAt: new Date().toISOString(),
           },
           {
             onProgress: (event) => {
               if (cancelled.current) return;
               setProgress(event.percent);
-              setStage(event.stage);
+              setStage(event.message ?? event.stage);
               setEta(event.etaMs);
             },
           },
         );
         if (cancelled.current) return;
+        setBackend(outcome.backend);
+        if (outcome.languageQuestion) {
+          setPending(outcome);
+          setQuestion(true);
+          return;
+        }
         setDone(true);
         setCaptionDraft({
           ...captionDraft,
-          transcript,
+          transcript: outcome.transcript,
+          backend: outcome.backend,
+          gpuFallback: outcome.gpuFallback,
+          detectedLanguage: outcome.detectedLanguage,
+          languageQuestion: false,
         });
         notify(
-          transcript.guardEvents.length
-            ? `Re-decoded windows: ${transcript.guardEvents.length}`
+          outcome.transcript.guardEvents.length
+            ? `Re-decoded windows: ${outcome.transcript.guardEvents.length}`
             : 'Transcription finished.',
           'success',
         );
         navigate('captions-settings');
       } catch (error) {
+        if (cancelled.current) return;
+        if ((error as { code?: string }).code === 'transcribe_cancelled') {
+          notify('Transcription cancelled.', 'info');
+          navigate('captions-language');
+          return;
+        }
         notify(`Transcription failed: ${describeError(error)}`, 'error');
       }
     })();
-  }, [captionDraft, navigate, notify, setCaptionDraft]);
+  }, [captionDraft, navigate, notify, setCaptionDraft, sequenceId]);
+
+  const answerLanguage = (language: string, packId: string) => {
+    setQuestion(false);
+    if (pending) {
+      void bridge().deleteTranscript(sequenceId, pending.transcript.id);
+    }
+    setPending(null);
+    setCaptionDraft({
+      ...(captionDraft ?? {
+        transcript: null,
+        language: '',
+        packId: '',
+        sequenceId,
+        sequenceName: 'Sequence',
+        audioPath: '',
+      }),
+      transcript: null,
+      language,
+      packId,
+      languageQuestion: false,
+    });
+  };
 
   return (
     <main className="content flow-page">
@@ -512,7 +607,11 @@ function CaptionsTranscribing() {
             ones.
           </p>
         </div>
-        <span className="status-pill status-pill--warning">CPU</span>
+        <span
+          className={`status-pill status-pill--${backend === 'gpu' ? 'success' : 'warning'}`}
+        >
+          {backend === 'detecting' ? 'Detecting' : backend.toUpperCase()}
+        </span>
       </header>
       {!captionDraft?.language ? (
         <Banner kind="warning" title="No language">
@@ -530,6 +629,7 @@ function CaptionsTranscribing() {
             variant="secondary"
             onClick={() => {
               cancelled.current = true;
+              void bridge().cancelTranscribe(jobId.current);
               navigate('captions-language');
             }}
           >
@@ -543,6 +643,33 @@ function CaptionsTranscribing() {
           ) : null}
         </div>
       </Card>
+      <Modal
+        open={question}
+        title="Which language is this?"
+        onRequestClose={() => setQuestion(false)}
+      >
+        <p>
+          The detector returned a Hindi, Urdu or English-mixed result. Choose
+          the language to decode it as; the run is repeated with that pack.
+        </p>
+        {pending?.detectedLanguage ? (
+          <p className="flow-meta">Detected: {pending.detectedLanguage}</p>
+        ) : null}
+        <div className="flow-row">
+          <Button variant="secondary" onClick={() => answerLanguage('hinglish', 'hinglish')}>
+            Hinglish (Roman)
+          </Button>
+          <Button variant="secondary" onClick={() => answerLanguage('hi', 'indic')}>
+            Hindi (Devanagari)
+          </Button>
+          <Button variant="secondary" onClick={() => answerLanguage('ur', 'indic')}>
+            Urdu
+          </Button>
+          <Button variant="secondary" onClick={() => answerLanguage('en', 'global')}>
+            English
+          </Button>
+        </div>
+      </Modal>
     </main>
   );
 }
@@ -556,6 +683,7 @@ function CaptionsSettings() {
     notify,
   } = useApp();
   const transcript = captionDraft?.transcript ?? null;
+  const sequenceId = captionDraft?.sequenceId ?? sequence?.id ?? 'default';
   const [flowSettings, setFlowSettings] = useState<FlowSettings>(flowDefaults());
   const [chunks, setChunks] = useState<Chunk[]>(transcript?.chunks ?? []);
   const [style, setStyle] = useState<CaptionStyle>(defaultStyle());
@@ -695,7 +823,20 @@ function CaptionsSettings() {
             adding them to the timeline.
           </p>
         </div>
+        {captionDraft?.backend ? (
+          <span
+            className={`status-pill status-pill--${captionDraft.backend === 'gpu' ? 'success' : 'warning'}`}
+          >
+            {captionDraft.backend.toUpperCase()}
+          </span>
+        ) : null}
       </header>
+
+      {captionDraft?.gpuFallback ? (
+        <Banner kind="warning" title="Running on the CPU">
+          {captionDraft.gpuFallback}
+        </Banner>
+      ) : null}
 
       <div className="flow-grid">
         <Card
@@ -911,8 +1052,14 @@ function CaptionsSettings() {
         language={captionDraft?.language ?? 'hinglish'}
         style={style}
         onSave={(next) => {
+          void bridge().saveTranscript(sequenceId, next);
           setCaptionDraft({
-            ...(captionDraft ?? { language: 'hinglish', packId: 'hinglish' }),
+            ...(captionDraft ?? {
+              language: 'hinglish',
+              packId: 'hinglish',
+              sequenceId,
+              sequenceName: sequence?.name ?? 'Sequence',
+            }),
             transcript: next,
           });
           setChunks(next.chunks);

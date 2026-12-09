@@ -48,10 +48,25 @@ export interface TranscribeRequest {
   audioPath: string;
   language: string;
   packId: string;
+  sequenceId: string;
+  sequenceName: string;
+  jobId: string;
+  createdAt: string;
 }
 
 export interface TranscribeHandlers {
   onProgress: (progress: ProgressInfo) => void;
+}
+
+export interface TranscribeOutcome {
+  transcript: Transcript;
+  backend: 'cpu' | 'gpu';
+  gpuFallback?: string;
+  detectedLanguage?: string;
+  languageQuestion: boolean;
+  uncertainWindows: number;
+  windows: number;
+  timings: { analyzeMs: number; decodeMs: number; flowMs: number };
 }
 
 export interface PackDownloadHandlers {
@@ -87,12 +102,19 @@ export interface Bridge {
   transcribe(
     request: TranscribeRequest,
     handlers: TranscribeHandlers,
+  ): Promise<TranscribeOutcome>;
+  cancelTranscribe(jobId: string): Promise<void>;
+  importSrt(
+    text: string,
+    name: string,
+    language: string,
+    sequenceId: string,
   ): Promise<Transcript>;
-  importSrt(text: string, name: string, language: string): Promise<Transcript>;
   exportSrt(transcript: Transcript): Promise<string>;
-  listTranscripts(): Promise<Transcript[]>;
-  deleteTranscript(id: string): Promise<void>;
-  renameTranscript(id: string, name: string): Promise<Transcript>;
+  listTranscripts(sequenceId: string): Promise<Transcript[]>;
+  deleteTranscript(sequenceId: string, id: string): Promise<void>;
+  renameTranscript(sequenceId: string, id: string, name: string): Promise<Transcript>;
+  saveTranscript(sequenceId: string, transcript: Transcript): Promise<void>;
   flowTranscript(
     transcript: Transcript,
     language: string,
@@ -143,7 +165,13 @@ function defaultSettings(): Settings {
   };
 }
 
-/** The shipped pack catalog; the mock uses the same data as the app. */
+const MOCK_TRANSCRIPT_PREFIX = 'svaraflow.transcripts.';
+
+function transcriptKey(sequenceId: string): string {
+  return `${MOCK_TRANSCRIPT_PREFIX}${sequenceId || 'default'}`;
+}
+
+/** The mock packs shown by the wizard and the packs screen. */
 export const MOCK_PACKS: PackManifest[] = (packCatalog as { packs: PackManifest[] }).packs;
 
 function mockDbFrames(): number[] {
@@ -384,6 +412,7 @@ function mockFlow(
 export class MockBridge implements Bridge {
   private readonly instant: boolean;
   private readonly cancelled = new Set<string>();
+  private readonly cancelledJobs = new Set<string>();
 
   constructor(options: { instant?: boolean } = {}) {
     this.instant = options.instant ?? false;
@@ -572,7 +601,7 @@ export class MockBridge implements Bridge {
   async transcribe(
     request: TranscribeRequest,
     handlers: TranscribeHandlers,
-  ): Promise<Transcript> {
+  ): Promise<TranscribeOutcome> {
     const stages: ProgressInfo[] = [
       { stage: 'analysing', percent: 8, message: 'Finding speech' },
       { stage: 'decoding', percent: 35, message: 'Decoding windows', etaMs: 8000 },
@@ -580,24 +609,43 @@ export class MockBridge implements Bridge {
       { stage: 'chunking', percent: 92, message: 'Breaking lines' },
     ];
     for (const stage of stages) {
+      if (this.cancelledJobs.has(request.jobId)) {
+        this.cancelledJobs.delete(request.jobId);
+        throw new Error('transcribe_cancelled');
+      }
       handlers.onProgress(stage);
       if (!this.instant) {
         await new Promise((resolve) => setTimeout(resolve, 30));
       }
     }
+    this.cancelledJobs.delete(request.jobId);
     handlers.onProgress({ stage: 'done', percent: 100 });
     const transcript = mockTranscript();
     transcript.language = request.language;
     transcript.pack = request.packId;
-    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
-    writeJson('svaraflow.transcripts', [transcript, ...history].slice(0, 20));
-    return transcript;
+    transcript.name = `${request.sequenceName || 'Sequence'} captions`;
+    transcript.createdAt = request.createdAt;
+    const history = readJson<Transcript[]>(transcriptKey(request.sequenceId), []);
+    writeJson(transcriptKey(request.sequenceId), [transcript, ...history].slice(0, 20));
+    return {
+      transcript,
+      backend: 'cpu',
+      languageQuestion: false,
+      uncertainWindows: 0,
+      windows: 2,
+      timings: { analyzeMs: 120, decodeMs: 800, flowMs: 40 },
+    };
+  }
+
+  async cancelTranscribe(jobId: string): Promise<void> {
+    this.cancelledJobs.add(jobId);
   }
 
   async importSrt(
     text: string,
     name: string,
     language: string,
+    sequenceId: string,
   ): Promise<Transcript> {
     if (!text.includes('-->')) {
       throw new Error('SRT has no timestamp lines');
@@ -607,30 +655,40 @@ export class MockBridge implements Bridge {
     transcript.name = name;
     transcript.language = language;
     transcript.pack = '';
-    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
-    writeJson('svaraflow.transcripts', [transcript, ...history].slice(0, 20));
+    const history = readJson<Transcript[]>(transcriptKey(sequenceId), []);
+    writeJson(transcriptKey(sequenceId), [transcript, ...history].slice(0, 20));
     return transcript;
   }
 
-  async listTranscripts(): Promise<Transcript[]> {
-    return readJson<Transcript[]>('svaraflow.transcripts', []);
+  async listTranscripts(sequenceId: string): Promise<Transcript[]> {
+    return readJson<Transcript[]>(transcriptKey(sequenceId), []);
   }
 
-  async deleteTranscript(id: string): Promise<void> {
-    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
+  async deleteTranscript(sequenceId: string, id: string): Promise<void> {
+    const history = readJson<Transcript[]>(transcriptKey(sequenceId), []);
     writeJson(
-      'svaraflow.transcripts',
+      transcriptKey(sequenceId),
       history.filter((transcript) => transcript.id !== id),
     );
   }
 
-  async renameTranscript(id: string, name: string): Promise<Transcript> {
-    const history = readJson<Transcript[]>('svaraflow.transcripts', []);
+  async renameTranscript(
+    sequenceId: string,
+    id: string,
+    name: string,
+  ): Promise<Transcript> {
+    const history = readJson<Transcript[]>(transcriptKey(sequenceId), []);
     const next = history.map((transcript) =>
       transcript.id === id ? { ...transcript, name } : transcript,
     );
-    writeJson('svaraflow.transcripts', next);
+    writeJson(transcriptKey(sequenceId), next);
     return next.find((transcript) => transcript.id === id) ?? mockTranscript();
+  }
+
+  async saveTranscript(sequenceId: string, transcript: Transcript): Promise<void> {
+    const history = readJson<Transcript[]>(transcriptKey(sequenceId), []);
+    const next = [transcript, ...history.filter((entry) => entry.id !== transcript.id)];
+    writeJson(transcriptKey(sequenceId), next.slice(0, 20));
   }
 
   async exportSrt(transcript: Transcript): Promise<string> {
@@ -829,22 +887,27 @@ export class TauriBridge implements Bridge {
   async transcribe(
     request: TranscribeRequest,
     handlers: TranscribeHandlers,
-  ): Promise<Transcript> {
+  ): Promise<TranscribeOutcome> {
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = await listen<ProgressInfo>('transcribe-progress', (event) => {
       handlers.onProgress(event.payload);
     });
     try {
-      return await invoke<Transcript>('transcribe_file', { request });
+      return await invoke<TranscribeOutcome>('transcribe_file', { request });
     } finally {
       unlisten();
     }
+  }
+
+  async cancelTranscribe(jobId: string): Promise<void> {
+    await invoke('cancel_transcribe', { jobId });
   }
 
   async importSrt(
     text: string,
     name: string,
     language: string,
+    sequenceId: string,
   ): Promise<Transcript> {
     return invoke<Transcript>('import_srt', {
       text,
@@ -852,6 +915,7 @@ export class TauriBridge implements Bridge {
       name,
       language,
       createdAt: nowIso(),
+      sequenceId,
     });
   }
 
@@ -859,16 +923,28 @@ export class TauriBridge implements Bridge {
     return invoke<string>('export_srt', { transcript });
   }
 
-  async listTranscripts(): Promise<Transcript[]> {
-    return [];
+  async listTranscripts(sequenceId: string): Promise<Transcript[]> {
+    return invoke<Transcript[]>('list_transcripts', { sequenceId });
   }
 
-  async deleteTranscript(): Promise<void> {
-    throw new Error('Transcript history arrives with T7 storage');
+  async deleteTranscript(sequenceId: string, id: string): Promise<void> {
+    await invoke('delete_transcript', { sequenceId, transcriptId: id });
   }
 
-  async renameTranscript(): Promise<Transcript> {
-    throw new Error('Transcript history arrives with T7 storage');
+  async renameTranscript(
+    sequenceId: string,
+    id: string,
+    name: string,
+  ): Promise<Transcript> {
+    return invoke<Transcript>('rename_transcript', {
+      sequenceId,
+      transcriptId: id,
+      name,
+    });
+  }
+
+  async saveTranscript(sequenceId: string, transcript: Transcript): Promise<void> {
+    await invoke('save_transcript', { sequenceId, transcript });
   }
 
   async flowTranscript(
