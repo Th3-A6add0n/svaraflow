@@ -7,7 +7,7 @@
  * UI never branches on which implementation it received.
  */
 
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { convertFileSrc, invoke, isTauri } from '@tauri-apps/api/core';
 
 import silencePresets from '../../../assets/presets/silence.json';
 import captionPresets from '../../../assets/presets/captions.json';
@@ -18,6 +18,7 @@ import type {
   BreakRules,
   CaptionStyle,
   Chunk,
+  ClipSpec,
   DetectedHost,
   EditorCommand,
   EditorView,
@@ -93,6 +94,7 @@ export interface Bridge {
 
   waveform(path: string, windowMs: number): Promise<WaveformData>;
   analyzeSilence(path: string, settings: SilenceSettings): Promise<SilenceResult>;
+  playbackUrl(clips: ClipSpec[], range: Range): Promise<string | null>;
 
   backupCreate(): Promise<string>;
   cutApply(backupId: string, ranges: Range[]): Promise<{ applied: number; elapsedMs: number }>;
@@ -760,6 +762,10 @@ export class MockBridge implements Bridge {
     return mockAnalyze(settings);
   }
 
+  async playbackUrl(): Promise<string | null> {
+    return null;
+  }
+
   async backupCreate(): Promise<string> {
     return `backup-${Date.now()}`;
   }
@@ -1123,6 +1129,11 @@ export class TauriBridge implements Bridge {
     settings: SilenceSettings,
   ): Promise<SilenceResult> {
     return invoke<SilenceResult>('analyze_silence_file', { path, settings });
+  }
+
+  async playbackUrl(clips: ClipSpec[], range: Range): Promise<string | null> {
+    const path = await invoke<string>('render_playback', { clips, range });
+    return convertFileSrc(path);
   }
 
   async backupCreate(): Promise<string> {

@@ -8,9 +8,11 @@
 #![deny(missing_docs)]
 
 mod commands;
+mod demo;
 mod editor;
 mod host;
 mod models;
+mod playback;
 mod presets;
 mod settings;
 mod transcribe;
@@ -66,6 +68,8 @@ pub fn run() {
                 jobs: Mutex::new(HashMap::new()),
                 editor_store: editor::EditorStore::new(),
                 presets_dir: data_dir.join("presets"),
+                demo: demo::DemoHost::from_env(),
+                playback_dir: data_dir.join("playback"),
             });
             Ok(())
         })
@@ -103,6 +107,8 @@ pub fn run() {
             presets::preset_user_save,
             presets::preset_import,
             presets::preset_export,
+            playback::render_playback,
+            host::run_history,
             host::detect_hosts,
             host::host_setup_info,
             host::install_premiere_bridge,

@@ -68,7 +68,7 @@ export interface ScopeSelection {
 export type HostStatus = 'ready' | 'needsSetup' | 'untested' | 'unsupported';
 
 export interface DetectedHost {
-  id: 'premiere' | 'resolve';
+  id: 'premiere' | 'resolve' | 'demo';
   name: string;
   version: string;
   status: HostStatus;

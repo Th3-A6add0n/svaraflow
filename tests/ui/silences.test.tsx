@@ -74,6 +74,24 @@ describe('Silences flow', () => {
     );
   });
 
+  it('exposes playback speeds, skip silences and the play toggle', async () => {
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await screen.findByText(/will be removed/);
+    const speed = screen.getByRole('button', { name: '×1.5' });
+    await user.click(speed);
+    expect(speed).toHaveAttribute('aria-pressed', 'true');
+    const skip = screen.getByRole('switch', { name: 'Skip silences' });
+    await user.click(skip);
+    expect(skip).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Play preview' }));
+    expect(await screen.findByRole('button', { name: 'Pause preview' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Pause preview' }));
+    expect(await screen.findByRole('button', { name: 'Play preview' })).toBeInTheDocument();
+  });
+
   it('runs the cut, shows the finish dialog and can restore from history', async () => {
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));

@@ -12,6 +12,7 @@ use tauri::State;
 use core_host::HostInstaller;
 
 use crate::commands::{AppError, AppState};
+use crate::demo::{DemoHost, RunRecord};
 
 /// Connection state shown in the title bar.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +45,16 @@ fn server(state: &State<'_, AppState>) -> Result<Arc<core_host::BridgeServer>, A
         .bridge
         .clone()
         .ok_or_else(|| AppError::new("bridge_unavailable", "the bridge server did not start"))
+}
+
+/// The demo host answers only while no real bridge client is connected.
+async fn demo_for(state: &State<'_, AppState>) -> Option<Arc<DemoHost>> {
+    if let Some(server) = &state.bridge {
+        if server.connected_host().await.is_some() {
+            return None;
+        }
+    }
+    state.demo.clone()
 }
 
 fn bridge_error(error: core_host::Error) -> AppError {
@@ -102,14 +113,17 @@ pub fn check_resolve_scripting(state: State<'_, AppState>) -> Result<bool, AppEr
 /// Current bridge connection state.
 #[tauri::command]
 pub async fn host_connection(state: State<'_, AppState>) -> Result<HostConnection, AppError> {
-    let Some(server) = state.bridge.clone() else {
-        return Ok(HostConnection {
-            connected: false,
-            host: None,
-        });
+    let identity = match &state.bridge {
+        Some(server) => server.connected_host().await,
+        None => None,
     };
-    let identity = server.connected_host().await;
     let Some(identity) = identity else {
+        if let Some(demo) = state.demo.clone() {
+            return Ok(HostConnection {
+                connected: true,
+                host: Some(demo.connection()),
+            });
+        }
         return Ok(HostConnection {
             connected: false,
             host: None,
@@ -138,6 +152,9 @@ pub async fn host_connection(state: State<'_, AppState>) -> Result<HostConnectio
 /// Metadata of the active sequence.
 #[tauri::command]
 pub async fn sequence_get(state: State<'_, AppState>) -> Result<core_host::SequenceInfo, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.sequence());
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::sequence_get(&host)
         .await
@@ -150,6 +167,9 @@ pub async fn scope_get(
     state: State<'_, AppState>,
     mode: core_host::ScopeMode,
 ) -> Result<core_host::ScopeSelection, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.scope(mode));
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::scope_get(&host, mode)
         .await
@@ -162,6 +182,9 @@ pub async fn audio_map(
     state: State<'_, AppState>,
     track_ids: Vec<String>,
 ) -> Result<core_host::AudioMap, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.audio_map(&track_ids));
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::audio_map(&host, &track_ids)
         .await
@@ -171,6 +194,9 @@ pub async fn audio_map(
 /// Create a backup of the active sequence.
 #[tauri::command]
 pub async fn backup_create(state: State<'_, AppState>) -> Result<core_host::BackupInfo, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.backup_create());
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::backup_create(&host)
         .await
@@ -184,6 +210,9 @@ pub async fn cut_apply(
     backup_id: String,
     ranges: Vec<core_host::Range>,
 ) -> Result<core_host::ApplyReport, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.cut_apply(&backup_id, &ranges));
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::cut_apply(&host, &backup_id, &ranges)
         .await
@@ -193,6 +222,10 @@ pub async fn cut_apply(
 /// Restore a backup by id.
 #[tauri::command]
 pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Result<(), AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        demo.restore(&backup_id);
+        return Ok(());
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::restore(&host, &backup_id)
         .await
@@ -205,8 +238,21 @@ pub async fn captions_apply(
     state: State<'_, AppState>,
     plan: core_host::CaptionPlan,
 ) -> Result<core_host::ApplyReport, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.captions_apply(&plan));
+    }
     let host = core_host::RemoteHost::new(server(&state)?);
     core_host::HostAdapter::captions_apply(&host, &plan)
         .await
         .map_err(bridge_error)
+}
+
+/// Run history for the demo host; real host history arrives with T5.
+#[tauri::command]
+pub fn run_history(state: State<'_, AppState>) -> Vec<RunRecord> {
+    state
+        .demo
+        .as_ref()
+        .map(|demo| demo.run_history())
+        .unwrap_or_default()
 }

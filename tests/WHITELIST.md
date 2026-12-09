@@ -20,3 +20,5 @@ folder and is not on this list, or if a whitelisted file does not point its
 | `app/src-tauri/src/transcribe.rs` | Tests pack selection, break-rule loading, progress mapping, pipeline error mapping and the ignored local model run through the private module. |
 | `app/src-tauri/src/editor.rs` | Tests the core-backed editor command mapping, undo/redo, text tools, command JSON shape and the ignored 7,500-word latency budget through the private module. |
 | `app/src-tauri/src/presets.rs` | Tests preset bundle validation, empty bundles, storage round trip, import/export and error codes through the private module. |
+| `app/src-tauri/src/demo.rs` | Tests the optional demo host sequence, scope, audio map, backups, run history and date formatting through the private module. |
+| `app/src-tauri/src/playback.rs` | Tests WAV encoding, preview rendering, the empty-map error and the ignored real-audio equality check through the private module. |
