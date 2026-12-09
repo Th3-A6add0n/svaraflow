@@ -48,6 +48,31 @@ describe('caption style and position', () => {
     expect(onSavePreset).toHaveBeenCalledOnce();
   });
 
+  it('stages edits until Apply and Cancel discards the draft', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <StyleEditor
+        open
+        style={defaultStyle()}
+        language="hi"
+        chunks={chunks}
+        onChange={onChange}
+        onClose={onClose}
+        onApply={() => undefined}
+        onSavePreset={() => undefined}
+      />,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Caption style' });
+    await user.click(within(dialog).getByRole('tab', { name: 'Text format' }));
+    await user.click(within(dialog).getByRole('switch', { name: 'Italic' }));
+    expect(onChange).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
   it('position modal exposes safe zones and borders', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

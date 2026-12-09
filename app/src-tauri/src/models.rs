@@ -315,7 +315,8 @@ pub fn installed_packs(state: State<'_, AppState>) -> Result<Vec<PackStatus>, Ap
 }
 
 /// Download one pack with progress events. Cancellation lands in the transfer
-/// loop and leaves a resumable `.part` file.
+/// loop. A user cancel discards the partial download; a killed process leaves
+/// a resumable `.part` file.
 #[tauri::command]
 pub async fn download_pack(
     app: AppHandle,

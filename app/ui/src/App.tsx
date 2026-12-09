@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { invoke } from '@tauri-apps/api/core';
 import { AppProvider, useApp } from './app-context';
 import { Logo, Wordmark } from './Brand';
 import { hasTauri } from './bridge';
@@ -224,7 +225,7 @@ function Shell() {
     markedInteractive.current = true;
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        void import('@tauri-apps/api/core').then(({ invoke }) => invoke('startup_ready'));
+        void invoke('startup_ready');
       });
     });
   }, [settingsLoad]);
