@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Minus,
@@ -8,6 +8,7 @@ import {
   X,
 } from 'lucide-react';
 
+import { invoke } from '@tauri-apps/api/core';
 import { AppProvider, useApp } from './app-context';
 import { Logo, Wordmark } from './Brand';
 import { hasTauri } from './bridge';
@@ -214,10 +215,20 @@ function ScreenHost() {
 }
 
 function Shell() {
-  const { reduceMotion } = useApp();
+  const { reduceMotion, settingsLoad } = useApp();
+  const markedInteractive = useRef(false);
   useEffect(() => {
     document.documentElement.dataset.reduceMotion = reduceMotion ? 'true' : 'false';
   }, [reduceMotion]);
+  useEffect(() => {
+    if (!settingsLoad || markedInteractive.current || !hasTauri()) return;
+    markedInteractive.current = true;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        void invoke('startup_ready');
+      });
+    });
+  }, [settingsLoad]);
   return (
     <div className="app-shell">
       <TitleBar />

@@ -211,6 +211,32 @@ fn merge_hide_lock_and_rename_work() {
     assert!(editor.transcript().chunks[0].hidden);
     apply(
         &mut editor,
+        EditorCommand::SetLocked {
+            chunk_id: "c1".to_string(),
+            locked: true,
+        },
+    )
+    .expect("lock");
+    assert!(editor.transcript().chunks[0].locked);
+    assert_eq!(
+        apply(
+            &mut editor,
+            EditorCommand::MergeNearby { gap_ms: Some(500) }
+        )
+        .expect("locked merge"),
+        0
+    );
+    apply(
+        &mut editor,
+        EditorCommand::SetLocked {
+            chunk_id: "c1".to_string(),
+            locked: false,
+        },
+    )
+    .expect("unlock");
+    assert!(!editor.transcript().chunks[0].locked);
+    apply(
+        &mut editor,
         EditorCommand::Rename {
             name: "Renamed".to_string(),
         },

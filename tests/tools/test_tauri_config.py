@@ -14,6 +14,10 @@ def test_tauri_config_has_a_csp_and_asset_scope() -> None:
     csp = security["csp"]
     assert isinstance(csp, str) and csp
     assert "default-src 'self'" in csp
+    assert "script-src 'self'" in csp
+    assert "object-src 'none'" in csp
+    assert "base-uri 'self'" in csp
+    assert "frame-ancestors 'none'" in csp
     assert "connect-src" in csp and "ipc:" in csp
     assert "unsafe-eval" not in csp
     assert security["assetProtocol"]["enable"] is True

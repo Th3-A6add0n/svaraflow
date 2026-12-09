@@ -8,6 +8,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use core_audio::SilenceTiming;
 use core_captions::CaptionStyle;
@@ -18,6 +19,8 @@ use tauri::State;
 use crate::commands::{AppError, AppState};
 
 const SCHEMA_VERSION: u32 = 1;
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// The two preset kinds shipped in v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +166,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
         )
     })?;
     let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(".tmp");
+    temporary.push(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
     let temporary = PathBuf::from(temporary);
     {
         let mut file = fs::File::create(&temporary).map_err(|error| {

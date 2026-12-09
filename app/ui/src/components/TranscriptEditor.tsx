@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, Download, Redo2, Scissors, Trash2, Undo2 } from 'lucide-react';
+import { Copy, Download, Lock, Redo2, Scissors, Trash2, Undo2, Unlock } from 'lucide-react';
 
 import { bridge } from '../bridge';
 import { describeError } from '../errors';
@@ -293,6 +293,19 @@ export function TranscriptEditor({
                   onClick={() => void run({ kind: 'setHidden', chunkId: chunk.id, hidden: !chunk.hidden })}
                 >
                   {chunk.hidden ? '○' : '●'}
+                </button>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label={chunk.locked ? 'Unlock chunk' : 'Lock chunk'}
+                  disabled={busy}
+                  onClick={() => void run({ kind: 'setLocked', chunkId: chunk.id, locked: !chunk.locked })}
+                >
+                  {chunk.locked ? (
+                    <Unlock size={14} strokeWidth={1.75} />
+                  ) : (
+                    <Lock size={14} strokeWidth={1.75} />
+                  )}
                 </button>
                 <span className="flow-meta">
                   {Math.round((chunk.words[0]?.startMs ?? 0))} ms · {chunk.words.length} words

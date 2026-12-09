@@ -230,15 +230,17 @@ fn deleting_a_pack_removes_model_and_partial_files() {
 }
 
 #[test]
-fn only_the_apex_conversion_uses_the_author_placeholder() {
+fn only_the_apex_conversion_may_use_the_author_placeholder() {
     let catalog = catalog().expect("catalog");
     let placeholders = placeholder_urls(&catalog);
-    assert_eq!(placeholders.len(), 1);
-    assert!(placeholders[0].contains("AUTHOR_HF_REPO"));
-    assert!(placeholders[0].ends_with("ggml-hinglish-apex-q8_0.bin"));
-    // The release check in T7 must replace the author-hosted file before
-    // shipping; a release build (or a release test run) fails until then.
-    if !cfg!(debug_assertions) {
+    if cfg!(debug_assertions) {
+        // Development may still carry the Apex placeholder; it must never be
+        // used for the publisher-served files.
+        for url in &placeholders {
+            assert!(url.ends_with("ggml-hinglish-apex-q8_0.bin"), "{url}");
+        }
+    } else {
+        // The release check that T7 wires up: no author placeholder ships.
         assert!(
             placeholders.is_empty(),
             "author placeholder URLs must not ship in a release build"

@@ -59,6 +59,7 @@ describe('Transcript editor', () => {
     const { user, onSave } = renderEditor();
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     await user.click(within(dialog).getByRole('button', { name: 'Split before baat' }));
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(3);
     await user.click(within(dialog).getByRole('button', { name: 'Undo' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(onSave).toHaveBeenCalledOnce();
@@ -70,6 +71,7 @@ describe('Transcript editor', () => {
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     await user.click(within(dialog).getByRole('button', { name: 'aaj' }));
     await user.click(within(dialog).getByRole('button', { name: 'Add after' }));
+    expect(within(dialog).getByRole('button', { name: 'new' })).toBeInTheDocument();
     await user.click(within(dialog).getByRole('button', { name: 'Undo' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     const saved: Transcript = onSave.mock.calls[0][0];
@@ -94,6 +96,7 @@ describe('Transcript editor', () => {
     const { user, onSave } = renderEditor();
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     await user.click(within(dialog).getByRole('button', { name: 'Merge nearby' }));
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(1);
     await user.click(within(dialog).getByRole('button', { name: 'Undo' }));
     await user.click(within(dialog).getByRole('button', { name: 'Save' }));
     expect(onSave.mock.calls[0][0].chunks).toHaveLength(2);
@@ -112,10 +115,24 @@ describe('Transcript editor', () => {
     expect(saved.chunks[0].hidden).toBe(true);
   });
 
+  it('locks and unlocks a chunk through the command layer', async () => {
+    const { user } = renderEditor();
+    const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
+    await user.click(within(dialog).getAllByRole('button', { name: 'Lock chunk' })[0]);
+    expect(
+      within(dialog).getAllByRole('button', { name: 'Unlock chunk' }).length,
+    ).toBeGreaterThan(0);
+    await user.click(within(dialog).getAllByRole('button', { name: 'Unlock chunk' })[0]);
+    expect(
+      within(dialog).getAllByRole('button', { name: 'Lock chunk' }).length,
+    ).toBeGreaterThan(0);
+  });
+
   it('supports Ctrl+Z undo and Ctrl+S save', async () => {
     const { user, onSave } = renderEditor();
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     await user.click(within(dialog).getByRole('button', { name: 'Split before baat' }));
+    expect(within(dialog).getAllByRole('button', { name: 'Delete chunk' })).toHaveLength(3);
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
     await waitFor(() =>
       expect(within(dialog).getByRole('button', { name: 'Redo' })).toBeEnabled(),

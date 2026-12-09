@@ -25,6 +25,8 @@ pub struct AppState {
     pub installer: Arc<core_host::MockInstaller>,
     /// Decoded 16 kHz PCM keyed by path and modification time.
     pub pcm_cache: Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    /// Mixed PCM keyed by clip map and range.
+    pub mix_cache: Mutex<HashMap<u64, Arc<Vec<f32>>>>,
     /// Model catalog, folder and active downloads.
     pub models: crate::models::ModelState,
     /// Per-sequence transcript storage.
@@ -155,6 +157,98 @@ pub(crate) fn waveform_data(pcm: &[f32], window_ms: u32) -> WaveformData {
         db_frames,
         frame_ms: core_audio::FRAME_MS,
     }
+}
+
+fn mix_key(clips: &[core_audio::ClipSpec], range: core_audio::Range) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    let mut add = |bytes: &[u8]| {
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    add(&range.start_ms.to_le_bytes());
+    add(&range.end_ms.to_le_bytes());
+    for clip in clips {
+        add(clip.path.to_string_lossy().as_bytes());
+        for value in [
+            clip.src_in_ms,
+            clip.src_out_ms,
+            clip.timeline_start_ms,
+            clip.speed.to_bits(),
+            if clip.enabled { 1 } else { 0 },
+            clip.gain_db.to_bits(),
+        ] {
+            add(&value.to_le_bytes());
+        }
+    }
+    hash
+}
+
+/// Mix a clip map without the Tauri state, for tests and the cache path.
+pub(crate) fn map_pcm(
+    clips: &[core_audio::ClipSpec],
+    range: core_audio::Range,
+) -> Result<Vec<f32>, AppError> {
+    if clips.is_empty() {
+        return Err(AppError::new(
+            "media_missing",
+            "the host returned no audio clips for the selected tracks",
+        ));
+    }
+    core_audio::mix(clips, range)
+        .map(|mixed| mixed.samples)
+        .map_err(audio_error)
+}
+
+async fn mixed_pcm(
+    state: &State<'_, AppState>,
+    clips: Vec<core_audio::ClipSpec>,
+    range: core_audio::Range,
+) -> Result<Arc<Vec<f32>>, AppError> {
+    let key = mix_key(&clips, range);
+    if let Some(pcm) = state
+        .mix_cache
+        .lock()
+        .ok()
+        .and_then(|cache| cache.get(&key).cloned())
+    {
+        return Ok(pcm);
+    }
+    let mixed = tauri::async_runtime::spawn_blocking(move || map_pcm(&clips, range).map(Arc::new))
+        .await
+        .map_err(|error| AppError::new("worker_failed", error.to_string()))??;
+    if let Ok(mut cache) = state.mix_cache.lock() {
+        if cache.len() >= 3 {
+            cache.clear();
+        }
+        cache.insert(key, mixed.clone());
+    }
+    Ok(mixed)
+}
+
+/// Waveform for the selected clip map and range.
+#[tauri::command]
+pub async fn waveform_map(
+    state: State<'_, AppState>,
+    clips: Vec<core_audio::ClipSpec>,
+    range: core_audio::Range,
+    window_ms: u32,
+) -> Result<WaveformData, AppError> {
+    let pcm = mixed_pcm(&state, clips, range).await?;
+    Ok(waveform_data(&pcm, window_ms.clamp(5, 200)))
+}
+
+/// Analyse silences in the selected clip map and range.
+#[tauri::command]
+pub async fn analyze_silence_map(
+    state: State<'_, AppState>,
+    clips: Vec<core_audio::ClipSpec>,
+    range: core_audio::Range,
+    settings: core_audio::SilenceSettings,
+) -> Result<core_audio::SilenceResult, AppError> {
+    let pcm = mixed_pcm(&state, clips, range).await?;
+    core_audio::analyze(&pcm, &settings).map_err(audio_error)
 }
 
 fn cache_key(path: &Path) -> String {

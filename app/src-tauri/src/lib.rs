@@ -46,7 +46,10 @@ pub fn run() {
                     }
                 });
             }
+            #[cfg(debug_assertions)]
             let data_override = std::env::var_os("SVARA_DATA").map(PathBuf::from);
+            #[cfg(not(debug_assertions))]
+            let data_override: Option<PathBuf> = None;
             #[cfg(debug_assertions)]
             let dev_data =
                 Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../svara-data"));
@@ -63,6 +66,7 @@ pub fn run() {
                 bridge,
                 installer: Arc::new(core_host::MockInstaller::new()),
                 pcm_cache: Mutex::new(HashMap::new()),
+                mix_cache: Mutex::new(HashMap::new()),
                 models: models::ModelState::new(models_dir, model_catalog),
                 transcripts: transcripts::TranscriptStore::new(data_dir.join("transcripts")),
                 jobs: Mutex::new(HashMap::new()),
@@ -81,6 +85,8 @@ pub fn run() {
             commands::configured_backend,
             commands::analyze_silence_file,
             commands::waveform_file,
+            commands::waveform_map,
+            commands::analyze_silence_map,
             commands::flow_transcript,
             commands::validate_transcript,
             commands::export_srt,

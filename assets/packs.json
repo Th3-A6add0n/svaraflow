@@ -19,7 +19,7 @@
         "url": "https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex"
       },
       "attribution": "Oriserve Whisper-Hindi2Hinglish-Apex; GGML conversion by Marquestra",
-      "languages": ["hinglish", "hi", "en"],
+      "languages": ["hinglish"],
       "minimumHardware": { "ramMb": 4096, "vramMb": 2048, "diskMb": 900 },
       "default": true
     },
