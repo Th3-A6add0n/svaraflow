@@ -131,30 +131,26 @@ impl DemoHost {
         }
     }
 
-    /// Demo audio map: every selected track points at the same file.
+    /// Demo audio map: the first selected track points at the demo file. The
+    /// second track is silent so the preview is not the same file twice.
     pub fn audio_map(&self, track_ids: &[String]) -> AudioMap {
         let duration = self.duration_ms();
-        let tracks = if track_ids.is_empty() {
-            vec!["A1".to_string()]
-        } else {
-            track_ids.to_vec()
-        };
+        let track = track_ids
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "A1".to_string());
         AudioMap {
             duration_ms: duration,
-            clips: tracks
-                .iter()
-                .enumerate()
-                .map(|(index, track)| core_host::ClipSpec {
-                    id: format!("demo-{track}-{}", index + 1),
-                    path: self.audio_path.display().to_string(),
-                    src_in_ms: 0,
-                    src_out_ms: duration,
-                    timeline_start_ms: 0,
-                    speed: 1.0,
-                    enabled: true,
-                    gain_db: 0.0,
-                })
-                .collect(),
+            clips: vec![core_host::ClipSpec {
+                id: format!("demo-{track}-1"),
+                path: self.audio_path.display().to_string(),
+                src_in_ms: 0,
+                src_out_ms: duration,
+                timeline_start_ms: 0,
+                speed: 1.0,
+                enabled: true,
+                gain_db: 0.0,
+            }],
         }
     }
 
