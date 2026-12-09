@@ -17,6 +17,7 @@ function dataDir(): string {
 
 async function completeFirstRun(page: Page): Promise<void> {
   await page.addInitScript(() => {
+    localStorage.setItem('svaraflow.packs', JSON.stringify(['hinglish', 'global', 'silero-v6']));
     localStorage.setItem(
       'svaraflow.settings',
       JSON.stringify({
@@ -128,7 +129,6 @@ test('home, first run and packs screens', async ({ page }) => {
   await page.getByRole('radio', { name: 'Entire timeline' }).click();
   await page.getByRole('button', { name: 'Validate sections' }).click();
   await expect(page.getByRole('heading', { name: 'Captions · Language' })).toBeVisible();
-  await page.getByRole('button', { name: 'Hinglish (Roman)' }).click();
   await capture(page, 'captions-language');
   await page.getByRole('button', { name: /Transcribe/ }).click();
   await expect(page.getByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 })).toBeVisible();
