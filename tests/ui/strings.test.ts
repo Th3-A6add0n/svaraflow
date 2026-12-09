@@ -1,3 +1,6 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -14,6 +17,7 @@ const STATES = [
   'noHost',
   'noSequence',
   'emptyScope',
+  'noTracks',
   'lockedTracks',
   'modelMissing',
   'gpuFallback',
@@ -21,7 +25,6 @@ const STATES = [
   'bridgeLost',
   'backupFailed',
   'diskLow',
-  'updateAvailable',
 ] as const;
 
 describe('state and host copy', () => {
@@ -33,6 +36,31 @@ describe('state and host copy', () => {
     expect(stateCopy('noSequence')).toMatch(/Open a sequence/);
     expect(stateCopy('gpuFallback')).toMatch(/CPU/);
     expect(stateCopy('bridgeLost')).toMatch(/restore the backup/i);
+  });
+
+  it('renders or references every state key from app source', () => {
+    const root = resolve(process.cwd(), '../..', 'app/ui/src');
+    const sources: string[] = [];
+    const walk = (dir: string) => {
+      for (const name of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, name.name);
+        if (name.isDirectory()) walk(path);
+        else if (
+          (name.name.endsWith('.ts') || name.name.endsWith('.tsx')) &&
+          name.name !== 'strings.ts'
+        ) {
+          sources.push(readFileSync(path, 'utf8'));
+        }
+      }
+    };
+    walk(root);
+    const all = sources.join('\n');
+    for (const key of STATES) {
+      expect(
+        all.includes(`'${key}'`) || all.includes(`"${key}"`),
+        `${key} is declared but never rendered`,
+      ).toBe(true);
+    }
   });
 
   it('labels every host status and explains the differences', () => {

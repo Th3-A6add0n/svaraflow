@@ -398,17 +398,25 @@ export function SegmentedControl<T extends string>({
   onChange,
   disabled,
 }: SegmentedControlProps<T>) {
+  const items = useRef<Array<HTMLButtonElement | null>>([]);
+  const select = (index: number) => {
+    onChange(options[index].value);
+    items.current[index]?.focus();
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const index = options.findIndex((option) => option.value === value);
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault();
-      onChange(options[index < 0 ? 0 : (index + 1) % options.length].value);
+      select(index < 0 ? 0 : (index + 1) % options.length);
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault();
-      onChange(
-        options[index < 0 ? options.length - 1 : (index - 1 + options.length) % options.length]
-          .value,
-      );
+      select(index < 0 ? options.length - 1 : (index - 1 + options.length) % options.length);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      select(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      select(options.length - 1);
     }
   };
   return (
@@ -421,6 +429,9 @@ export function SegmentedControl<T extends string>({
       {options.map((option, index) => (
         <button
           key={option.value}
+          ref={(node) => {
+            items.current[index] = node;
+          }}
           type="button"
           role="radio"
           aria-checked={option.value === value}

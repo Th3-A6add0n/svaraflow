@@ -149,3 +149,129 @@ test('home, first run and packs screens', async ({ page }) => {
   await capture(page, 'transcript-editor');
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
 });
+
+async function setMockFlag(page: Page, name: string | null): Promise<void> {
+  await page.evaluate((flag) => {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith('svaraflow.mock-')) localStorage.removeItem(key);
+    }
+    if (flag) localStorage.setItem(`svaraflow.mock-${flag}`, '1');
+  }, name);
+  await page.reload();
+}
+
+async function openSilencesVisual(page: Page): Promise<void> {
+  await page.getByText('Open Silences').click();
+  await expect(page.getByRole('heading', { name: 'Silences · Sections' })).toBeVisible();
+}
+
+async function openCaptionsLanguageVisual(page: Page): Promise<void> {
+  await page.getByText('Open Captions').click();
+  await expect(page.getByRole('heading', { name: 'Captions · Sections' })).toBeVisible();
+  await page.getByRole('radio', { name: 'Entire timeline' }).click();
+  await page.getByRole('button', { name: 'Validate sections' }).click();
+  await expect(page.getByRole('heading', { name: 'Captions · Language' })).toBeVisible();
+}
+
+async function cutSilencesVisual(page: Page): Promise<void> {
+  await page.getByRole('radio', { name: 'Entire timeline' }).click();
+  await page.getByRole('button', { name: 'Validate sections' }).click();
+  await expect(page.getByRole('heading', { name: 'Silences · Settings' })).toBeVisible();
+  await expect(page.getByText(/will be removed/)).toBeVisible();
+  await page.getByRole('button', { name: 'Cut silences' }).click();
+  await expect(page.getByRole('heading', { name: 'Cutting silences' })).toBeVisible();
+}
+
+test('dialog, progress and D15 state captures', async ({ page }) => {
+  await completeFirstRun(page);
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'What are we fixing today?' })).toBeVisible();
+
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Manage packs' }).click();
+  await expect(page.getByRole('heading', { name: 'Language packs' })).toBeVisible();
+  await page.getByText(/Licence · Apache-2.0/).click();
+  await capture(page, 'packs-licence');
+
+  await setMockFlag(page, 'slow');
+  await page.getByRole('button', { name: 'Settings', exact: true }).first().click();
+  await page.getByRole('button', { name: 'Manage packs' }).click();
+  const global = page.locator('section', {
+    has: page.getByRole('heading', { name: 'Global' }),
+  });
+  await global.getByRole('button', { name: 'Download' }).click();
+  await page.waitForTimeout(250);
+  await capture(page, 'packs-progress');
+  await global.getByRole('button', { name: 'Cancel' }).click();
+
+  await setMockFlag(page, 'slow');
+  await openCaptionsLanguageVisual(page);
+  await page.getByRole('button', { name: /Transcribe/ }).click();
+  await expect(page.getByRole('heading', { name: 'Captions · Transcribing' })).toBeVisible();
+  await capture(page, 'captions-transcribing');
+  await expect(page.getByRole('heading', { name: 'Captions · Settings' })).toBeVisible({ timeout: 8000 });
+
+  await setMockFlag(page, 'language-question');
+  await openCaptionsLanguageVisual(page);
+  await page.getByRole('button', { name: /Transcribe/ }).click();
+  await expect(page.getByRole('heading', { name: 'Which language is this?' })).toBeVisible();
+  await capture(page, 'captions-language-question');
+
+  await setMockFlag(page, 'gpu-fallback');
+  await openCaptionsLanguageVisual(page);
+  await page.getByRole('button', { name: /Transcribe/ }).click();
+  await expect(page.getByRole('heading', { name: 'Captions · Settings' })).toBeVisible({ timeout: 8000 });
+  await capture(page, 'captions-gpu-fallback');
+
+  await setMockFlag(page, 'guard-fired');
+  await openCaptionsLanguageVisual(page);
+  await page.getByRole('button', { name: /Transcribe/ }).click();
+  await expect(page.getByRole('heading', { name: 'Captions · Settings' })).toBeVisible({ timeout: 8000 });
+  await capture(page, 'captions-guard-fired');
+
+  await setMockFlag(page, 'damaged-pack');
+  await openCaptionsLanguageVisual(page);
+  await page.getByRole('button', { name: /Transcribe/ }).click();
+  await expect(page.getByText(/missing language pack/i).first()).toBeVisible();
+  await capture(page, 'state-model-missing');
+
+  await setMockFlag(page, 'disconnected');
+  await expect(page.getByText(/Open Premiere Pro or DaVinci Resolve/)).toBeVisible();
+  await capture(page, 'state-no-host');
+
+  await setMockFlag(page, 'no-sequence');
+  await openSilencesVisual(page);
+  await capture(page, 'state-no-sequence');
+
+  await setMockFlag(page, 'empty-scope');
+  await openSilencesVisual(page);
+  await page.getByRole('radio', { name: 'Entire timeline' }).click();
+  await expect(page.getByText(/at least one audio track/)).toBeVisible();
+  await capture(page, 'state-empty-scope');
+
+  await setMockFlag(page, 'no-tracks');
+  await openSilencesVisual(page);
+  await capture(page, 'state-no-tracks');
+
+  await setMockFlag(page, null);
+  await openSilencesVisual(page);
+  await capture(page, 'state-locked-tracks');
+
+  await setMockFlag(page, 'backup-failed');
+  await openSilencesVisual(page);
+  await cutSilencesVisual(page);
+  await expect(page.getByText(/backup could not be created/)).toBeVisible({ timeout: 5000 });
+  await capture(page, 'state-backup-failed');
+
+  await setMockFlag(page, 'disk-low');
+  await openSilencesVisual(page);
+  await cutSilencesVisual(page);
+  await expect(page.getByText(/Disk space is low/)).toBeVisible({ timeout: 5000 });
+  await capture(page, 'state-disk-low');
+
+  await setMockFlag(page, 'bridge-lost');
+  await openSilencesVisual(page);
+  await cutSilencesVisual(page);
+  await expect(page.getByText(/disconnected mid-run/)).toBeVisible({ timeout: 5000 });
+  await capture(page, 'state-bridge-lost');
+});

@@ -7,6 +7,7 @@ import { describeError } from '../errors';
 import { formatBytes } from '../format';
 import type { InstalledPack, PackManifest, ProgressInfo } from '../types';
 import { Banner, Button, Card, Progress } from '../ui';
+import { COPY } from '../strings';
 
 export function Packs() {
   const { notify } = useApp();
@@ -15,6 +16,7 @@ export function Packs() {
   const [progress, setProgress] = useState<Record<string, ProgressInfo>>({});
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [downloads, setDownloads] = useState<Set<string>>(new Set());
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   const reload = async () => {
     setPacks(await bridge().listPacks());
@@ -44,9 +46,18 @@ export function Packs() {
       return next;
     });
 
+  const setPackError = (id: string, message: string | null) =>
+    setErrors((current) => {
+      const next = { ...current };
+      if (message) next[id] = message;
+      else delete next[id];
+      return next;
+    });
+
   const download = async (pack: PackManifest) => {
     markBusy(pack.id);
     markDownloading(pack.id);
+    setPackError(pack.id, null);
     try {
       const state = await bridge().downloadPack(pack.id, {
         onProgress: (event) => {
@@ -60,10 +71,12 @@ export function Packs() {
       notify(`${pack.name} is installed.`, 'success');
     } catch (error) {
       const code = (error as { code?: string }).code;
+      const message = describeError(error);
+      if (code !== 'download_cancelled') setPackError(pack.id, message);
       notify(
         code === 'download_cancelled'
           ? `${pack.name} download cancelled.`
-          : `Download failed: ${describeError(error)}`,
+          : `Download failed: ${message}`,
         code === 'download_cancelled' ? 'info' : 'error',
       );
     } finally {
@@ -82,12 +95,15 @@ export function Packs() {
       return;
     }
     markBusy(pack.id);
+    setPackError(pack.id, null);
     try {
       await bridge().deletePack(pack.id);
       await reload();
       notify(`${pack.name} was deleted.`, 'info');
     } catch (error) {
-      notify(`Delete failed: ${describeError(error)}`, 'error');
+      const message = describeError(error);
+      setPackError(pack.id, message);
+      notify(`Delete failed: ${message}`, 'error');
     } finally {
       clearBusy(pack.id);
     }
@@ -100,20 +116,23 @@ export function Packs() {
 
   const verify = async (pack: PackManifest) => {
     markBusy(pack.id);
+    setPackError(pack.id, null);
     try {
       await bridge().verifyPack(pack.id);
       notify(`${pack.name} passed its checksum check.`, 'success');
     } catch (error) {
       const code = (error as { code?: string }).code;
+      const message = describeError(error);
+      setPackError(pack.id, message);
       if (
         code === 'pack_missing' ||
         code === 'pack_size' ||
         code === 'pack_checksum' ||
         code === 'pack_verify'
       ) {
-        notify(`${pack.name} is missing or damaged. ${describeError(error)}`, 'error');
+        notify(`${pack.name} is missing or damaged. ${message}`, 'error');
       } else {
-        notify(`Verify failed: ${describeError(error)}`, 'error');
+        notify(`Verify failed: ${message}`, 'error');
       }
     } finally {
       clearBusy(pack.id);
@@ -124,16 +143,13 @@ export function Packs() {
     <main className="content">
       <header className="page-head">
         <div>
-          <h1 className="page-title">Language packs</h1>
+          <h1 className="page-title">{COPY.packs.languagePacks}</h1>
           <p className="page-subtitle">
-            Models are downloaded separately, resume after a dropped
-            connection and are checked with SHA-256 before they are used.
-          </p>
+            {COPY.packs.modelsAreDownloadedSeparatelyResumeAfter}</p>
         </div>
         <Button variant="ghost" onClick={() => void reload()}>
           <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
-          Refresh
-        </Button>
+          {COPY.packs.refresh}</Button>
       </header>
 
       <div className="packs">
@@ -146,7 +162,7 @@ export function Packs() {
             <Card key={pack.id} title={pack.name} help={`${pack.license.name} · ${formatBytes(size)}`}>
               <p className="packs__copy">{pack.attribution}</p>
               <details className="packs__licence">
-                <summary>Licence · {pack.license.name}</summary>
+                <summary>{COPY.packs.licence}{pack.license.name}</summary>
                 <p>{pack.license.text}</p>
                 {pack.license.url ? (
                   <a href={pack.license.url} target="_blank" rel="noreferrer">
@@ -155,10 +171,9 @@ export function Packs() {
                 ) : null}
               </details>
               <div className="packs__meta">
-                <span>{pack.languages.length ? pack.languages.join(', ') : 'Shared runtime'}</span>
+                <span>{pack.languages.length ? pack.languages.join(', ') : COPY.packs.sharedRuntime}</span>
                 <span>
-                  Needs {pack.minimumHardware.ramMb} MB RAM
-                  {pack.minimumHardware.vramMb ? ` · ${pack.minimumHardware.vramMb} MB VRAM` : ''}
+                  {COPY.packs.needs}{pack.minimumHardware.ramMb} {COPY.packs.mBRAM}{pack.minimumHardware.vramMb ? ` · ${pack.minimumHardware.vramMb} MB VRAM` : ''}
                 </span>
               </div>
               {downloadState ? (
@@ -168,42 +183,41 @@ export function Packs() {
                 />
               ) : null}
               <p className="packs__meta">
-                Downloads resume after a dropped connection and are checked with
-                SHA-256 before use.
-              </p>
+                {COPY.packs.downloadsResumeAfterADroppedConnection}</p>
+              {errors[pack.id] ? (
+                <Banner kind="error" title={COPY.packs.errorTitle}>
+                  {errors[pack.id]}
+                </Banner>
+              ) : null}
               <div className="packs__actions">
                 {downloads.has(pack.id) ? (
                   <Button variant="secondary" onClick={() => void cancel(pack)}>
-                    Cancel
-                  </Button>
+                    {COPY.packs.cancel}</Button>
                 ) : null}
                 {isInstalled ? (
                   <>
-                    <span className="status-pill status-pill--success">Installed</span>
+                    <span className="status-pill status-pill--success">{COPY.packs.installed}</span>
                     <Button
                       variant="secondary"
                       disabled={busy.has(pack.id)}
                       onClick={() => void verify(pack)}
                     >
                       <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />
-                      Verify
-                    </Button>
+                      {COPY.packs.verify}</Button>
                     <Button
                       variant="secondary"
                       disabled={busy.has(pack.id)}
                       onClick={() => void download(pack)}
                     >
                       <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
-                      Re-download
-                    </Button>
+                      {COPY.packs.reDownload}</Button>
                     <Button
                       variant="danger"
                       disabled={busy.has(pack.id)}
                       onClick={() => void remove(pack)}
                     >
                       <Trash2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                      Delete
-                    </Button>
+                      {COPY.packs.delete}</Button>
                   </>
                 ) : downloads.has(pack.id) ? null : (
                   <Button
@@ -212,17 +226,15 @@ export function Packs() {
                     onClick={() => void download(pack)}
                   >
                     <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
-                    Download
-                  </Button>
+                    {COPY.packs.download}</Button>
                 )}
               </div>
             </Card>
           );
         })}
         {packs.length === 0 ? (
-          <Banner kind="info" title="No packs available">
-            The pack catalog is empty. Reinstall the app.
-          </Banner>
+          <Banner kind="info" title={COPY.packs.noPacksAvailable}>
+            {COPY.packs.thePackCatalogIsEmptyReinstall}</Banner>
         ) : null}
       </div>
     </main>

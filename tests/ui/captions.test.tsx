@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
 import { defaultStyle, MockBridge, setBridge } from '../../app/ui/src/bridge';
+import type { PresetBundle } from '../../app/ui/src/types';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -399,6 +400,91 @@ describe('Captions failure path', () => {
     await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
     await user.click(screen.getByRole('button', { name: 'Add captions' }));
     expect(await screen.findByText(/backup was restored/)).toBeInTheDocument();
+    expect(bridge.restored).toHaveLength(1);
+  });
+});
+
+describe('Captions residuals', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setBridge(new MockBridge({ instant: true }));
+  });
+
+  afterEach(() => {
+    setBridge(null);
+  });
+
+  it('keeps the style and reports a failed preset save without claiming it applied', async () => {
+    class SaveFailsBridge extends MockBridge {
+      override async presetUserSave<T>(
+        _kind: 'silence' | 'captions',
+        _bundle: PresetBundle<T>,
+      ): Promise<PresetBundle<T>> {
+        throw Object.assign(new Error('read-only preset folder'), { code: 'preset_write' });
+      }
+    }
+    setBridge(new SaveFailsBridge({ instant: true }));
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    await user.click(screen.getByRole('button', { name: 'Edit style' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Caption style' });
+    await user.click(within(dialog).getByRole('tab', { name: 'Text format' }));
+    await user.click(within(dialog).getByRole('switch', { name: 'Uppercase' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Apply and save as preset' }));
+    expect(await screen.findByText(/Preset save failed/)).toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Caption style' })).toBeInTheDocument();
+    expect(screen.queryByText('Style applied.')).not.toBeInTheDocument();
+  });
+
+  it('keeps a transcript when delete is cancelled and removes it when confirmed', async () => {
+    const transcript = {
+      id: 'saved-1',
+      name: 'Saved episode',
+      source: 'generated',
+      language: 'hinglish',
+      pack: 'hinglish',
+      chunks: [
+        {
+          id: 'chunk-1',
+          hidden: false,
+          locked: false,
+          words: [{ text: 'hello', startMs: 0, endMs: 500, estimated: false }],
+        },
+      ],
+      createdAt: '2026-12-09T00:00:00Z',
+      guardEvents: [],
+    };
+    localStorage.setItem('svaraflow.transcripts.mock-sequence', JSON.stringify([transcript]));
+    const user = await openLanguage();
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.getByText('Saved episode')).toBeInTheDocument();
+    confirmation.mockReturnValue(true);
+    await user.click(screen.getByRole('button', { name: 'Delete' }));
+    await waitFor(() =>
+      expect(screen.queryByText('Saved episode')).not.toBeInTheDocument(),
+    );
+  });
+
+  it('reports a zero-application result and restores the backup', async () => {
+    class ZeroApplyBridge extends MockBridge {
+      restored: string[] = [];
+      override async captionsApply(): Promise<{ applied: number; elapsedMs: number }> {
+        return { applied: 0, elapsedMs: 10 };
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new ZeroApplyBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    await user.click(screen.getByRole('button', { name: 'Add captions' }));
+    expect(await screen.findByText(/applied 0 of/)).toBeInTheDocument();
     expect(bridge.restored).toHaveLength(1);
   });
 });

@@ -13,10 +13,7 @@ import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { describeError } from '../errors';
 import { formatBytes } from '../format';
-import {
-  HOST_STATUS_KIND as STATUS_KIND,
-  HOST_STATUS_LABEL as STATUS_LABEL,
-} from '../strings';
+import { COPY, HOST_STATUS_KIND as STATUS_KIND, HOST_STATUS_LABEL as STATUS_LABEL } from '../strings';
 import type {
   DetectedHost,
   HostStatus,
@@ -35,11 +32,11 @@ import {
 } from '../ui';
 
 const STEPS = [
-  { id: 'welcome', label: 'Welcome' },
-  { id: 'hosts', label: 'Hosts' },
-  { id: 'setup', label: 'Setup' },
-  { id: 'models', label: 'Models' },
-  { id: 'done', label: 'Done' },
+  { id: 'welcome', label: COPY.firstRun.welcome },
+  { id: 'hosts', label: COPY.firstRun.hosts },
+  { id: 'setup', label: COPY.firstRun.setup },
+  { id: 'models', label: COPY.firstRun.models },
+  { id: 'done', label: COPY.firstRun.done },
 ];
 
 function HostRow({ host }: { host: DetectedHost }) {
@@ -156,7 +153,7 @@ export function FirstRun() {
     try {
       await bridge().installPremiereBridge();
       await refreshHosts();
-      notify('Premiere bridge installed. Restart Premiere Pro.', 'success');
+      notify(COPY.firstRun.premiereBridgeInstalledRestartPremierePro, 'success');
     } catch (error) {
       notify(`Install failed: ${describeError(error)}`, 'error');
     } finally {
@@ -242,7 +239,7 @@ export function FirstRun() {
   return (
     <div className="wizard">
       <header className="wizard__header">
-        <h1 className="page-title">Set up SvaraFlow</h1>
+        <h1 className="page-title">{COPY.firstRun.setUpSvaraFlow}</h1>
         <Stepper steps={STEPS} current={step} onStepClick={(index) => setStep(index)} />
       </header>
 
@@ -251,36 +248,28 @@ export function FirstRun() {
           <Card>
             <div className="wizard__welcome">
               <ShieldCheck size={44} strokeWidth={1.5} aria-hidden="true" />
-              <h2>Everything stays on this machine</h2>
+              <h2>{COPY.firstRun.everythingStaysOnThisMachine}</h2>
               <p>
-                SvaraFlow is free and open source under the MIT licence. There
-                are no accounts and no telemetry. Network use is limited to
-                model downloads and an update check that asks first.
-              </p>
+                {COPY.firstRun.svaraFlowIsFreeAndOpenSource}</p>
               <p>
-                This wizard finds your hosts, installs the Premiere bridge for
-                this user and downloads only the language packs you choose.
-              </p>
+                {COPY.firstRun.thisWizardFindsYourHostsInstalls}</p>
             </div>
           </Card>
         ) : null}
 
         {step === 1 ? (
           <Card
-            title="Hosts found"
-            help="SvaraFlow edits the active sequence through the host's own scripting interface."
+            title={COPY.firstRun.hostsFound}
+            help={COPY.firstRun.svaraFlowEditsTheActiveSequenceThrough}
             actions={
               <Button variant="ghost" onClick={() => void refreshHosts()}>
                 <RefreshCw size={16} strokeWidth={1.75} aria-hidden="true" />
-                Refresh
-              </Button>
+                {COPY.firstRun.refresh}</Button>
             }
           >
             {hosts.length === 0 ? (
-              <Banner kind="warning" title="No tested host found">
-                Install Premiere Pro 26.x or DaVinci Resolve Studio 21.x. You can
-                finish setup now and connect later.
-              </Banner>
+              <Banner kind="warning" title={COPY.firstRun.noTestedHostFound}>
+                {COPY.firstRun.installPremierePro26XOr}</Banner>
             ) : (
               <div className="host-list">
                 {hosts.map((host) => (
@@ -289,16 +278,16 @@ export function FirstRun() {
               </div>
             )}
             {sequence ? (
-              <p className="wizard__meta">Open sequence: {sequence.name}</p>
+              <p className="wizard__meta">{COPY.firstRun.openSequence}{sequence.name}</p>
             ) : (
-              <p className="wizard__meta">No sequence is open yet.</p>
+              <p className="wizard__meta">{COPY.firstRun.noSequenceIsOpenYet}</p>
             )}
           </Card>
         ) : null}
 
         {step === 2 ? (
           <div className="wizard__stack">
-            <Card title="Adobe Premiere Pro" help="The bridge is installed per user; no administrator rights.">
+            <Card title={COPY.firstRun.adobePremierePro} help={COPY.firstRun.theBridgeIsInstalledPerUser}>
               {premiere ? (
                 <div className="setup-block">
                   <div className="setup-block__status">
@@ -308,35 +297,30 @@ export function FirstRun() {
                   {premiere.status === 'needsSetup' ? (
                     <>
                       <p>
-                        Install the panel for this Windows user. Premiere Pro
-                        must be restarted afterwards.
-                      </p>
+                        {COPY.firstRun.installThePanelForThisWindows}</p>
                       <Button
                         variant="primary"
                         loading={installing}
                         onClick={() => void installBridge()}
                       >
                         <MonitorUp size={16} strokeWidth={1.75} aria-hidden="true" />
-                        Install Premiere bridge
-                      </Button>
+                        {COPY.firstRun.installPremiereBridge}</Button>
                     </>
                   ) : (
-                    <Banner kind="success" title="Bridge ready">
-                      {setupInfo.premiereReady || 'Restart Premiere Pro if it was open during setup.'}
+                    <Banner kind="success" title={COPY.firstRun.bridgeReady}>
+                      {setupInfo.premiereReady || COPY.firstRun.restartPremiereProIfItWas}
                     </Banner>
                   )}
                 </div>
               ) : (
                 <Banner kind="info">
-                  Premiere Pro was not found. You can install the bridge later
-                  from Settings.
-                </Banner>
+                  {COPY.firstRun.premiereProWasNotFoundYou}</Banner>
               )}
             </Card>
 
             <Card
-              title="DaVinci Resolve Studio"
-              help="Resolve needs external scripting turned on once."
+              title={COPY.firstRun.daVinciResolveStudio}
+              help={COPY.firstRun.resolveNeedsExternalScriptingTurnedOn}
             >
               {resolve ? (
                 <div className="setup-block">
@@ -345,27 +329,23 @@ export function FirstRun() {
                     <span>{resolve.name} {resolve.version}</span>
                   </div>
                   <p>
-                    In Resolve, open{' '}
+                    {COPY.firstRun.inResolveOpen}{' '}
                     <code className="path-hint">
                       {setupInfo.resolveScripting ||
-                        'Preferences > System > General > External scripting using > Local'}
+                        COPY.firstRun.preferencesSystemGeneralExternalScriptingUsing}
                     </code>{' '}
-                    and choose <strong>Local</strong>. Then check again.
-                  </p>
+                    {COPY.firstRun.andChoose}<strong>{COPY.firstRun.local}</strong>{COPY.firstRun.thenCheckAgain}</p>
                   <Button
                     variant="secondary"
                     loading={checking}
                     onClick={() => void checkResolve()}
                   >
                     <CheckCircle2 size={16} strokeWidth={1.75} aria-hidden="true" />
-                    Re-check Resolve scripting
-                  </Button>
+                    {COPY.firstRun.reCheckResolveScripting}</Button>
                 </div>
               ) : (
                 <Banner kind="info">
-                  DaVinci Resolve Studio was not found. Resolve Free is not
-                  supported in v1.
-                </Banner>
+                  {COPY.firstRun.daVinciResolveStudioWasNotFound}</Banner>
               )}
             </Card>
           </div>
@@ -373,15 +353,15 @@ export function FirstRun() {
 
         {step === 3 ? (
           <Card
-            title="Language models"
-            help="Models are separate downloads with their own licences. Nothing ships in the app."
+            title={COPY.firstRun.languageModels}
+            help={COPY.firstRun.modelsAreSeparateDownloadsWithTheir}
           >
             <SegmentedControl
-              label="Download mode"
+              label={COPY.firstRun.downloadMode}
               value={mode}
               options={[
-                { value: 'auto', label: 'Auto' },
-                { value: 'manual', label: 'Manual' },
+                { value: 'auto', label: COPY.firstRun.auto },
+                { value: 'manual', label: COPY.firstRun.manual },
               ]}
               onChange={setMode}
               disabled={downloading !== null}
@@ -389,7 +369,7 @@ export function FirstRun() {
             <p className="wizard__meta">
               {mode === 'auto'
                 ? `Downloads the recommended packs (${formatBytes(totalBytes)}).`
-                : 'Tick the packs you need; each shows its size.'}
+                : COPY.firstRun.tickThePacksYouNeedEach}
             </p>
             <div className="pack-picker">
               {speechPacks.map((pack) => {
@@ -420,11 +400,11 @@ export function FirstRun() {
                     <span className="pack-picker__meta">
                       {pack.license.name} ·{' '}
                       {sharedRuntime
-                        ? 'shared runtime'
+                        ? COPY.firstRun.sharedRuntime
                         : `${languageCount} ${languageCount === 1 ? 'language' : 'languages'}`}
                     </span>
                     <details className="pack-picker__licence">
-                      <summary>Licence text · {pack.license.name}</summary>
+                      <summary>{COPY.firstRun.licenceText}{pack.license.name}</summary>
                       <p>{pack.license.text}</p>
                       {pack.license.url ? (
                         <a href={pack.license.url} target="_blank" rel="noreferrer">
@@ -438,7 +418,7 @@ export function FirstRun() {
                         value={download.percent}
                       />
                     ) : isInstalled ? (
-                      <span className="status-pill status-pill--success">Installed</span>
+                      <span className="status-pill status-pill--success">{COPY.firstRun.installed}</span>
                     ) : null}
                     {errors[pack.id] ? (
                       <Banner kind="error" title={`${pack.name} failed`}>
@@ -450,10 +430,8 @@ export function FirstRun() {
               })}
             </div>
             {downloading ? (
-              <Banner kind="info" title="Keep this window open">
-                Downloads resume where they stopped after a dropped connection
-                and are checked with SHA-256 before use.
-              </Banner>
+              <Banner kind="info" title={COPY.firstRun.keepThisWindowOpen}>
+                {COPY.firstRun.downloadsResumeWhereTheyStoppedAfter}</Banner>
             ) : null}
           </Card>
         ) : null}
@@ -462,11 +440,9 @@ export function FirstRun() {
           <Card>
             <div className="wizard__welcome">
               <CheckCircle2 size={44} strokeWidth={1.5} aria-hidden="true" />
-              <h2>You are set</h2>
+              <h2>{COPY.firstRun.youAreSet}</h2>
               <p>
-                Open a sequence in your host and choose Silences or Captions
-                from Home. Every run creates a backup first.
-              </p>
+                {COPY.firstRun.openASequenceInYourHost}</p>
             </div>
           </Card>
         ) : null}
@@ -476,24 +452,23 @@ export function FirstRun() {
         <div className="wizard__actions-left">
           {step > 0 && step < 4 ? (
             <Button variant="ghost" onClick={() => setStep(step - 1)}>
-              Back
-            </Button>
+              {COPY.firstRun.back}</Button>
           ) : null}
         </div>
         <div className="wizard__actions-right">
           {step === 0 ? (
             <Button variant="primary" onClick={() => continueFrom(1)}>
-              Continue <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+              {COPY.firstRun.continue}<ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
             </Button>
           ) : null}
           {step === 1 ? (
             <Button variant="primary" onClick={() => continueFrom(2)}>
-              Continue <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+              {COPY.firstRun.continue}<ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
             </Button>
           ) : null}
           {step === 2 ? (
             <Button variant="primary" onClick={() => continueFrom(3)}>
-              Continue <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
+              {COPY.firstRun.continue}<ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" />
             </Button>
           ) : null}
           {step === 3 ? (
@@ -506,16 +481,14 @@ export function FirstRun() {
                   setStep(4);
                 }}
               >
-                Skip for now
-              </Button>
+                {COPY.firstRun.skipForNow}</Button>
               {hasErrors ? (
                 <Button
                   variant="secondary"
                   disabled={downloading !== null}
                   onClick={() => void downloadModels()}
                 >
-                  Retry failed
-                </Button>
+                  {COPY.firstRun.retryFailed}</Button>
               ) : null}
               <Button
                 variant="primary"
@@ -527,17 +500,16 @@ export function FirstRun() {
               >
                 <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
                 {hasErrors
-                  ? 'Continue'
+                  ? COPY.firstRun.continue2
                   : mode === 'auto'
-                    ? 'Download and continue'
-                    : 'Download selected'}
+                    ? COPY.firstRun.downloadAndContinue
+                    : COPY.firstRun.downloadSelected}
               </Button>
             </>
           ) : null}
           {step === 4 ? (
             <Button variant="primary" onClick={() => void finish()}>
-              Open Home
-            </Button>
+              {COPY.firstRun.openHome}</Button>
           ) : null}
         </div>
       </footer>

@@ -12,6 +12,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { AppProvider, useApp } from './app-context';
 import { Logo, Wordmark } from './Brand';
 import { hasTauri } from './bridge';
+import { Toast } from './ui';
 import { FirstRun } from './screens/FirstRun';
 import { Home } from './screens/Home';
 import { Packs } from './screens/Packs';
@@ -148,28 +149,16 @@ function TitleBar() {
   );
 }
 
-function Toast() {
+function ToastHost() {
   const { toast, dismissToast, setToastPaused } = useApp();
   if (!toast) return null;
   return (
-    <div
-      className={`toast toast--${toast.kind}`}
-      role="status"
-      onMouseEnter={() => setToastPaused(true)}
-      onMouseLeave={() => setToastPaused(false)}
-      onFocus={() => setToastPaused(true)}
-      onBlur={() => setToastPaused(false)}
-    >
-      <span>{toast.message}</span>
-      <button
-        type="button"
-        className="toast__close"
-        aria-label="Dismiss notification"
-        onClick={dismissToast}
-      >
-        <X size={16} strokeWidth={1.75} />
-      </button>
-    </div>
+    <Toast
+      kind={toast.kind}
+      message={toast.message}
+      onClose={dismissToast}
+      onPauseChange={setToastPaused}
+    />
   );
 }
 
@@ -235,7 +224,7 @@ function Shell() {
       <div className="app-body">
         <ScreenHost />
       </div>
-      <Toast />
+      <ToastHost />
       <span className="app-version" aria-hidden="true">
         v0.1
       </span>

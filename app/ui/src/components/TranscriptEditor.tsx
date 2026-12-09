@@ -15,6 +15,7 @@ import {
   Toggle,
 } from '../ui';
 import { CaptionPreview } from './CaptionPreview';
+import { COPY } from '../strings';
 
 export interface TranscriptEditorProps {
   open: boolean;
@@ -143,7 +144,7 @@ export function TranscriptEditor({
   };
 
   const requestClose = () => {
-    if (dirty && !window.confirm('Discard the unsaved transcript changes?')) return;
+    if (dirty && !window.confirm(COPY.transcriptEditor.discardTheUnsavedTranscriptChanges)) return;
     if (session.current) {
       void bridge().editorClose(session.current);
       session.current = null;
@@ -240,33 +241,31 @@ export function TranscriptEditor({
   return (
     <Modal
       open={open}
-      title="Transcript editor"
+      title={COPY.transcriptEditor.transcriptEditor}
       width="large"
       onRequestClose={requestClose}
       footer={
         <>
           <Button variant="ghost" onClick={requestClose}>
-            Cancel
-          </Button>
+            {COPY.transcriptEditor.cancel}</Button>
           <Button variant="primary" disabled={busy} onClick={() => void save()}>
-            Save
-          </Button>
+            {COPY.transcriptEditor.save}</Button>
         </>
       }
     >
       {error ? (
-        <Banner kind="error" title="The edit did not apply">
+        <Banner kind="error" title={COPY.transcriptEditor.theEditDidNotApply}>
           {error}
         </Banner>
       ) : null}
       <div className="transcript-toolbar">
-        <TextField label="Rename" value={name} onChange={(value) => {
+        <TextField label={COPY.transcriptEditor.rename} value={name} onChange={(value) => {
           setName(value);
           setDirty(true);
         }} />
         <div className="transcript-toolbar__find">
-          <TextField label="Find" value={query} onChange={setQuery} />
-          <TextField label="Replace" value={replacement} onChange={setReplacement} />
+          <TextField label={COPY.transcriptEditor.find} value={query} onChange={setQuery} />
+          <TextField label={COPY.transcriptEditor.replace} value={replacement} onChange={setReplacement} />
           <Button
             variant="secondary"
             disabled={busy || !query}
@@ -279,65 +278,56 @@ export function TranscriptEditor({
               })
             }
           >
-            Replace
-          </Button>
-          <Toggle label="Match case" checked={matchCase} onChange={setMatchCase} />
+            {COPY.transcriptEditor.replace}</Button>
+          <Toggle label={COPY.transcriptEditor.matchCase} checked={matchCase} onChange={setMatchCase} />
         </div>
         <div className="transcript-toolbar__actions">
           <Button variant="ghost" onClick={() => void copyTranscript()}>
             <Copy size={16} strokeWidth={1.75} aria-hidden="true" />
-            Copy transcript
-          </Button>
+            {COPY.transcriptEditor.copyTranscript}</Button>
           <Button variant="ghost" disabled={busy} onClick={() => void run({ kind: 'removePunctuation' })}>
-            Remove punctuation
-          </Button>
+            {COPY.transcriptEditor.removePunctuation}</Button>
           <Button variant="ghost" disabled={busy || !canUndo} onClick={() => void run({ kind: 'undo' })}>
             <Undo2 size={16} strokeWidth={1.75} aria-hidden="true" />
-            Undo
-          </Button>
+            {COPY.transcriptEditor.undo}</Button>
           <Button variant="ghost" disabled={busy || !canRedo} onClick={() => void run({ kind: 'redo' })}>
             <Redo2 size={16} strokeWidth={1.75} aria-hidden="true" />
-            Redo
-          </Button>
+            {COPY.transcriptEditor.redo}</Button>
           <Button variant="ghost" onClick={() => void exportSrt()}>
             <Download size={16} strokeWidth={1.75} aria-hidden="true" />
-            Export SRT
-          </Button>
+            {COPY.transcriptEditor.exportSRT}</Button>
         </div>
         <div className="transcript-toolbar__split">
-          <TextField label="Split chunks at characters" value={characters} onChange={setCharacters} />
+          <TextField label={COPY.transcriptEditor.splitChunksAtCharacters} value={characters} onChange={setCharacters} />
           <Button
             variant="secondary"
             disabled={busy}
             onClick={() => void run({ kind: 'splitByCharacters', characters })}
           >
             <Scissors size={16} strokeWidth={1.75} aria-hidden="true" />
-            Split chunks
-          </Button>
-          <NumberField label="Merge gap up to" value={mergeGap} min={0} max={2000} unit="ms" onValueChange={setMergeGap} />
+            {COPY.transcriptEditor.splitChunks}</Button>
+          <NumberField label={COPY.transcriptEditor.mergeGapUpTo} value={mergeGap} min={0} max={2000} unit="ms" onValueChange={setMergeGap} />
           <Button
             variant="secondary"
             disabled={busy}
             onClick={() => void run({ kind: 'mergeNearby', gapMs: mergeGap })}
           >
-            Merge nearby
-          </Button>
+            {COPY.transcriptEditor.mergeNearby}</Button>
         </div>
         {note ? <span className="flow-meta">{note}</span> : null}
       </div>
 
       {working.chunks.length > PAGE_SIZE ? (
-        <div className="flow-row" aria-label="Transcript pages">
+        <div className="flow-row" aria-label={COPY.transcriptEditor.transcriptPages}>
           <Button
             variant="ghost"
             disabled={page === 0}
             onClick={() => setPage((current) => Math.max(0, current - 1))}
           >
-            Previous page
-          </Button>
+            {COPY.transcriptEditor.previousPage}</Button>
           <span className="flow-meta">
-            Chunks {page * PAGE_SIZE + 1} to{' '}
-            {Math.min(working.chunks.length, (page + 1) * PAGE_SIZE)} of{' '}
+            {COPY.transcriptEditor.chunks}{page * PAGE_SIZE + 1} {COPY.transcriptEditor.to}{' '}
+            {Math.min(working.chunks.length, (page + 1) * PAGE_SIZE)} {COPY.transcriptEditor.of}{' '}
             {working.chunks.length}
           </span>
           <Button
@@ -347,8 +337,7 @@ export function TranscriptEditor({
               setPage((current) => Math.min(pageCount - 1, current + 1))
             }
           >
-            Next page
-          </Button>
+            {COPY.transcriptEditor.nextPage}</Button>
         </div>
       ) : null}
 
@@ -362,7 +351,7 @@ export function TranscriptEditor({
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={chunk.hidden ? 'Show chunk' : 'Hide chunk'}
+                  aria-label={chunk.hidden ? COPY.transcriptEditor.showChunk : COPY.transcriptEditor.hideChunk}
                   disabled={busy}
                   onClick={() => void run({ kind: 'setHidden', chunkId: chunk.id, hidden: !chunk.hidden })}
                 >
@@ -371,7 +360,7 @@ export function TranscriptEditor({
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label={chunk.locked ? 'Unlock chunk' : 'Lock chunk'}
+                  aria-label={chunk.locked ? COPY.transcriptEditor.unlockChunk : COPY.transcriptEditor.lockChunk}
                   disabled={busy}
                   onClick={() => void run({ kind: 'setLocked', chunkId: chunk.id, locked: !chunk.locked })}
                 >
@@ -382,13 +371,12 @@ export function TranscriptEditor({
                   )}
                 </button>
                 <span className="flow-meta">
-                  {Math.round((chunk.words[0]?.startMs ?? 0))} ms · {chunk.words.length} words
-                  {chunk.locked ? ' · locked' : ''}
+                  {Math.round((chunk.words[0]?.startMs ?? 0))} {COPY.transcriptEditor.ms}{chunk.words.length} {COPY.transcriptEditor.words}{chunk.locked ? COPY.transcriptEditor.locked : ''}
                 </span>
                 <button
                   type="button"
                   className="icon-button"
-                  aria-label="Delete chunk"
+                  aria-label={COPY.transcriptEditor.deleteChunk}
                   disabled={busy}
                   onClick={() => void run({ kind: 'deleteChunk', chunkId: chunk.id })}
                 >
@@ -403,7 +391,7 @@ export function TranscriptEditor({
                         type="button"
                         className="transcript-editor__split"
                         aria-label={`Split before ${word.text}`}
-                        title="Split chunk here"
+                        title={COPY.transcriptEditor.splitChunkHere}
                         disabled={busy}
                         onClick={() => void run({ kind: 'split', chunkId: chunk.id, wordIndex: index })}
                       >
@@ -415,7 +403,7 @@ export function TranscriptEditor({
                       items={[
                         {
                           id: 'add-before',
-                          label: 'Add word before',
+                          label: COPY.transcriptEditor.addWordBefore,
                           disabled: busy || gapBefore(chunk.id, index) <= 0,
                           onSelect: () => {
                             setSelected({ chunkId: chunk.id, index });
@@ -424,7 +412,7 @@ export function TranscriptEditor({
                         },
                         {
                           id: 'add-after',
-                          label: 'Add word after',
+                          label: COPY.transcriptEditor.addWordAfter,
                           onSelect: () => {
                             setSelected({ chunkId: chunk.id, index: index + 1 });
                             void run({ kind: 'addWord', chunkId: chunk.id, index: index + 1, text: 'new' });
@@ -432,7 +420,7 @@ export function TranscriptEditor({
                         },
                         {
                           id: 'remove',
-                          label: 'Remove word',
+                          label: COPY.transcriptEditor.removeWord,
                           onSelect: () => {
                             setSelected(null);
                             void run({ kind: 'removeWord', chunkId: chunk.id, index });
@@ -453,7 +441,7 @@ export function TranscriptEditor({
                           setEditing(null);
                         }}
                         onCancel={() => setEditing(null)}
-                        title="Double-click to edit, right-click for actions"
+                        title={COPY.transcriptEditor.doubleClickToEditRightClick}
                       />
                     </ContextMenu>
                   </span>
@@ -463,7 +451,7 @@ export function TranscriptEditor({
                     type="button"
                     className="transcript-editor__join"
                     aria-label={`Join ${chunk.id} with the next chunk`}
-                    title="Join chunks"
+                    title={COPY.transcriptEditor.joinChunks}
                     disabled={busy}
                     onClick={() =>
                       void run({
@@ -496,8 +484,7 @@ export function TranscriptEditor({
             <div className="transcript-selected">
               <strong>{selectedWord.text}</strong>
               <span>
-                {selectedWord.startMs}-{selectedWord.endMs} ms
-                {selectedWord.estimated ? ' · estimated' : ''}
+                {selectedWord.startMs}-{selectedWord.endMs} {COPY.transcriptEditor.ms2}{selectedWord.estimated ? COPY.transcriptEditor.estimated : ''}
               </span>
               <div className="flow-row">
                 <Button
@@ -505,8 +492,8 @@ export function TranscriptEditor({
                   disabled={busy || !canAddBeforeSelected}
                   title={
                     canAddBeforeSelected
-                      ? 'Insert a word before this one'
-                      : 'There is no timing gap before this word'
+                      ? COPY.transcriptEditor.insertAWordBeforeThisOne
+                      : COPY.transcriptEditor.thereIsNoTimingGapBefore
                   }
                   onClick={() => {
                     const target = selected!;
@@ -514,8 +501,7 @@ export function TranscriptEditor({
                     void run({ kind: 'addWord', chunkId: target.chunkId, index: target.index, text: 'new' });
                   }}
                 >
-                  Add before
-                </Button>
+                  {COPY.transcriptEditor.addBefore}</Button>
                 <Button
                   variant="ghost"
                   disabled={busy}
@@ -525,8 +511,7 @@ export function TranscriptEditor({
                     void run({ kind: 'addWord', chunkId: target.chunkId, index: target.index + 1, text: 'new' });
                   }}
                 >
-                  Add after
-                </Button>
+                  {COPY.transcriptEditor.addAfter}</Button>
                 <Button
                   variant="danger"
                   disabled={busy}
@@ -536,15 +521,13 @@ export function TranscriptEditor({
                     void run({ kind: 'removeWord', chunkId: target.chunkId, index: target.index });
                   }}
                 >
-                  Remove
-                </Button>
+                  {COPY.transcriptEditor.remove}</Button>
                 <Button variant="secondary" disabled={busy} onClick={() => setEditing(selected)}>
-                  Edit
-                </Button>
+                  {COPY.transcriptEditor.edit}</Button>
               </div>
             </div>
           ) : (
-            <p className="flow-meta">Select a word to preview its chunk.</p>
+            <p className="flow-meta">{COPY.transcriptEditor.selectAWordToPreviewIts}</p>
           )}
         </aside>
       </div>

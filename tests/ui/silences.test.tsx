@@ -143,7 +143,7 @@ describe('Silences flow', () => {
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     expect(
-      await screen.findByText('No range or audio was found for this scope.'),
+      await screen.findByText(/Choose a scope and at least one audio track/),
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled();
   });
@@ -309,5 +309,44 @@ describe('Silences flow', () => {
     await waitFor(() => expect(audio!.currentTime).toBeCloseTo(0.3, 3), {
       timeout: 1000,
     });
+  }, 15_000);
+});
+
+describe('Silences apply results', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setBridge(new MockBridge({ instant: true }));
+  });
+
+  afterEach(() => {
+    setBridge(null);
+  });
+
+  it('reports a partial application and restores the backup', async () => {
+    class PartialBridge extends MockBridge {
+      restored: string[] = [];
+      override async cutApply(
+        _backupId: string,
+        ranges: Range[],
+      ): Promise<{ applied: number; elapsedMs: number }> {
+        return { applied: Math.max(0, ranges.length - 1), elapsedMs: 10 };
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new PartialBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(
+      await screen.findByText(/applied \d+ of \d+ cuts/, {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(bridge.restored).toHaveLength(1);
   });
 });

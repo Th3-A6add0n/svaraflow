@@ -8,6 +8,8 @@ import {
 } from 'react';
 import { AlertTriangle, CheckCircle2, Info, X, XCircle } from 'lucide-react';
 
+import { COPY } from '../strings';
+
 export interface ModalProps {
   open: boolean;
   title: string;
@@ -98,8 +100,8 @@ export function Modal({
           <button
             type="button"
             className="icon-button"
-            aria-label="Close dialog"
-            title="Close dialog"
+            aria-label={COPY.ui.closeDialog}
+            title={COPY.ui.closeDialog}
             onClick={onRequestClose}
           >
             <X size={18} strokeWidth={1.75} />
@@ -148,18 +150,27 @@ export interface ToastProps {
   kind: ToastKind;
   message: string;
   onClose: () => void;
+  onPauseChange?: (paused: boolean) => void;
 }
 
-export function Toast({ kind, message, onClose }: ToastProps) {
+export function Toast({ kind, message, onClose, onPauseChange }: ToastProps) {
   const Icon = bannerIcons[kind];
   return (
-    <div className={`toast toast--${kind}`} role="status" aria-live="polite">
+    <div
+      className={`toast toast--${kind}`}
+      role={kind === 'error' ? 'alert' : 'status'}
+      aria-live={kind === 'error' ? 'assertive' : 'polite'}
+      onMouseEnter={() => onPauseChange?.(true)}
+      onMouseLeave={() => onPauseChange?.(false)}
+      onFocus={() => onPauseChange?.(true)}
+      onBlur={() => onPauseChange?.(false)}
+    >
       <Icon size={18} strokeWidth={1.75} aria-hidden="true" />
       <span>{message}</span>
       <button
         type="button"
         className="toast__close"
-        aria-label="Dismiss notification"
+        aria-label={COPY.ui.dismissNotification}
         onClick={onClose}
       >
         <X size={16} strokeWidth={1.75} />
