@@ -1,6 +1,6 @@
 //! Host table validation and discovery contract tests.
 
-use core_host::{detect_hosts, HostStatus, HostsConfig};
+use core_host::{detect_hosts, HostInstaller, HostStatus, HostsConfig, MockInstaller};
 
 const HOSTS_JSON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -67,6 +67,25 @@ fn detection_never_errors_and_returns_classified_hosts() {
         ));
         assert!(!host.version.is_empty());
     }
+}
+
+#[test]
+fn setup_hint_comes_from_the_host_table() {
+    let config = HostsConfig::from_json(HOSTS_JSON).expect("hosts.json");
+    let info = config.setup_info();
+    assert!(info.resolve_scripting.contains("External scripting using"));
+    assert!(info.premiere_ready.contains("Restart Premiere"));
+}
+
+#[test]
+fn mock_installer_tracks_setup_state() {
+    let installer = MockInstaller::new();
+    assert!(!installer.premiere_installed());
+    assert!(!installer.resolve_scripting_checked());
+    installer.install_premiere_bridge().expect("install");
+    assert!(installer.premiere_installed());
+    assert!(installer.check_resolve_scripting().expect("check"));
+    assert!(installer.resolve_scripting_checked());
 }
 
 #[test]

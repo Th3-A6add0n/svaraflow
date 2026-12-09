@@ -1,18 +1,20 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
-  Captions,
   Minus,
   Pin,
   PinOff,
   Settings as SettingsIcon,
   X,
-  AudioLines,
 } from 'lucide-react';
 
 import { AppProvider, useApp } from './app-context';
 import { Logo, Wordmark } from './Brand';
 import { hasTauri } from './bridge';
+import { FirstRun } from './screens/FirstRun';
+import { Home } from './screens/Home';
+import { Packs } from './screens/Packs';
+import { Settings } from './screens/Settings';
 
 function useWindowControls() {
   const [pinned, setPinned] = useState(false);
@@ -161,65 +163,6 @@ function Toast() {
   );
 }
 
-function HomePlaceholder() {
-  const { navigate, notify, sequence } = useApp();
-  return (
-    <main className="content">
-      <section className="home-hero">
-        <Logo size={96} className="home-hero__logo" />
-        <div>
-          <h1 className="page-title">What are we fixing today?</h1>
-          <p className="page-subtitle">
-            Work directly on {sequence?.name ? `“${sequence.name}”` : 'your timeline'}.
-            Everything runs on this machine.
-          </p>
-        </div>
-      </section>
-      <div className="home-cards">
-        <button
-          type="button"
-          className="home-card"
-          onClick={() => navigate('silences-sections')}
-        >
-          <span className="home-card__icon">
-            <AudioLines size={28} strokeWidth={1.75} />
-          </span>
-          <span className="home-card__title">Silences</span>
-          <span className="home-card__copy">
-            Remove quiet gaps and keep the conversation moving.
-          </span>
-          <span className="home-card__action">Open Silences</span>
-        </button>
-        <button
-          type="button"
-          className="home-card"
-          onClick={() => navigate('captions-sections')}
-        >
-          <span className="home-card__icon">
-            <Captions size={28} strokeWidth={1.75} />
-          </span>
-          <span className="home-card__title">Captions</span>
-          <span className="home-card__copy">
-            Word-by-word captions in the rhythm of the speaker.
-          </span>
-          <span className="home-card__action">Open Captions</span>
-        </button>
-      </div>
-      <div className="home-foot">
-        <button
-          type="button"
-          className="text-button"
-          onClick={() => {
-            notify('The first-run wizard arrives with the next milestone.', 'info');
-          }}
-        >
-          Run the first-run setup again
-        </button>
-      </div>
-    </main>
-  );
-}
-
 function Placeholder({ title }: { title: string }) {
   return (
     <main className="content">
@@ -233,13 +176,13 @@ function ScreenHost() {
   const { screen } = useApp();
   switch (screen) {
     case 'home':
-      return <HomePlaceholder />;
+      return <Home />;
     case 'settings':
-      return <Placeholder title="Settings" />;
+      return <Settings />;
     case 'first-run':
-      return <Placeholder title="Welcome" />;
+      return <FirstRun />;
     case 'packs':
-      return <Placeholder title="Language packs" />;
+      return <Packs />;
     case 'silences-sections':
       return <Placeholder title="Silences · Sections" />;
     case 'silences-settings':
@@ -257,7 +200,7 @@ function ScreenHost() {
     case 'gallery':
       return <Placeholder title="Component gallery" />;
     default:
-      return <HomePlaceholder />;
+      return <Home />;
   }
 }
 

@@ -26,6 +26,9 @@ pub struct HostRule {
     pub tested_versions: Vec<String>,
     /// Oldest major version still allowed with a warning.
     pub min_supported_major: u32,
+    /// Optional setup hint, kept here so T4 can correct it without code changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_hint: Option<String>,
     /// Note shown next to the status.
     #[serde(default)]
     pub note: String,
@@ -47,6 +50,8 @@ pub struct HostsConfig {
 pub enum HostStatus {
     /// Fully tested version.
     Ready,
+    /// Installed but the bridge or scripting setting needs setup.
+    NeedsSetup,
     /// Allowed version that is not tested.
     Untested,
     /// Older than the supported floor.
@@ -67,6 +72,27 @@ pub struct DetectedHost {
     pub status: HostStatus,
     /// Rule note.
     pub note: String,
+}
+
+/// Setup instructions that come from the host table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupInfo {
+    /// Text shown when the Premiere bridge is installed.
+    pub premiere_ready: String,
+    /// Path to the Resolve external-scripting preference.
+    pub resolve_scripting: String,
+}
+
+impl Default for SetupInfo {
+    fn default() -> Self {
+        Self {
+            premiere_ready: "Restart Premiere Pro after the bridge is installed.".to_string(),
+            resolve_scripting:
+                "Resolve > Preferences > System > General > External scripting using > Local"
+                    .to_string(),
+        }
+    }
 }
 
 impl HostsConfig {
@@ -130,6 +156,20 @@ impl HostsConfig {
             return Some(HostStatus::Untested);
         }
         Some(HostStatus::Unsupported)
+    }
+
+    /// Setup instructions from the table, with safe defaults for missing hints.
+    pub fn setup_info(&self) -> SetupInfo {
+        let mut info = SetupInfo::default();
+        if let Some(hint) = self
+            .rule("resolve")
+            .and_then(|rule| rule.setup_hint.as_deref())
+        {
+            if !hint.trim().is_empty() {
+                info.resolve_scripting = hint.to_string();
+            }
+        }
+        info
     }
 }
 

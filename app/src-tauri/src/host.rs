@@ -9,6 +9,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
+use core_host::HostInstaller;
+
 use crate::commands::{AppError, AppState};
 
 /// Connection state shown in the title bar.
@@ -58,8 +60,43 @@ fn bridge_error(error: core_host::Error) -> AppError {
 
 /// Detect installed hosts and their readiness.
 #[tauri::command]
-pub fn detect_hosts() -> Result<Vec<core_host::DetectedHost>, AppError> {
-    core_host::detect_hosts(&hosts_config()).map_err(bridge_error)
+pub fn detect_hosts(state: State<'_, AppState>) -> Result<Vec<core_host::DetectedHost>, AppError> {
+    let mut hosts = core_host::detect_hosts(&hosts_config()).map_err(bridge_error)?;
+    for host in &mut hosts {
+        let setup_missing = if host.id == "premiere" {
+            !state.installer.premiere_installed()
+        } else {
+            !state.installer.resolve_scripting_checked()
+        };
+        if setup_missing {
+            host.status = core_host::HostStatus::NeedsSetup;
+        }
+    }
+    Ok(hosts)
+}
+
+/// Setup instructions from the host table.
+#[tauri::command]
+pub fn host_setup_info() -> core_host::SetupInfo {
+    hosts_config().setup_info()
+}
+
+/// Install the Premiere bridge for the current user (mock until T7).
+#[tauri::command]
+pub fn install_premiere_bridge(state: State<'_, AppState>) -> Result<(), AppError> {
+    state
+        .installer
+        .install_premiere_bridge()
+        .map_err(bridge_error)
+}
+
+/// Check Resolve external scripting (mock until T7).
+#[tauri::command]
+pub fn check_resolve_scripting(state: State<'_, AppState>) -> Result<bool, AppError> {
+    state
+        .installer
+        .check_resolve_scripting()
+        .map_err(bridge_error)
 }
 
 /// Current bridge connection state.

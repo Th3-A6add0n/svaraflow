@@ -11,6 +11,7 @@
 mod adapter;
 mod error;
 mod hosts;
+mod installer;
 mod protocol;
 mod security;
 mod server;
@@ -19,8 +20,9 @@ pub use adapter::{HostAdapter, RemoteHost};
 pub use error::{Error, Result};
 pub use hosts::{
     detect_hosts, detect_installed, DetectedHost, HostRule, HostStatus, HostsConfig, InstalledApp,
-    HOSTS_SCHEMA_VERSION,
+    SetupInfo, HOSTS_SCHEMA_VERSION,
 };
+pub use installer::{HostInstaller, MockInstaller};
 pub use protocol::{
     version_major, ApplyReport, AudioMap, AudioTrack, BackupInfo, CaptionChunk, CaptionPlan,
     CaptionWord, ClipSpec, Envelope, ErrorPayload, Hello, HelloInfo, HostError, ProgressEvent,

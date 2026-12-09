@@ -132,6 +132,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.dataset.reduceMotion = reduceMotion ? 'true' : 'false';
   }, [reduceMotion]);
 
+  useEffect(() => {
+    if (settings && !settings.firstRunComplete && screen === 'home') {
+      setScreen('first-run');
+    }
+  }, [settings, screen]);
+
   const saveSettings = useCallback(async (next: Settings) => {
     await bridge().settingsSave(next);
     setSettings(next);
