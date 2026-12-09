@@ -84,33 +84,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev
-      - name: Extract the Linux window icon from the committed ICO
-        # Tauri codegen expects icons/icon.png on Linux while the shipped
-        # branding only carries the ICO. Extracted here so the shipping tree
-        # stays untouched until the Tauri CLI generates the icon set in T3.
-        run: |
-          python - <<'PY'
-          import struct
-          from pathlib import Path
-
-          ico = Path("app/src-tauri/icons/icon.ico").read_bytes()
-          count = struct.unpack_from("<H", ico, 4)[0]
-          for index in range(count):
-              width, height, _, _, _, bits, size, offset = struct.unpack_from(
-                  "<BBBBHHII", ico, 6 + 16 * index
-              )
-              if bits == 32 and width == 0 and height == 0:
-                  Path("app/src-tauri/icons/icon.png").write_bytes(
-                      ico[offset : offset + size]
-                  )
-                  break
-          else:
-              raise SystemExit("no PNG-compressed 256 px entry in icon.ico")
-          PY
       - name: Tauri shell format
         run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
       - name: Tauri shell clippy
         run: cargo clippy --manifest-path app/src-tauri/Cargo.toml --all-targets -- -D warnings
+      - name: Tauri shell tests
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml
       - name: Tauri shell build
         run: cargo build --manifest-path app/src-tauri/Cargo.toml
 
@@ -141,6 +120,8 @@ jobs:
         run: npm ci
       - name: Build UI
         run: npm run build
+      - name: Tauri shell tests
+        run: cargo test --manifest-path app/src-tauri/Cargo.toml
       - name: Build Tauri shell
         run: cargo build --manifest-path app/src-tauri/Cargo.toml
 

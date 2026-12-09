@@ -14,6 +14,16 @@
     "dev": "npm run dev --workspace @svaraflow/ui",
     "build": "npm run build --workspace @svaraflow/ui",
     "preview": "npm run preview --workspace @svaraflow/ui",
-    "typecheck": "npm run typecheck --workspace @svaraflow/ui"
+    "typecheck": "npm run typecheck --workspace @svaraflow/ui",
+    "test": "npm test --workspace @svaraflow/ui",
+    "test:visual": "playwright test --config tests/ui/playwright.config.ts",
+    "gallery": "npm run dev --workspace @svaraflow/ui -- --open /gallery",
+    "tauri": "tauri",
+    "app:dev": "tauri dev --config app/src-tauri/tauri.conf.json",
+    "app:build": "tauri build --config app/src-tauri/tauri.conf.json --no-bundle"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.56.0",
+    "@tauri-apps/cli": "^2.9.0"
   }
 }

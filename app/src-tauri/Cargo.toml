@@ -7,7 +7,7 @@ authors = ["Th3 A6add0n"]
 description = "SvaraFlow desktop shell (Tauri 2)."
 
 # The shell embeds the built UI. It is its own workspace so that
-# `cargo build --workspace` (the five core crates) never depends on the UI build.
+# `cargo build --workspace` (the six core crates) never depends on the UI build.
 [workspace]
 
 [lib]
@@ -19,3 +19,8 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+core-audio = { path = "../../crates/core-audio" }
+core-captions = { path = "../../crates/core-captions" }
+core-stt = { path = "../../crates/core-stt" }
