@@ -594,7 +594,7 @@
   position: fixed;
   right: var(--space-24);
   top: calc(48px + var(--space-12));
-  z-index: 50;
+  z-index: 35;
   display: flex;
   align-items: center;
   gap: var(--space-12);
