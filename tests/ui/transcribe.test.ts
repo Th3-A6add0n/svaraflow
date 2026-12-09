@@ -50,4 +50,3 @@ describe('Transcription command layer', () => {
     });
   });
 });
-

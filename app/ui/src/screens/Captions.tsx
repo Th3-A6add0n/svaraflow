@@ -1437,8 +1437,3 @@ function CaptionsSettings() {
     </main>
   );
 }
-
-
-
-
-

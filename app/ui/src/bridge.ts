@@ -1427,4 +1427,3 @@ export function defaultStyle(): CaptionStyle {
     (captionPresets as PresetDocuments['captions']).presets[0].value,
   );
 }
-
