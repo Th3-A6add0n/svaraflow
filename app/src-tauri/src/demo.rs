@@ -67,11 +67,6 @@ impl DemoHost {
         path.is_file().then(|| Arc::new(Self::new(path)))
     }
 
-    /// Demo file path.
-    pub fn audio_path(&self) -> &std::path::Path {
-        &self.audio_path
-    }
-
     /// Duration of the demo media, decoded once.
     pub fn duration_ms(&self) -> u64 {
         if let Ok(cache) = self.duration_ms.lock() {

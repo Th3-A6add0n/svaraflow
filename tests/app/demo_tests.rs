@@ -49,7 +49,10 @@ fn demo_sequence_scope_and_audio_map_use_the_file() {
     let map = host.audio_map(&["A1".to_string()]);
     assert_eq!(map.duration_ms, 2000);
     assert_eq!(map.clips.len(), 1);
-    assert_eq!(map.clips[0].path, host.audio_path().display().to_string());
+    assert_eq!(
+        map.clips[0].path,
+        dir.join("demo.wav").display().to_string()
+    );
     assert_eq!(map.clips[0].src_out_ms, 2000);
     assert_eq!(map.clips[0].timeline_start_ms, 0);
     assert_eq!(map.clips[0].speed, 1.0);
