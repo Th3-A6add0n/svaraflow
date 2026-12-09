@@ -285,6 +285,21 @@ pub(crate) fn mix_cached(
     Ok(mixed)
 }
 
+/// Waveform transform used by `waveform_map`; state-free so tests call the
+/// same code as the command.
+pub(crate) fn waveform_map_from_pcm(pcm: &[f32], window_ms: u32) -> WaveformData {
+    waveform_data(pcm, window_ms.clamp(5, 200))
+}
+
+/// Silence transform used by `analyze_silence_map`; state-free so tests call
+/// the same code as the command.
+pub(crate) fn analyze_silence_map_from_pcm(
+    pcm: &[f32],
+    settings: &core_audio::SilenceSettings,
+) -> Result<core_audio::SilenceResult, AppError> {
+    core_audio::analyze(pcm, settings).map_err(audio_error)
+}
+
 /// Waveform for the selected clip map and range.
 #[tauri::command]
 pub async fn waveform_map(
@@ -294,7 +309,7 @@ pub async fn waveform_map(
     window_ms: u32,
 ) -> Result<WaveformData, AppError> {
     let pcm = mixed_pcm(&state, clips, range).await?;
-    Ok(waveform_data(&pcm, window_ms.clamp(5, 200)))
+    Ok(waveform_map_from_pcm(&pcm, window_ms))
 }
 
 /// Analyse silences in the selected clip map and range.
@@ -306,7 +321,7 @@ pub async fn analyze_silence_map(
     settings: core_audio::SilenceSettings,
 ) -> Result<core_audio::SilenceResult, AppError> {
     let pcm = mixed_pcm(&state, clips, range).await?;
-    core_audio::analyze(&pcm, &settings).map_err(audio_error)
+    analyze_silence_map_from_pcm(&pcm, &settings)
 }
 
 fn cache_key(path: &Path) -> String {

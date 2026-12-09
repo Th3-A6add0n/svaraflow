@@ -85,6 +85,28 @@ describe('Tauri command names and arguments', () => {
     expect(unlisten).toHaveBeenCalledOnce();
   });
 
+  it('unlistens when a transcription rejects', async () => {
+    const bridge = new TauriBridge();
+    const unlisten = vi.fn();
+    listenMock.mockResolvedValue(() => unlisten());
+    invokeMock.mockRejectedValueOnce(new Error('offline') as never);
+    await expect(
+      bridge.transcribe(
+        {
+          audioPath: 'a.wav',
+          language: 'hinglish',
+          packId: 'hinglish',
+          sequenceId: 'seq',
+          sequenceName: 'Episode',
+          jobId: 'job-8',
+          createdAt: '2026-12-09T00:00:00Z',
+        },
+        { onProgress: () => undefined },
+      ),
+    ).rejects.toThrow('offline');
+    expect(unlisten).toHaveBeenCalledOnce();
+  });
+
   it('sends all fifteen editor variants on the wire', async () => {
     const bridge = new TauriBridge();
     const commands: EditorCommand[] = [

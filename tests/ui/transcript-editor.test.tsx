@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TranscriptEditor } from '../../app/ui/src/components/TranscriptEditor';
 import { defaultStyle, setBridge } from '../../app/ui/src/bridge';
 import { MockBridge } from './mock-bridge';
-import type { Transcript } from '../../app/ui/src/types';
+import type { EditorCommand, Transcript } from '../../app/ui/src/types';
 
 beforeEach(() => {
   setBridge(new MockBridge({ instant: true }));
@@ -194,6 +194,15 @@ describe('Transcript editor', () => {
   });
 
   it('cancels a word edit with Escape without an undo step', async () => {
+    class SpyBridge extends MockBridge {
+      applied: EditorCommand[] = [];
+      override async editorApply(sessionId: string, command: EditorCommand) {
+        this.applied.push(command);
+        return super.editorApply(sessionId, command);
+      }
+    }
+    const bridge = new SpyBridge({ instant: true });
+    setBridge(bridge);
     const { user } = renderEditor();
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     fireEvent.doubleClick(within(dialog).getByRole('button', { name: 'aaj' }));
@@ -204,6 +213,7 @@ describe('Transcript editor', () => {
     expect(within(dialog).getByRole('button', { name: 'aaj' })).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: 'changed' })).not.toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: 'Undo' })).toBeDisabled();
+    expect(bridge.applied).toEqual([]);
   });
 
   it('disables Save while an asynchronous save is in flight', async () => {

@@ -444,15 +444,53 @@ fn the_app_command_mapping_matches_the_shared_parity_fixture() {
         serde_json::from_value(value["transcript"].clone()).expect("transcript");
     let commands: Vec<EditorCommand> =
         serde_json::from_value(value["commands"].clone()).expect("commands");
-    let expected: Vec<usize> =
-        serde_json::from_value(value["expected"]["changed"].clone()).expect("changed");
+    let expected = &value["expected"];
+    let chunk_ids: Vec<String> =
+        serde_json::from_value(expected["chunkIds"].clone()).expect("chunk ids");
+    let hidden: Vec<bool> = serde_json::from_value(expected["hidden"].clone()).expect("hidden");
+    let locked: Vec<bool> = serde_json::from_value(expected["locked"].clone()).expect("locked");
+    let expected_changed: Vec<usize> =
+        serde_json::from_value(expected["changed"].clone()).expect("changed");
+    let undo_len: usize = serde_json::from_value(expected["undoLen"].clone()).expect("undo len");
+    let can_undo: bool = serde_json::from_value(expected["canUndo"].clone()).expect("can undo");
+    let can_redo: bool = serde_json::from_value(expected["canRedo"].clone()).expect("can redo");
+    let edited_text: String =
+        serde_json::from_value(expected["editedText"].clone()).expect("edited text");
     let store = EditorStore::new();
-    let view = open_session(&store, transcript).expect("open");
+    let mut view = open_session(&store, transcript).expect("open");
     let mut changed = Vec::new();
     for command in commands {
-        let next = apply_session(&store, &view.session_id, command).expect("apply");
-        changed.push(next.changed);
+        view = apply_session(&store, &view.session_id, command).expect("apply");
+        changed.push(view.changed);
     }
-    assert_eq!(changed, expected);
+    assert_eq!(changed, expected_changed);
+    assert_eq!(
+        view.transcript
+            .chunks
+            .iter()
+            .map(|chunk| chunk.id.clone())
+            .collect::<Vec<_>>(),
+        chunk_ids
+    );
+    assert_eq!(
+        view.transcript
+            .chunks
+            .iter()
+            .map(|chunk| chunk.hidden)
+            .collect::<Vec<_>>(),
+        hidden
+    );
+    assert_eq!(
+        view.transcript
+            .chunks
+            .iter()
+            .map(|chunk| chunk.locked)
+            .collect::<Vec<_>>(),
+        locked
+    );
+    assert_eq!(view.undo_len, undo_len);
+    assert_eq!(view.can_undo, can_undo);
+    assert_eq!(view.can_redo, can_redo);
+    assert_eq!(view.transcript.chunks[1].words[0].text, edited_text);
     close_session(&store, &view.session_id).expect("close");
 }

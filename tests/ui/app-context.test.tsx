@@ -8,10 +8,28 @@ import type { HostConnection } from '../../app/ui/src/types';
 import { MockBridge } from './mock-bridge';
 
 function Harness() {
-  const { sequence, refreshHosts } = useApp();
+  const {
+    sequence,
+    refreshHosts,
+    silenceSelection,
+    setSilenceSelection,
+    captionDraft,
+    setCaptionDraft,
+  } = useApp();
   return (
     <div>
       <span data-testid="sequence">{sequence?.name ?? 'none'}</span>
+      <span data-testid="selection">{silenceSelection ? 'set' : 'none'}</span>
+      <span data-testid="draft">{captionDraft ? 'set' : 'none'}</span>
+      <button
+        type="button"
+        onClick={() => {
+          setSilenceSelection({ scope: 'entire', trackIds: [], ranges: [] });
+          setCaptionDraft({ transcript: null, language: 'hinglish', packId: 'hinglish' });
+        }}
+      >
+        Draft
+      </button>
       <button type="button" onClick={() => void refreshHosts()}>
         Refresh hosts
       </button>
@@ -40,9 +58,14 @@ describe('host connection state', () => {
     await waitFor(() =>
       expect(screen.getByTestId('sequence')).toHaveTextContent('Podcast episode 12'),
     );
+    await user.click(screen.getByRole('button', { name: 'Draft' }));
+    expect(screen.getByTestId('selection')).toHaveTextContent('set');
+    expect(screen.getByTestId('draft')).toHaveTextContent('set');
     bridge.connected = false;
     await user.click(screen.getByRole('button', { name: 'Refresh hosts' }));
     await waitFor(() => expect(screen.getByTestId('sequence')).toHaveTextContent('none'));
+    expect(screen.getByTestId('selection')).toHaveTextContent('none');
+    expect(screen.getByTestId('draft')).toHaveTextContent('none');
     setBridge(null);
   });
 });

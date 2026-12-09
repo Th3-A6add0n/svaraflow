@@ -78,7 +78,7 @@ fn render_writes_a_decodable_preview() {
 }
 
 #[test]
-fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
+fn waveform_map_and_analyze_silence_map_use_the_clip_map_and_range() {
     let dir = temp_dir("map");
     let first = dir.join("first.wav");
     let second = dir.join("second.wav");
@@ -104,9 +104,25 @@ fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
     assert_eq!(mixed.len(), 24_000);
     let direct = core_audio::mix(&clips, range).expect("direct mix");
     assert_eq!(mixed, direct.samples);
-    let wave = crate::commands::waveform_data(&mixed, 20);
+    let wave = crate::commands::waveform_map_from_pcm(&mixed, 20);
     assert_eq!(wave.duration_ms, 1500);
     assert_eq!(wave.peaks.len(), 75);
+    assert_eq!(
+        crate::commands::waveform_map_from_pcm(&mixed, 1)
+            .peaks
+            .len(),
+        crate::commands::waveform_map_from_pcm(&mixed, 5)
+            .peaks
+            .len(),
+    );
+    assert_eq!(
+        crate::commands::waveform_map_from_pcm(&mixed, u32::MAX)
+            .peaks
+            .len(),
+        crate::commands::waveform_map_from_pcm(&mixed, 200)
+            .peaks
+            .len(),
+    );
     let settings = core_audio::SilenceSettings {
         threshold_db: -40.0,
         auto: true,
@@ -116,9 +132,25 @@ fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
         margin_after_ms: 0,
         mode: core_audio::SilenceMode::Remove,
     };
-    let result = core_audio::analyze(&mixed, &settings).expect("analysis");
+    let result =
+        crate::commands::analyze_silence_map_from_pcm(&mixed, &settings).expect("analysis");
     assert_eq!(result.keep.first().map(|range| range.start_ms), Some(0));
     assert_eq!(result.keep.last().map(|range| range.end_ms), Some(1250));
+    let aggressive = core_audio::SilenceSettings {
+        threshold_db: 0.0,
+        auto: false,
+        ..settings
+    };
+    let aggressive = crate::commands::analyze_silence_map_from_pcm(&mixed, &aggressive)
+        .expect("aggressive analysis");
+    let removed = |result: &core_audio::SilenceResult| {
+        result
+            .remove
+            .iter()
+            .map(|range| range.end_ms.saturating_sub(range.start_ms))
+            .sum::<u64>()
+    };
+    assert!(removed(&aggressive) > removed(&result));
     let _ = std::fs::remove_dir_all(dir);
 }
 
