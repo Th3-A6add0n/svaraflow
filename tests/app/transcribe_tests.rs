@@ -11,6 +11,7 @@ use core_stt::{Segment, Token, WindowResult};
 
 struct FakeDetector;
 
+#[allow(clippy::single_range_in_vec_init)]
 impl SpeechDetector for FakeDetector {
     fn speech(&self, pcm: &[f32]) -> core_audio::Result<Vec<Range<usize>>> {
         Ok(vec![0..pcm.len()])

@@ -111,7 +111,8 @@ fn renames_and_deletes() {
 #[test]
 fn safe_keys_keep_every_file_inside_the_root() {
     let dir = temp_dir("traversal");
-    let store = TranscriptStore::new(dir.join("transcripts"));
+    let root = dir.join("transcripts");
+    let store = TranscriptStore::new(root.clone());
     store
         .save(
             "../outside",
@@ -124,13 +125,13 @@ fn safe_keys_keep_every_file_inside_the_root() {
         .get("../outside", "../../escape")
         .expect("read sanitised id");
     assert_eq!(transcript.id, "../../escape");
-    let files: Vec<PathBuf> = std::fs::read_dir(store.root())
+    let files: Vec<PathBuf> = std::fs::read_dir(&root)
         .expect("root")
         .flatten()
         .map(|entry| entry.path())
         .collect();
     assert_eq!(files.len(), 1);
-    assert!(files[0].starts_with(store.root()));
+    assert!(files[0].starts_with(&root));
     let _ = std::fs::remove_dir_all(dir);
 }
 

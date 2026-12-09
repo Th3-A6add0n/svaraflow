@@ -7,7 +7,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use core_captions::Transcript;
 use tauri::State;
@@ -24,11 +24,6 @@ impl TranscriptStore {
     /// Create a store rooted at the per-user data folder.
     pub fn new(root: PathBuf) -> Self {
         Self { root }
-    }
-
-    /// Root folder, for tests and diagnostics.
-    pub fn root(&self) -> &Path {
-        &self.root
     }
 
     fn sequence_dir(&self, sequence_id: &str) -> PathBuf {
