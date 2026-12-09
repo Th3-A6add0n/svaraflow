@@ -41,3 +41,10 @@ allow = [
 [[licenses.exceptions]]
 name = "aws-lc-sys"
 allow = ["OpenSSL"]
+
+# target-lexicon is pulled in by the Tauri shell build (via `tauri-build`).
+# Its Apache-2.0 WITH LLVM-exception licence is OSI-approved and recorded
+# here so the shell workspace passes the same licence gate as the cores.
+[[licenses.exceptions]]
+name = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]

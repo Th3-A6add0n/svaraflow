@@ -21,8 +21,9 @@ pub struct AppState {
     pub settings_path: PathBuf,
     /// The loopback bridge server, when it started.
     pub bridge: Option<Arc<core_host::BridgeServer>>,
-    /// Mock host setup actions until T7 installs the real bridge.
-    pub installer: Arc<core_host::MockInstaller>,
+    /// Mock host setup actions in development builds; T7 adds the real
+    /// per-user installer. `None` in release builds.
+    pub installer: Option<Arc<core_host::MockInstaller>>,
     /// Decoded 16 kHz PCM keyed by path and modification time.
     pub pcm_cache: Mutex<HashMap<String, Arc<Vec<f32>>>>,
     /// Mixed PCM keyed by clip map and range.
@@ -435,17 +436,32 @@ pub fn file_exists(path: String) -> bool {
 
 /// Record the first interactive frame for the release-shell measurement.
 ///
-/// The UI calls this after two animation frames. It writes epoch milliseconds
-/// to `SVARAFLOW_STARTUP_MARKER` when that variable is set; a normal launch
-/// does nothing.
+/// Only the `startup-marker` measurement build compiles this body, and it
+/// writes only to an app-owned path inside the per-user data folder. A normal
+/// release build is a no-op, so the marker cannot be used in a shipped binary.
 #[tauri::command]
-pub fn startup_ready() {
-    let Some(path) = std::env::var_os("SVARAFLOW_STARTUP_MARKER") else {
-        return;
-    };
-    let millis = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_millis())
-        .unwrap_or(0);
-    let _ = std::fs::write(path, millis.to_string());
+pub fn startup_ready(app: tauri::AppHandle) {
+    #[cfg(feature = "startup-marker")]
+    {
+        use tauri::Manager;
+        let Some(path) = std::env::var_os("SVARAFLOW_STARTUP_MARKER") else {
+            return;
+        };
+        let Ok(data_dir) = app.path().app_data_dir() else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        if !path.starts_with(&data_dir) {
+            return;
+        }
+        let millis = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let _ = crate::fsutil::write_atomic(&path, millis.to_string().as_bytes());
+    }
+    #[cfg(not(feature = "startup-marker"))]
+    {
+        let _ = app;
+    }
 }

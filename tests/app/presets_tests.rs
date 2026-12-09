@@ -163,3 +163,26 @@ fn export_is_pretty_and_revalidates() {
         "preset_kind"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_preset_bundles_keep_owner_only_mode_after_first_write_and_overwrite() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("mode");
+    let path = bundle_path(&dir, PresetKind::Silence);
+    write_atomic(&path, b"{}").expect("first write");
+    let first = std::fs::metadata(&path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(first, 0o600);
+    write_atomic(&path, b"{}").expect("overwrite");
+    let second = std::fs::metadata(&path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(second, 0o600);
+    let _ = std::fs::remove_dir_all(dir);
+}

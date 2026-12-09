@@ -164,3 +164,19 @@ fn schema_version_mismatch_is_rejected_on_save() {
     assert_eq!(save(&path, &settings).unwrap_err().code, "settings_version");
     let _ = fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_settings_keep_owner_only_mode_after_first_write_and_overwrite() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("mode");
+    let path = dir.join("settings.json");
+    let settings = Settings::default();
+    save(&path, &settings).expect("first write");
+    let first = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(first, 0o600);
+    save(&path, &settings).expect("overwrite");
+    let second = fs::metadata(&path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(second, 0o600);
+    let _ = fs::remove_dir_all(dir);
+}

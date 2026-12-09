@@ -8,7 +8,6 @@
 //! blocking the app on a broken file.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -343,43 +342,10 @@ pub fn load(path: &Path) -> Result<SettingsLoad, SettingsError> {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
-    let parent = path.parent().ok_or_else(|| {
-        SettingsError::new("settings_write", "settings path has no parent folder")
-    })?;
-    fs::create_dir_all(parent).map_err(|error| {
+    crate::fsutil::write_atomic(path, bytes).map_err(|error| {
         SettingsError::new(
             "settings_write",
-            format!("cannot create {}: {error}", parent.display()),
-        )
-    })?;
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    {
-        let mut file = fs::File::create(&temporary).map_err(|error| {
-            SettingsError::new(
-                "settings_write",
-                format!("cannot create {}: {error}", temporary.display()),
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let permissions = fs::Permissions::from_mode(0o600);
-            let _ = file.set_permissions(permissions);
-        }
-        file.write_all(bytes).map_err(|error| {
-            SettingsError::new(
-                "settings_write",
-                format!("cannot write {}: {error}", temporary.display()),
-            )
-        })?;
-        file.sync_all().ok();
-    }
-    fs::rename(&temporary, path).map_err(|error| {
-        SettingsError::new(
-            "settings_write",
-            format!("cannot replace {}: {error}", path.display()),
+            format!("cannot write {}: {error}", path.display()),
         )
     })
 }

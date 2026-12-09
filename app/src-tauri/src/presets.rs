@@ -6,9 +6,7 @@
 //! cannot skip migration or validation.
 
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use core_audio::SilenceTiming;
 use core_captions::CaptionStyle;
@@ -19,8 +17,6 @@ use tauri::State;
 use crate::commands::{AppError, AppState};
 
 const SCHEMA_VERSION: u32 = 1;
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// The two preset kinds shipped in v1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,47 +152,10 @@ fn bundle_path(dir: &Path, kind: PresetKind) -> PathBuf {
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), AppError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| AppError::new("preset_write", "the preset path has no parent folder"))?;
-    fs::create_dir_all(parent).map_err(|error| {
+    crate::fsutil::write_atomic(path, bytes).map_err(|error| {
         AppError::new(
             "preset_write",
-            format!("cannot create {}: {error}", parent.display()),
-        )
-    })?;
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(format!(
-        ".tmp-{}-{}",
-        std::process::id(),
-        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    ));
-    let temporary = PathBuf::from(temporary);
-    {
-        let mut file = fs::File::create(&temporary).map_err(|error| {
-            AppError::new(
-                "preset_write",
-                format!("cannot create {}: {error}", temporary.display()),
-            )
-        })?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let permissions = fs::Permissions::from_mode(0o600);
-            let _ = file.set_permissions(permissions);
-        }
-        file.write_all(bytes).map_err(|error| {
-            AppError::new(
-                "preset_write",
-                format!("cannot write {}: {error}", temporary.display()),
-            )
-        })?;
-        file.sync_all().ok();
-    }
-    fs::rename(&temporary, path).map_err(|error| {
-        AppError::new(
-            "preset_write",
-            format!("cannot replace {}: {error}", path.display()),
+            format!("cannot write {}: {error}", path.display()),
         )
     })
 }

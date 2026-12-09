@@ -116,12 +116,37 @@ class CheckLayoutTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_planted_machine_path_fails(self) -> None:
-        machine_path = "C:" + "\\Users\\" + "alice" + "\\project"
+        machine_path = "C" + ":" + "\\" + "Users" + "\\" + "alice" + "\\" + "project"
         self.write("NOTES.md", "# Notes\n" + machine_path + "\n")
         self.git("add", "-A")
         result = self.run_checker()
         self.assertEqual(result.returncode, 1)
         self.assertIn("machine path", result.stderr)
+
+    def test_planted_drive_path_fails(self) -> None:
+        drive_path = "D" + ":" + "\\" + "project" + "\\" + "notes.txt"
+        self.write("NOTES.md", "# Notes\n" + drive_path + "\n")
+        self.git("add", "-A")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("drive or UNC path", result.stderr)
+
+    def test_planted_unc_path_fails(self) -> None:
+        unc = "\\\\" + "server" + "\\" + "share" + "\\" + "clip.txt"
+        self.write("NOTES.md", "# Notes\n" + unc + "\n")
+        self.git("add", "-A")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("drive or UNC path", result.stderr)
+
+    def test_https_and_http_urls_pass(self) -> None:
+        self.write(
+            "NOTES.md",
+            "https://example.com/a/b and http://127.0.0.1:1420/path\n",
+        )
+        self.git("add", "-A")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_planted_posix_machine_path_fails(self) -> None:
         machine_path = "/home/" + "alice" + "/project"
@@ -210,7 +235,22 @@ class CheckLayoutTests(unittest.TestCase):
         self.assertIn("forbidden extension", result.stderr)
 
     def test_other_forbidden_extensions_fail(self) -> None:
-        for extension in (".flac", ".m4a", ".mp4", ".mov", ".aac", ".log"):
+        for extension in (
+            ".flac",
+            ".m4a",
+            ".mp4",
+            ".mov",
+            ".aac",
+            ".log",
+            ".pem",
+            ".key",
+            ".p12",
+            ".pfx",
+            ".jks",
+            ".tar",
+            ".gz",
+            ".rar",
+        ):
             with self.subTest(extension=extension):
                 self.write("assets/clip" + extension, b"data")
                 self.git("add", "-A")
@@ -219,6 +259,26 @@ class CheckLayoutTests(unittest.TestCase):
                 self.assertIn("forbidden extension", result.stderr)
                 self.git("rm", "--cached", "-q", "assets/clip" + extension)
                 os.remove(self.root / "assets" / ("clip" + extension))
+
+    def test_secret_shaped_file_names_fail(self) -> None:
+        for relative in (".env", ".env.local", "app/.env.production"):
+            with self.subTest(path=relative):
+                self.write(relative, "TOKEN=value\n")
+                self.git("add", "-A")
+                result = self.run_checker()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("secret-shaped", result.stderr)
+                self.git("rm", "--cached", "-q", relative)
+                (self.root / relative).unlink()
+
+    def test_planted_hugging_face_token_fails(self) -> None:
+        token = "hf_" + "b" * 34
+        self.write("settings.txt", 'token = "' + token + '"\n')
+        self.git("add", "-A")
+        result = self.run_checker()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Hugging Face token", result.stderr)
+        self.assertNotIn(token, result.stderr)
 
     def test_fixture_extension_passes(self) -> None:
         self.write("tests/fixtures/clip.wav", b"RIFF")
@@ -238,6 +298,9 @@ class CheckLayoutTests(unittest.TestCase):
             "CONTEXT_PACK.md",
             "docs/CONTEXT/KIT-01_PROJECT.md",
             "dev/kept.rs",
+            "svara-data/models/model.bin",
+            "archive/old-git/config",
+            "svaraflow - EXTRAS/notes.txt",
         )
         for relative in paths:
             with self.subTest(path=relative):

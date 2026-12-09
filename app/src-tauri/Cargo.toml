@@ -14,6 +14,12 @@ description = "SvaraFlow desktop shell (Tauri 2)."
 name = "svaraflow_app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = []
+# Measurement-only build: compiles the app-owned startup marker in
+# `startup_ready`. Never enabled by default or in release packaging.
+startup-marker = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

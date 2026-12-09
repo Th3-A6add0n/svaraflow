@@ -37,6 +37,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 pub const MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 
 const EVENT_BUFFER: usize = 64;
+static BRIDGE_TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 struct Client {
     id: u64,
@@ -216,20 +217,59 @@ fn write_bridge_file(path: &Path, port: u16, token: &str) -> Result<()> {
     }
     let document = serde_json::json!({ "port": port, "token": token });
     let bytes = serde_json::to_vec_pretty(&document)?;
-    let temporary = path.with_extension("json.tmp");
-    {
-        let mut file = std::fs::File::create(&temporary)?;
+    let mut last_collision = None;
+    for attempt in 0..32_u32 {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(format!(
+            ".tmp-{}-{}-{attempt}",
+            std::process::id(),
+            BRIDGE_TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let temporary = PathBuf::from(name);
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_collision = Some(error);
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            if let Err(error) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                drop(file);
+                let _ = std::fs::remove_file(&temporary);
+                return Err(error.into());
+            }
         }
         use std::io::Write;
-        file.write_all(&bytes)?;
-        file.sync_all().ok();
+        let written = file.write_all(&bytes).and_then(|_| file.sync_all());
+        drop(file);
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.into());
+        }
+        return match std::fs::rename(&temporary, path) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = std::fs::remove_file(&temporary);
+                Err(error.into())
+            }
+        };
     }
-    std::fs::rename(&temporary, path)?;
-    Ok(())
+    Err(last_collision
+        .unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "no unique bridge temporary file name",
+            )
+        })
+        .into())
 }
 
 async fn send_error_and_close(mut socket: WebSocketStream<TcpStream>, envelope: Envelope) {

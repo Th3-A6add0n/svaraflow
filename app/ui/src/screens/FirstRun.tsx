@@ -379,6 +379,15 @@ export function FirstRun() {
                         ? 'shared runtime'
                         : `${languageCount} ${languageCount === 1 ? 'language' : 'languages'}`}
                     </span>
+                    <details className="pack-picker__licence">
+                      <summary>Licence text · {pack.license.name}</summary>
+                      <p>{pack.license.text}</p>
+                      {pack.license.url ? (
+                        <a href={pack.license.url} target="_blank" rel="noreferrer">
+                          {pack.license.url}
+                        </a>
+                      ) : null}
+                    </details>
                     {download ? (
                       <Progress
                         label={download.message ?? `Downloading ${pack.name}`}

@@ -40,7 +40,16 @@ FORBIDDEN_EXTENSIONS = {
     ".zip",
     ".7z",
     ".log",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".tar",
+    ".gz",
+    ".rar",
 }
+FORBIDDEN_NAMES = {".env"}
 MAX_FILE_BYTES = 2 * 1024 * 1024
 WHITELIST_REL = PurePosixPath("tests/WHITELIST.md")
 PRIVATE_TOP_LEVEL = {
@@ -50,6 +59,9 @@ PRIVATE_TOP_LEVEL = {
     "bench-rs",
     "task-reports",
     "dev",
+    "svara-data",
+    "archive",
+    "svaraflow - EXTRAS",
 }
 PRIVATE_TOP_FILES = {"AGENTS.md", "HANDOFF.md", "CONTEXT_PACK.md"}
 PRIVATE_KIT_PREFIX = "KIT-"
@@ -66,6 +78,10 @@ WINDOWS_MACHINE_PATH_RE = re.compile(
 POSIX_MACHINE_PATH_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])/(?:home|Users)/([^/\s\"'`<>]+)"
 )
+# Any drive-rooted or UNC path. URLs are excluded because the scheme letter is
+# preceded by another letter, and the UNC pattern excludes the `://` colon.
+DRIVE_PATH_RE = re.compile(r"(?i)(?<![A-Za-z0-9+.-])[A-Za-z]:[\\/]")
+UNC_PATH_RE = re.compile(r"(?<![A-Za-z0-9+.:])\\\\[A-Za-z0-9._-]+\\")
 
 # Prefix-based signatures for common credentials. Plain prose that merely
 # mentions "API key" must not match.
@@ -80,6 +96,7 @@ API_KEY_PATTERNS = (
     ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
     ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
     ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("Hugging Face token", re.compile(r"\bhf_[A-Za-z0-9]{30,}\b")),
     (
         "private key block",
         re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
@@ -176,11 +193,22 @@ def find_machine_path(line: str) -> bool:
     for marker, needs_user in MACHINE_MARKERS:
         for match in re.finditer(marker, line, re.IGNORECASE):
             if not needs_user:
+                # A scope or environment token such as `$APPDATA` or
+                # `%APPDATA%` is not a machine path.
+                if match.start() > 0 and line[match.start() - 1] in "$%":
+                    continue
                 return True
             user = re.match(r"([^\\/\s\"'`<>]+)", line[match.end() :])
             if user and not is_placeholder_user(user.group(1)):
                 return True
     return False
+
+
+def find_drive_or_unc_path(line: str) -> bool:
+    """Detect a drive-rooted or UNC path, allowing documented placeholders."""
+    if "..." in line or "${" in line or "<" in line:
+        return False
+    return bool(DRIVE_PATH_RE.search(line) or UNC_PATH_RE.search(line))
 
 
 def find_email(line: str) -> bool:
@@ -264,6 +292,11 @@ def check(
             violations.append(
                 f"{rel}: forbidden extension {extension} outside tests/fixtures"
             )
+        if (
+            rel_posix.name in FORBIDDEN_NAMES
+            or rel_posix.name.startswith(".env.")
+        ) and not rel.startswith("tests/fixtures/"):
+            violations.append(f"{rel}: secret-shaped file name in a tracked file")
 
         if not is_text_file(path) or rel_posix.name in LOCKFILE_NAMES:
             continue
@@ -272,6 +305,8 @@ def check(
         ):
             if find_machine_path(line):
                 violations.append(f"{rel}:{lineno}: machine path in a tracked file")
+            if find_drive_or_unc_path(line):
+                violations.append(f"{rel}:{lineno}: drive or UNC path in a tracked file")
             key_label = find_api_key(line)
             if key_label is not None:
                 violations.append(
