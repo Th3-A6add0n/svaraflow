@@ -240,6 +240,31 @@ export interface PresetDocuments {
   captions: PresetBundle<CaptionStyle>;
 }
 
+export type EditorCommand =
+  | { kind: 'split'; chunkId: string; wordIndex: number }
+  | { kind: 'join'; leftId: string; rightId: string }
+  | { kind: 'addWord'; chunkId: string; index: number; text: string }
+  | { kind: 'removeWord'; chunkId: string; index: number }
+  | { kind: 'editWord'; chunkId: string; index: number; text: string }
+  | { kind: 'findReplace'; query: string; replacement: string; matchCase: boolean }
+  | { kind: 'removePunctuation' }
+  | { kind: 'splitByCharacters'; characters: string }
+  | { kind: 'mergeNearby'; gapMs?: number }
+  | { kind: 'setHidden'; chunkId: string; hidden: boolean }
+  | { kind: 'deleteChunk'; chunkId: string }
+  | { kind: 'rename'; name: string }
+  | { kind: 'undo' }
+  | { kind: 'redo' };
+
+export interface EditorView {
+  sessionId: string;
+  transcript: Transcript;
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLen: number;
+  changed: number;
+}
+
 export interface Settings {
   schemaVersion: number;
   reduceMotion: boolean;

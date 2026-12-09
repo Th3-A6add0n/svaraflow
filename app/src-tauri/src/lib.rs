@@ -8,8 +8,10 @@
 #![deny(missing_docs)]
 
 mod commands;
+mod editor;
 mod host;
 mod models;
+mod presets;
 mod settings;
 mod transcribe;
 mod transcripts;
@@ -62,6 +64,8 @@ pub fn run() {
                 models: models::ModelState::new(models_dir, model_catalog),
                 transcripts: transcripts::TranscriptStore::new(data_dir.join("transcripts")),
                 jobs: Mutex::new(HashMap::new()),
+                editor_store: editor::EditorStore::new(),
+                presets_dir: data_dir.join("presets"),
             });
             Ok(())
         })
@@ -92,6 +96,13 @@ pub fn run() {
             transcripts::save_transcript,
             transcripts::rename_transcript,
             transcripts::delete_transcript,
+            editor::editor_open,
+            editor::editor_apply,
+            editor::editor_close,
+            presets::preset_user_load,
+            presets::preset_user_save,
+            presets::preset_import,
+            presets::preset_export,
             host::detect_hosts,
             host::host_setup_info,
             host::install_premiere_bridge,

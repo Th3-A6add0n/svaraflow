@@ -566,6 +566,31 @@ impl Editor {
         self.set_hidden(chunk_id, false)
     }
 
+    /// Remove a whole chunk. Returns it for diagnostics and the inverse step.
+    pub fn delete_chunk(&mut self, chunk_id: &str) -> Result<Chunk> {
+        let index = self.chunk_index(chunk_id)?;
+        let chunk = self.transcript.chunks[index].clone();
+        self.record(vec![ChunkChange::Splice {
+            index,
+            before: vec![chunk.clone()],
+            after: Vec::new(),
+        }])?;
+        Ok(chunk)
+    }
+
+    /// Change the transcript display name. This is metadata, not an undoable
+    /// edit, so the history is unchanged.
+    pub fn rename(&mut self, name: impl Into<String>) -> Result<()> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(Error::InvalidEdit(
+                "a transcript name must not be empty".to_string(),
+            ));
+        }
+        self.transcript.name = name.trim().to_string();
+        Ok(())
+    }
+
     /// Set the locked flag of a chunk.
     pub fn set_locked(&mut self, chunk_id: &str, locked: bool) -> Result<()> {
         let index = self.chunk_index(chunk_id)?;

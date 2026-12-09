@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Download, Redo2, Scissors, Trash2, Undo2 } from 'lucide-react';
 
 import { bridge } from '../bridge';
-import type { CaptionStyle, Chunk, Transcript, Word } from '../types';
+import { describeError } from '../errors';
+import type { CaptionStyle, EditorCommand, Transcript } from '../types';
 import {
+  Banner,
   Button,
   Chip,
   ContextMenu,
@@ -13,18 +15,6 @@ import {
   Toggle,
 } from '../ui';
 import { CaptionPreview } from './CaptionPreview';
-
-const PUNCTUATION = /[.,!?;:'"()[\]{}<>…—–\-।॥“”‘’]/g;
-
-function estimateWord(previous: Word | undefined, next: Word | undefined): Word {
-  const start = previous ? previous.endMs + 1 : next ? Math.max(0, next.startMs - 200) : 0;
-  const end = next && next.startMs > start ? Math.min(next.startMs, start + 200) : start + 200;
-  return { text: 'new', startMs: start, endMs: Math.max(start + 1, end), estimated: true };
-}
-
-function stripPunctuation(text: string): string {
-  return text.replace(PUNCTUATION, '').trim();
-}
 
 export interface TranscriptEditorProps {
   open: boolean;
@@ -44,9 +34,13 @@ export function TranscriptEditor({
   onClose,
 }: TranscriptEditorProps) {
   const [working, setWorking] = useState<Transcript>(transcript);
-  const [undo, setUndo] = useState<Transcript[]>([]);
-  const [redo, setRedo] = useState<Transcript[]>([]);
+  const [name, setName] = useState(transcript.name);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ chunkId: string; index: number } | null>(null);
   const [editing, setEditing] = useState<{ chunkId: string; index: number } | null>(null);
   const [query, setQuery] = useState('');
@@ -54,202 +48,90 @@ export function TranscriptEditor({
   const [matchCase, setMatchCase] = useState(false);
   const [characters, setCharacters] = useState('. , ?');
   const [mergeGap, setMergeGap] = useState(400);
+  const session = useRef<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    let alive = true;
     setWorking(transcript);
-    setUndo([]);
-    setRedo([]);
+    setName(transcript.name);
     setDirty(false);
+    setError(null);
+    setNote(null);
+    setSelected(null);
+    setEditing(null);
+    void bridge()
+      .editorOpen(transcript)
+      .then((view) => {
+        if (!alive) {
+          void bridge().editorClose(view.sessionId);
+          return;
+        }
+        session.current = view.sessionId;
+        setWorking(view.transcript);
+        setCanUndo(view.canUndo);
+        setCanRedo(view.canRedo);
+      })
+      .catch((openError) => {
+        if (alive) setError(describeError(openError));
+      });
+    return () => {
+      alive = false;
+      if (session.current) {
+        void bridge().editorClose(session.current);
+        session.current = null;
+      }
+    };
   }, [open, transcript]);
 
-  const commit = (next: Transcript) => {
-    setUndo((history) => [...history.slice(-255), working]);
-    setRedo([]);
-    setWorking(next);
-    setDirty(true);
-  };
-
-  const undoEdit = () => {
-    setUndo((history) => {
-      if (history.length === 0) return history;
-      const previous = history[history.length - 1];
-      setRedo((future) => [working, ...future]);
-      setWorking(previous);
-      setDirty(true);
-      return history.slice(0, -1);
-    });
-  };
-
-  const redoEdit = () => {
-    setRedo((future) => {
-      if (future.length === 0) return future;
-      const next = future[0];
-      setUndo((history) => [...history, working]);
-      setWorking(next);
-      setDirty(true);
-      return future.slice(1);
-    });
-  };
-
-  const replaceChunk = (chunkId: string, next: Chunk) =>
-    commit({
-      ...working,
-      chunks: working.chunks.map((chunk) => (chunk.id === chunkId ? next : chunk)),
-    });
-
-  const splitChunk = (chunkId: string, wordIndex: number) => {
-    const chunk = working.chunks.find((entry) => entry.id === chunkId);
-    if (!chunk || wordIndex <= 0 || wordIndex >= chunk.words.length) return;
-    const left: Chunk = {
-      ...chunk,
-      id: `${chunk.id}-a`,
-      words: chunk.words.slice(0, wordIndex),
-      locked: true,
-    };
-    const right: Chunk = {
-      ...chunk,
-      id: `${chunk.id}-b`,
-      words: chunk.words.slice(wordIndex),
-      locked: true,
-    };
-    commit({
-      ...working,
-      chunks: working.chunks.flatMap((entry) => (entry.id === chunkId ? [left, right] : [entry])),
-    });
-  };
-
-  const joinChunks = (leftId: string, rightId: string) => {
-    const leftIndex = working.chunks.findIndex((chunk) => chunk.id === leftId);
-    const right = working.chunks.find((chunk) => chunk.id === rightId);
-    const left = working.chunks[leftIndex];
-    if (!left || !right) return;
-    const joined: Chunk = {
-      ...left,
-      words: [...left.words, ...right.words],
-      locked: true,
-    };
-    commit({
-      ...working,
-      chunks: working.chunks
-        .filter((chunk) => chunk.id !== rightId)
-        .map((chunk) => (chunk.id === leftId ? joined : chunk)),
-    });
-  };
-
-  const addWord = (chunkId: string, index: number) => {
-    const chunk = working.chunks.find((entry) => entry.id === chunkId);
-    if (!chunk) return;
-    const word = estimateWord(chunk.words[index - 1], chunk.words[index]);
-    const words = [...chunk.words];
-    words.splice(index, 0, word);
-    replaceChunk(chunkId, { ...chunk, words, locked: true });
-    setSelected({ chunkId, index });
-  };
-
-  const removeWord = (chunkId: string, index: number) => {
-    const chunk = working.chunks.find((entry) => entry.id === chunkId);
-    if (!chunk) return;
-    const words = chunk.words.filter((_, position) => position !== index);
-    if (words.length === 0) {
-      commit({ ...working, chunks: working.chunks.filter((entry) => entry.id !== chunkId) });
-    } else {
-      replaceChunk(chunkId, { ...chunk, words, locked: true });
-    }
-    setSelected(null);
-  };
-
-  const editWord = (chunkId: string, index: number, text: string) => {
-    const chunk = working.chunks.find((entry) => entry.id === chunkId);
-    if (!chunk) return;
-    const words = chunk.words.map((word, position) =>
-      position === index ? { ...word, text } : word,
-    );
-    replaceChunk(chunkId, { ...chunk, words, locked: true });
-    setEditing(null);
-  };
-
-  const findReplace = () => {
-    if (!query) return;
-    let count = 0;
-    const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    let expression: RegExp;
+  const run = async (command: EditorCommand) => {
+    if (!session.current || busy) return;
+    setBusy(true);
+    setError(null);
     try {
-      expression = new RegExp(escaped, matchCase ? 'g' : 'gi');
-    } catch {
-      return;
+      const view = await bridge().editorApply(session.current, command);
+      setWorking(view.transcript);
+      setCanUndo(view.canUndo);
+      setCanRedo(view.canRedo);
+      setDirty(true);
+      if (view.changed > 0) {
+        setNote(`${view.changed} change${view.changed === 1 ? '' : 's'}`);
+      }
+    } catch (commandError) {
+      setError(describeError(commandError));
+    } finally {
+      setBusy(false);
     }
-    const chunks = working.chunks.map((chunk) => ({
-      ...chunk,
-      locked: true,
-      words: chunk.words.map((word) => {
-        const matches = word.text.match(expression);
-        if (!matches) return word;
-        count += matches.length;
-        return { ...word, text: word.text.replace(expression, replacement) };
-      }),
-    }));
-    if (count > 0) commit({ ...working, chunks });
   };
 
-  const removePunctuation = () => {
-    commit({
-      ...working,
-      chunks: working.chunks.map((chunk) => ({
-        ...chunk,
-        locked: true,
-        words: chunk.words.map((word) => ({ ...word, text: stripPunctuation(word.text) })),
-      })),
-    });
+  const save = () => {
+    const next = { ...working, name: name.trim() || working.name };
+    if (session.current) {
+      void bridge().editorClose(session.current);
+      session.current = null;
+    }
+    onSave(next);
+    setDirty(false);
+    onClose();
   };
 
-  const splitByCharacters = () => {
-    const delimiters = new Set(characters.replace(/\s/g, '').split(''));
-    const chunks: Chunk[] = [];
-    for (const chunk of working.chunks) {
-      let current: Word[] = [];
-      for (const word of chunk.words) {
-        current.push(word);
-        if ([...word.text].some((character) => delimiters.has(character))) {
-          chunks.push({ ...chunk, id: `${chunk.id}-${chunks.length}`, words: current, locked: true });
-          current = [];
-        }
-      }
-      if (current.length > 0) {
-        chunks.push({ ...chunk, id: `${chunk.id}-${chunks.length}`, words: current, locked: true });
-      }
+  const requestClose = () => {
+    if (dirty && !window.confirm('Discard the unsaved transcript changes?')) return;
+    if (session.current) {
+      void bridge().editorClose(session.current);
+      session.current = null;
+      setDirty(false);
     }
-    commit({ ...working, chunks });
-  };
-
-  const mergeNearby = () => {
-    const chunks: Chunk[] = [];
-    for (const chunk of working.chunks) {
-      const previous = chunks[chunks.length - 1];
-      const gap =
-        previous && chunk.words[0]
-          ? chunk.words[0].startMs -
-            (previous.words[previous.words.length - 1]?.endMs ?? 0)
-          : Number.POSITIVE_INFINITY;
-      if (previous && !previous.locked && !chunk.locked && gap <= mergeGap) {
-        chunks[chunks.length - 1] = {
-          ...previous,
-          words: [...previous.words, ...chunk.words],
-        };
-      } else {
-        chunks.push(chunk);
-      }
-    }
-    commit({ ...working, chunks });
+    onClose();
   };
 
   const exportSrt = async () => {
-    const text = await bridge().exportSrt(working);
+    const text = await bridge().exportSrt({ ...working, name });
     const blob = new Blob([text], { type: 'text/plain' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `${working.name}.srt`;
+    anchor.download = `${name || working.name}.srt`;
     anchor.click();
     URL.revokeObjectURL(url);
   };
@@ -266,11 +148,6 @@ export function TranscriptEditor({
     }
   };
 
-  const requestClose = () => {
-    if (dirty && !window.confirm('Discard the unsaved transcript changes?')) return;
-    onClose();
-  };
-
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
@@ -285,15 +162,16 @@ export function TranscriptEditor({
       }
       if (event.key.toLowerCase() === 's') {
         event.preventDefault();
-        onSave(working);
-        setDirty(false);
-        onClose();
+        save();
       } else if (event.key.toLowerCase() === 'z' && !event.shiftKey) {
         event.preventDefault();
-        undoEdit();
-      } else if (event.key.toLowerCase() === 'y' || (event.key.toLowerCase() === 'z' && event.shiftKey)) {
+        void run({ kind: 'undo' });
+      } else if (
+        event.key.toLowerCase() === 'y' ||
+        (event.key.toLowerCase() === 'z' && event.shiftKey)
+      ) {
         event.preventDefault();
-        redoEdit();
+        void run({ kind: 'redo' });
       } else if (event.key.toLowerCase() === 'f') {
         event.preventDefault();
         const input = document.querySelector<HTMLInputElement>('input[aria-label="Find"]');
@@ -324,25 +202,37 @@ export function TranscriptEditor({
           <Button variant="ghost" onClick={requestClose}>
             Cancel
           </Button>
-          <Button
-            variant="primary"
-            onClick={() => {
-              onSave(working);
-              setDirty(false);
-              onClose();
-            }}
-          >
+          <Button variant="primary" onClick={save}>
             Save
           </Button>
         </>
       }
     >
+      {error ? (
+        <Banner kind="error" title="The edit did not apply">
+          {error}
+        </Banner>
+      ) : null}
       <div className="transcript-toolbar">
-        <TextField label="Rename" value={working.name} onChange={(name) => commit({ ...working, name })} />
+        <TextField label="Rename" value={name} onChange={(value) => {
+          setName(value);
+          setDirty(true);
+        }} />
         <div className="transcript-toolbar__find">
           <TextField label="Find" value={query} onChange={setQuery} />
           <TextField label="Replace" value={replacement} onChange={setReplacement} />
-          <Button variant="secondary" onClick={findReplace}>
+          <Button
+            variant="secondary"
+            disabled={busy || !query}
+            onClick={() =>
+              void run({
+                kind: 'findReplace',
+                query,
+                replacement,
+                matchCase,
+              })
+            }
+          >
             Replace
           </Button>
           <Toggle label="Match case" checked={matchCase} onChange={setMatchCase} />
@@ -352,14 +242,14 @@ export function TranscriptEditor({
             <Copy size={16} strokeWidth={1.75} aria-hidden="true" />
             Copy transcript
           </Button>
-          <Button variant="ghost" onClick={removePunctuation}>
+          <Button variant="ghost" disabled={busy} onClick={() => void run({ kind: 'removePunctuation' })}>
             Remove punctuation
           </Button>
-          <Button variant="ghost" onClick={undoEdit} disabled={undo.length === 0}>
+          <Button variant="ghost" disabled={busy || !canUndo} onClick={() => void run({ kind: 'undo' })}>
             <Undo2 size={16} strokeWidth={1.75} aria-hidden="true" />
             Undo
           </Button>
-          <Button variant="ghost" onClick={redoEdit} disabled={redo.length === 0}>
+          <Button variant="ghost" disabled={busy || !canRedo} onClick={() => void run({ kind: 'redo' })}>
             <Redo2 size={16} strokeWidth={1.75} aria-hidden="true" />
             Redo
           </Button>
@@ -370,15 +260,24 @@ export function TranscriptEditor({
         </div>
         <div className="transcript-toolbar__split">
           <TextField label="Split chunks at characters" value={characters} onChange={setCharacters} />
-          <Button variant="secondary" onClick={splitByCharacters}>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void run({ kind: 'splitByCharacters', characters })}
+          >
             <Scissors size={16} strokeWidth={1.75} aria-hidden="true" />
             Split chunks
           </Button>
           <NumberField label="Merge gap up to" value={mergeGap} min={0} max={2000} unit="ms" onValueChange={setMergeGap} />
-          <Button variant="secondary" onClick={mergeNearby}>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            onClick={() => void run({ kind: 'mergeNearby', gapMs: mergeGap })}
+          >
             Merge nearby
           </Button>
         </div>
+        {note ? <span className="flow-meta">{note}</span> : null}
       </div>
 
       <div className="transcript-layout">
@@ -390,7 +289,8 @@ export function TranscriptEditor({
                   type="button"
                   className="icon-button"
                   aria-label={chunk.hidden ? 'Show chunk' : 'Hide chunk'}
-                  onClick={() => replaceChunk(chunk.id, { ...chunk, hidden: !chunk.hidden })}
+                  disabled={busy}
+                  onClick={() => void run({ kind: 'setHidden', chunkId: chunk.id, hidden: !chunk.hidden })}
                 >
                   {chunk.hidden ? '○' : '●'}
                 </button>
@@ -402,12 +302,8 @@ export function TranscriptEditor({
                   type="button"
                   className="icon-button"
                   aria-label="Delete chunk"
-                  onClick={() =>
-                    commit({
-                      ...working,
-                      chunks: working.chunks.filter((entry) => entry.id !== chunk.id),
-                    })
-                  }
+                  disabled={busy}
+                  onClick={() => void run({ kind: 'deleteChunk', chunkId: chunk.id })}
                 >
                   <Trash2 size={14} strokeWidth={1.75} />
                 </button>
@@ -421,7 +317,8 @@ export function TranscriptEditor({
                         className="transcript-editor__split"
                         aria-label={`Split before ${word.text}`}
                         title="Split chunk here"
-                        onClick={() => splitChunk(chunk.id, index)}
+                        disabled={busy}
+                        onClick={() => void run({ kind: 'split', chunkId: chunk.id, wordIndex: index })}
                       >
                         <Scissors size={12} strokeWidth={1.75} />
                       </button>
@@ -429,9 +326,30 @@ export function TranscriptEditor({
                     <ContextMenu
                       label={`Actions for ${word.text}`}
                       items={[
-                        { id: 'add-before', label: 'Add word before', onSelect: () => addWord(chunk.id, index) },
-                        { id: 'add-after', label: 'Add word after', onSelect: () => addWord(chunk.id, index + 1) },
-                        { id: 'remove', label: 'Remove word', onSelect: () => removeWord(chunk.id, index) },
+                        {
+                          id: 'add-before',
+                          label: 'Add word before',
+                          onSelect: () => {
+                            setSelected({ chunkId: chunk.id, index });
+                            void run({ kind: 'addWord', chunkId: chunk.id, index, text: 'new' });
+                          },
+                        },
+                        {
+                          id: 'add-after',
+                          label: 'Add word after',
+                          onSelect: () => {
+                            setSelected({ chunkId: chunk.id, index: index + 1 });
+                            void run({ kind: 'addWord', chunkId: chunk.id, index: index + 1, text: 'new' });
+                          },
+                        },
+                        {
+                          id: 'remove',
+                          label: 'Remove word',
+                          onSelect: () => {
+                            setSelected(null);
+                            void run({ kind: 'removeWord', chunkId: chunk.id, index });
+                          },
+                        },
                       ]}
                     >
                       <Chip
@@ -440,7 +358,10 @@ export function TranscriptEditor({
                         editing={editing?.chunkId === chunk.id && editing.index === index}
                         onClick={() => setSelected({ chunkId: chunk.id, index })}
                         onDoubleClick={() => setEditing({ chunkId: chunk.id, index })}
-                        onEdit={(text) => editWord(chunk.id, index, text)}
+                        onEdit={(text) => {
+                          void run({ kind: 'editWord', chunkId: chunk.id, index, text });
+                          setEditing(null);
+                        }}
                         title="Double-click to edit, right-click for actions"
                       />
                     </ContextMenu>
@@ -452,7 +373,14 @@ export function TranscriptEditor({
                     className="transcript-editor__join"
                     aria-label={`Join ${chunk.id} with the next chunk`}
                     title="Join chunks"
-                    onClick={() => joinChunks(chunk.id, working.chunks[chunkIndex + 1].id)}
+                    disabled={busy}
+                    onClick={() =>
+                      void run({
+                        kind: 'join',
+                        leftId: chunk.id,
+                        rightId: working.chunks[chunkIndex + 1].id,
+                      })
+                    }
                   >
                     ●
                   </button>
@@ -480,16 +408,40 @@ export function TranscriptEditor({
                 {selectedWord.estimated ? ' · estimated' : ''}
               </span>
               <div className="flow-row">
-                <Button variant="ghost" onClick={() => addWord(selected!.chunkId, selected!.index)}>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = selected!;
+                    setSelected({ chunkId: target.chunkId, index: target.index });
+                    void run({ kind: 'addWord', chunkId: target.chunkId, index: target.index, text: 'new' });
+                  }}
+                >
                   Add before
                 </Button>
-                <Button variant="ghost" onClick={() => addWord(selected!.chunkId, selected!.index + 1)}>
+                <Button
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = selected!;
+                    setSelected({ chunkId: target.chunkId, index: target.index + 1 });
+                    void run({ kind: 'addWord', chunkId: target.chunkId, index: target.index + 1, text: 'new' });
+                  }}
+                >
                   Add after
                 </Button>
-                <Button variant="danger" onClick={() => removeWord(selected!.chunkId, selected!.index)}>
+                <Button
+                  variant="danger"
+                  disabled={busy}
+                  onClick={() => {
+                    const target = selected!;
+                    setSelected(null);
+                    void run({ kind: 'removeWord', chunkId: target.chunkId, index: target.index });
+                  }}
+                >
                   Remove
                 </Button>
-                <Button variant="secondary" onClick={() => setEditing(selected)}>
+                <Button variant="secondary" disabled={busy} onClick={() => setEditing(selected)}>
                   Edit
                 </Button>
               </div>

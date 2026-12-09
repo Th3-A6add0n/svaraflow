@@ -19,12 +19,15 @@ import type {
   CaptionStyle,
   Chunk,
   DetectedHost,
+  EditorCommand,
+  EditorView,
   FlowResult,
   FlowSettings,
   HostConnection,
   InstalledPack,
   JobHandle,
   PackManifest,
+  PresetBundle,
   PresetDocuments,
   ProgressInfo,
   Range,
@@ -99,6 +102,18 @@ export interface Bridge {
 
   bundledPresets(): Promise<PresetDocuments>;
 
+  presetUserLoad<T>(kind: 'silence' | 'captions'): Promise<PresetBundle<T>>;
+  presetUserSave<T>(
+    kind: 'silence' | 'captions',
+    bundle: PresetBundle<T>,
+  ): Promise<PresetBundle<T>>;
+  presetImport<T>(kind: 'silence' | 'captions', text: string): Promise<PresetBundle<T>>;
+  presetExport(kind: 'silence' | 'captions', bundle: PresetBundle<unknown>): Promise<string>;
+
+  editorOpen(transcript: Transcript): Promise<EditorView>;
+  editorApply(sessionId: string, command: EditorCommand): Promise<EditorView>;
+  editorClose(sessionId: string): Promise<void>;
+
   transcribe(
     request: TranscribeRequest,
     handlers: TranscribeHandlers,
@@ -171,7 +186,211 @@ function transcriptKey(sequenceId: string): string {
   return `${MOCK_TRANSCRIPT_PREFIX}${sequenceId || 'default'}`;
 }
 
-/** The mock packs shown by the wizard and the packs screen. */
+interface MockEditorSession {
+  transcript: Transcript;
+  undo: Transcript[];
+  redo: Transcript[];
+}
+
+function cloneTranscript(transcript: Transcript): Transcript {
+  return structuredClone(transcript);
+}
+
+function mockView(sessionId: string, session: MockEditorSession, changed: number): EditorView {
+  return {
+    sessionId,
+    transcript: cloneTranscript(session.transcript),
+    canUndo: session.undo.length > 0,
+    canRedo: session.redo.length > 0,
+    undoLen: session.undo.length,
+    changed,
+  };
+}
+
+function mockEditorCommand(session: MockEditorSession, command: EditorCommand): number {
+  const snapshot = cloneTranscript(session.transcript);
+  const record = () => {
+    session.undo.push(snapshot);
+    if (session.undo.length > 256) session.undo.shift();
+    session.redo = [];
+  };
+  const chunkIndex = (id: string) =>
+    session.transcript.chunks.findIndex((chunk) => chunk.id === id);
+
+  if (command.kind === 'undo') {
+    const previous = session.undo.pop();
+    if (!previous) return 0;
+    session.redo.push(cloneTranscript(session.transcript));
+    session.transcript = previous;
+    return 1;
+  }
+  if (command.kind === 'redo') {
+    const next = session.redo.pop();
+    if (!next) return 0;
+    session.undo.push(cloneTranscript(session.transcript));
+    session.transcript = next;
+    return 1;
+  }
+  if (command.kind === 'rename') {
+    if (!command.name.trim()) throw new Error('transcript_invalid');
+    session.transcript.name = command.name.trim();
+    return 1;
+  }
+
+  const index = 'chunkId' in command ? chunkIndex(command.chunkId) : -1;
+  if ('chunkId' in command && index < 0) throw new Error('transcript_invalid');
+  record();
+  switch (command.kind) {
+    case 'split': {
+      const chunk = session.transcript.chunks[index];
+      if (command.wordIndex <= 0 || command.wordIndex >= chunk.words.length) {
+        throw new Error('transcript_invalid');
+      }
+      const left: Chunk = {
+        ...chunk,
+        id: `${chunk.id}-a`,
+        words: chunk.words.slice(0, command.wordIndex),
+        locked: true,
+      };
+      const right: Chunk = {
+        ...chunk,
+        id: `${chunk.id}-b`,
+        words: chunk.words.slice(command.wordIndex),
+        locked: true,
+      };
+      session.transcript.chunks.splice(index, 1, left, right);
+      return 1;
+    }
+    case 'join': {
+      const leftIndex = chunkIndex(command.leftId);
+      const left = session.transcript.chunks[leftIndex];
+      const right = session.transcript.chunks.find((chunk) => chunk.id === command.rightId);
+      if (!left || !right) throw new Error('transcript_invalid');
+      session.transcript.chunks = session.transcript.chunks
+        .filter((chunk) => chunk.id !== command.rightId)
+        .map((chunk) =>
+          chunk.id === command.leftId
+            ? { ...chunk, words: [...chunk.words, ...right.words], locked: true }
+            : chunk,
+        );
+      return 1;
+    }
+    case 'addWord': {
+      const chunk = session.transcript.chunks[index];
+      const previousEnd = command.index > 0 ? chunk.words[command.index - 1].endMs : 0;
+      const nextStart =
+        command.index < chunk.words.length ? chunk.words[command.index].startMs : previousEnd + 200;
+      if (nextStart <= previousEnd) throw new Error('transcript_invalid');
+      const end = Math.min(nextStart, previousEnd + 200);
+      const word = {
+        text: command.text || 'new',
+        startMs: previousEnd,
+        endMs: end,
+        estimated: true,
+      };
+      chunk.words.splice(command.index, 0, word);
+      chunk.locked = true;
+      return 1;
+    }
+    case 'removeWord': {
+      const chunk = session.transcript.chunks[index];
+      if (command.index >= chunk.words.length) throw new Error('transcript_invalid');
+      chunk.words.splice(command.index, 1);
+      chunk.locked = true;
+      return 1;
+    }
+    case 'editWord': {
+      const chunk = session.transcript.chunks[index];
+      if (command.index >= chunk.words.length) throw new Error('transcript_invalid');
+      chunk.words[command.index].text = command.text;
+      chunk.locked = true;
+      return 1;
+    }
+    case 'findReplace': {
+      if (!command.query) return 0;
+      const escaped = command.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const expression = new RegExp(escaped, command.matchCase ? 'g' : 'gi');
+      let changed = 0;
+      for (const chunk of session.transcript.chunks) {
+        let touched = false;
+        for (const word of chunk.words) {
+          const matches = word.text.match(expression);
+          if (matches) {
+            changed += matches.length;
+            word.text = word.text.replace(expression, command.replacement);
+            touched = true;
+          }
+        }
+        if (touched) chunk.locked = true;
+      }
+      return changed;
+    }
+    case 'removePunctuation': {
+      const punctuation = /[.,!?;:'"()[\]{}<>…—–\-।॥“”‘’]/g;
+      let changed = 0;
+      for (const chunk of session.transcript.chunks) {
+        let touched = false;
+        for (const word of chunk.words) {
+          const next = word.text.replace(punctuation, '').trim();
+          if (next !== word.text) {
+            word.text = next;
+            touched = true;
+            changed += 1;
+          }
+        }
+        if (touched) chunk.locked = true;
+      }
+      return changed;
+    }
+    case 'splitByCharacters': {
+      const delimiters = new Set(command.characters.replace(/\s/g, '').split(''));
+      const split: Chunk[] = [];
+      for (const chunk of session.transcript.chunks) {
+        let current: Word[] = [];
+        for (const word of chunk.words) {
+          current.push(word);
+          if ([...word.text].some((character) => delimiters.has(character))) {
+            split.push({ ...chunk, id: `${chunk.id}-${split.length}`, words: current, locked: true });
+            current = [];
+          }
+        }
+        if (current.length > 0) {
+          split.push({ ...chunk, id: `${chunk.id}-${split.length}`, words: current, locked: true });
+        }
+      }
+      session.transcript.chunks = split;
+      return split.length;
+    }
+    case 'mergeNearby': {
+      const gap = command.gapMs ?? 400;
+      const merged: Chunk[] = [];
+      for (const chunk of session.transcript.chunks) {
+        const previous = merged[merged.length - 1];
+        const distance =
+          previous && previous.words.length > 0 && chunk.words.length > 0
+            ? chunk.words[0].startMs - previous.words[previous.words.length - 1].endMs
+            : Number.POSITIVE_INFINITY;
+        if (previous && !previous.locked && !chunk.locked && distance <= gap) {
+          previous.words = [...previous.words, ...chunk.words];
+        } else {
+          merged.push(chunk);
+        }
+      }
+      session.transcript.chunks = merged;
+      return merged.length;
+    }
+    case 'setHidden': {
+      session.transcript.chunks[index].hidden = command.hidden;
+      return 1;
+    }
+    case 'deleteChunk': {
+      session.transcript.chunks.splice(index, 1);
+      return 1;
+    }
+    default:
+      return 0;
+  }
+}
 export const MOCK_PACKS: PackManifest[] = (packCatalog as { packs: PackManifest[] }).packs;
 
 function mockDbFrames(): number[] {
@@ -413,6 +632,8 @@ export class MockBridge implements Bridge {
   private readonly instant: boolean;
   private readonly cancelled = new Set<string>();
   private readonly cancelledJobs = new Set<string>();
+  private readonly editors = new Map<string, MockEditorSession>();
+  private editorSeq = 0;
 
   constructor(options: { instant?: boolean } = {}) {
     this.instant = options.instant ?? false;
@@ -596,6 +817,61 @@ export class MockBridge implements Bridge {
       silence: silencePresets as PresetDocuments['silence'],
       captions: captionPresets as PresetDocuments['captions'],
     };
+  }
+
+  async presetUserLoad<T>(kind: 'silence' | 'captions'): Promise<PresetBundle<T>> {
+    return readJson<PresetBundle<T>>(`svaraflow.presets.${kind}`, {
+      kind,
+      schemaVersion: 1,
+      presets: [],
+    } as PresetBundle<T>);
+  }
+
+  async presetUserSave<T>(
+    kind: 'silence' | 'captions',
+    bundle: PresetBundle<T>,
+  ): Promise<PresetBundle<T>> {
+    writeJson(`svaraflow.presets.${kind}`, bundle);
+    return bundle;
+  }
+
+  async presetImport<T>(kind: 'silence' | 'captions', text: string): Promise<PresetBundle<T>> {
+    const bundle = JSON.parse(text) as PresetBundle<T>;
+    if (!Array.isArray(bundle.presets) || bundle.kind !== kind) {
+      throw new Error('preset_invalid');
+    }
+    return bundle;
+  }
+
+  async presetExport(
+    kind: 'silence' | 'captions',
+    bundle: PresetBundle<unknown>,
+  ): Promise<string> {
+    if (bundle.kind !== kind) throw new Error('preset_invalid');
+    return JSON.stringify(bundle, null, 2);
+  }
+
+  async editorOpen(transcript: Transcript): Promise<EditorView> {
+    this.editorSeq += 1;
+    const sessionId = `mock-editor-${this.editorSeq}`;
+    const session: MockEditorSession = {
+      transcript: cloneTranscript(transcript),
+      undo: [],
+      redo: [],
+    };
+    this.editors.set(sessionId, session);
+    return mockView(sessionId, session, 0);
+  }
+
+  async editorApply(sessionId: string, command: EditorCommand): Promise<EditorView> {
+    const session = this.editors.get(sessionId);
+    if (!session) throw new Error('editor_missing');
+    const changed = mockEditorCommand(session, command);
+    return mockView(sessionId, session, changed);
+  }
+
+  async editorClose(sessionId: string): Promise<void> {
+    this.editors.delete(sessionId);
   }
 
   async transcribe(
@@ -882,6 +1158,40 @@ export class TauriBridge implements Bridge {
 
   async bundledPresets(): Promise<PresetDocuments> {
     return invoke<PresetDocuments>('bundled_presets');
+  }
+
+  async presetUserLoad<T>(kind: 'silence' | 'captions'): Promise<PresetBundle<T>> {
+    return invoke<PresetBundle<T>>('preset_user_load', { kind });
+  }
+
+  async presetUserSave<T>(
+    kind: 'silence' | 'captions',
+    bundle: PresetBundle<T>,
+  ): Promise<PresetBundle<T>> {
+    return invoke<PresetBundle<T>>('preset_user_save', { kind, bundle });
+  }
+
+  async presetImport<T>(kind: 'silence' | 'captions', text: string): Promise<PresetBundle<T>> {
+    return invoke<PresetBundle<T>>('preset_import', { kind, text });
+  }
+
+  async presetExport(
+    kind: 'silence' | 'captions',
+    bundle: PresetBundle<unknown>,
+  ): Promise<string> {
+    return invoke<string>('preset_export', { kind, bundle });
+  }
+
+  async editorOpen(transcript: Transcript): Promise<EditorView> {
+    return invoke<EditorView>('editor_open', { transcript });
+  }
+
+  async editorApply(sessionId: string, command: EditorCommand): Promise<EditorView> {
+    return invoke<EditorView>('editor_apply', { sessionId, command });
+  }
+
+  async editorClose(sessionId: string): Promise<void> {
+    await invoke('editor_close', { sessionId });
   }
 
   async transcribe(

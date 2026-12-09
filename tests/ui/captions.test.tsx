@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { defaultStyle, MockBridge, setBridge } from '../../app/ui/src/bridge';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -38,6 +38,45 @@ describe('Captions flow', () => {
 
   afterEach(() => {
     setBridge(null);
+  });
+
+  it('saves, imports and deletes user caption presets through the preset layer', async () => {
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: 'Hinglish (Roman)' }));
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+
+    await user.click(screen.getByRole('button', { name: 'Edit style' }));
+    const styleDialog = await screen.findByRole('dialog', { name: 'Caption style' });
+    await user.click(
+      within(styleDialog).getByRole('button', { name: 'Apply and save as preset' }),
+    );
+    expect(await screen.findByRole('button', { name: 'My caption style' })).toBeInTheDocument();
+
+    const bundle = {
+      kind: 'captions',
+      schemaVersion: 1,
+      presets: [
+        {
+          id: 'imported',
+          name: 'Imported',
+          builtin: false,
+          schemaVersion: 1,
+          value: defaultStyle(),
+        },
+      ],
+    };
+    const file = new File([JSON.stringify(bundle)], 'caption-presets.json', {
+      type: 'application/json',
+    });
+    await user.upload(screen.getByLabelText('Import caption presets'), file);
+    expect(await screen.findByRole('button', { name: 'Imported' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Imported' }));
+    await user.click(screen.getByRole('button', { name: 'Delete preset' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Imported' })).not.toBeInTheDocument(),
+    );
   });
 
   it('asks the language question after auto detection and re-runs with the answer', async () => {
