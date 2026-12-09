@@ -13,7 +13,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
-    command: 'npm run dev --workspace @svaraflow/ui -- --host 127.0.0.1',
+    command: 'npx vite --config tests/ui/vite.visual.config.ts --host 127.0.0.1',
     cwd: '../..',
     url: 'http://127.0.0.1:1420',
     reuseExistingServer: true,

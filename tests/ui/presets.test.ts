@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { MockBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 import type { PresetBundle } from '../../app/ui/src/types';
 
 const silence: PresetBundle<{

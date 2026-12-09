@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 import { stateCopy } from '../../app/ui/src/strings';
 import type {
   HostConnection,

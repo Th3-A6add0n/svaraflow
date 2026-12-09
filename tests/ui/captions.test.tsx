@@ -3,7 +3,9 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
-import { defaultStyle, MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { defaultStyle, setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
+import { stateCopy } from '../../app/ui/src/strings';
 import type { PresetBundle } from '../../app/ui/src/types';
 
 const completedSettings = {
@@ -336,6 +338,8 @@ describe('Captions language question', () => {
     const user = await openLanguage();
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     expect(await screen.findByText(/without guard retries/)).toBeInTheDocument();
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    expect(screen.queryByText(stateCopy('guardFired'))).not.toBeInTheDocument();
   });
 
   it('reports one retried window and the uncertain count', async () => {

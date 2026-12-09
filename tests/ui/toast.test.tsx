@@ -2,7 +2,9 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AppProvider, useApp } from '../../app/ui/src/app-context';
+import { setBridge } from '../../app/ui/src/bridge';
 import { Toast } from '../../app/ui/src/ui';
+import { MockBridge } from './mock-bridge';
 
 function Harness() {
   const { notify, toast, dismissToast, setToastPaused } = useApp();
@@ -26,10 +28,12 @@ function Harness() {
 describe('App toast timer', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    setBridge(new MockBridge({ instant: true }));
   });
 
   afterEach(() => {
     vi.useRealTimers();
+    setBridge(null);
   });
 
   it('pauses while hovered and resumes when left', () => {

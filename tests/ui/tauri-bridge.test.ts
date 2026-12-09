@@ -37,9 +37,26 @@ describe('Tauri command names and arguments', () => {
       jobId: 'job-7',
       createdAt: '2026-12-09T00:00:00Z',
     };
-    await bridge.transcribe(request, { onProgress: () => undefined });
+    let listener: ((event: { payload: { jobId: string; stage: string; percent: number } }) => void) | undefined;
+    const unlisten = vi.fn();
+    listenMock.mockImplementationOnce(async (_name, callback) => {
+      listener = callback as typeof listener;
+      return unlisten;
+    });
+    const onProgress = vi.fn();
+    invokeMock.mockImplementationOnce(async () => {
+      listener?.({ payload: { jobId: 'other', stage: 'decoding', percent: 10 } });
+      listener?.({ payload: { jobId: 'job-7', stage: 'decoding', percent: 40 } });
+      return { transcript: {}, backend: 'cpu' } as never;
+    });
+    await bridge.transcribe(request, { onProgress });
     expect(invokeMock).toHaveBeenCalledWith('transcribe_file', { request });
     expect(listenMock).toHaveBeenCalledWith('transcribe-progress', expect.any(Function));
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(onProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ jobId: 'job-7', percent: 40 }),
+    );
+    expect(unlisten).toHaveBeenCalledOnce();
   });
 
   it('sends editor commands with sessionId and camelCase tags', async () => {
@@ -57,15 +74,36 @@ describe('Tauri command names and arguments', () => {
 
   it('downloads and imports with the sequence and pack arguments', async () => {
     const bridge = new TauriBridge();
-    await bridge.downloadPack('hinglish', { onProgress: () => undefined });
+    let listener: ((event: { payload: { packId: string; stage: string; percent: number } }) => void) | undefined;
+    const unlisten = vi.fn();
+    listenMock.mockImplementationOnce(async (_name, callback) => {
+      listener = callback as typeof listener;
+      return unlisten;
+    });
+    const onProgress = vi.fn();
+    invokeMock.mockImplementationOnce(async () => {
+      listener?.({ payload: { packId: 'global', stage: 'downloading', percent: 5 } });
+      listener?.({ payload: { packId: 'hinglish', stage: 'downloading', percent: 55 } });
+      return { id: 'hinglish', state: 'installed', bytes: 1, totalBytes: 1 } as never;
+    });
+    await bridge.downloadPack('hinglish', { onProgress });
     expect(invokeMock).toHaveBeenCalledWith('download_pack', { id: 'hinglish' });
     expect(listenMock).toHaveBeenCalledWith('pack-progress', expect.any(Function));
+    expect(onProgress).toHaveBeenCalledTimes(1);
+    expect(onProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ packId: 'hinglish', percent: 55 }),
+    );
+    expect(unlisten).toHaveBeenCalledOnce();
 
     await bridge.importSrt('1\n00:00:01,000 --> 00:00:02,000\nhi\n', 'a.srt', 'en', 'seq-2');
-    expect(invokeMock).toHaveBeenCalledWith(
-      'import_srt',
-      expect.objectContaining({ text: expect.any(String), sequenceId: 'seq-2' }),
-    );
+    expect(invokeMock).toHaveBeenCalledWith('import_srt', {
+      text: '1\n00:00:01,000 --> 00:00:02,000\nhi\n',
+      id: expect.stringMatching(/^srt-\d+$/),
+      name: 'a.srt',
+      language: 'en',
+      createdAt: expect.stringMatching(/Z$/),
+      sequenceId: 'seq-2',
+    });
 
     await bridge.presetUserSave('silence', { kind: 'silence', schemaVersion: 1, presets: [] });
     expect(invokeMock).toHaveBeenCalledWith('preset_user_save', {
@@ -78,23 +116,22 @@ describe('Tauri command names and arguments', () => {
     const drive = String.fromCharCode(67) + ':';
     const bridge = new TauriBridge();
     invokeMock.mockResolvedValueOnce(`${drive}/data/preview.wav` as never);
-    const url = await bridge.playbackUrl(
-      [
-        {
-          id: 'c1',
-          path: `${drive}/media/a.wav`,
-          srcInMs: 0,
-          srcOutMs: 1000,
-          timelineStartMs: 0,
-          speed: 1,
-          enabled: true,
-          gainDb: 0,
-        },
-      ],
-      { startMs: 0, endMs: 1000 },
-    );
+    const clips = [
+      {
+        id: 'c1',
+        path: `${drive}/media/a.wav`,
+        srcInMs: 0,
+        srcOutMs: 1000,
+        timelineStartMs: 0,
+        speed: 1,
+        enabled: true,
+        gainDb: 0,
+      },
+    ];
+    const range = { startMs: 0, endMs: 1000 };
+    const url = await bridge.playbackUrl(clips, range);
     expect(url).toMatch(/^asset:\/\/.+preview\.wav\?v=\d+$/);
-    expect(invokeMock).toHaveBeenCalledWith('render_playback', expect.any(Object));
+    expect(invokeMock).toHaveBeenCalledWith('render_playback', { clips, range });
   });
 
   it('maps caption display times and style onto the host plan', async () => {

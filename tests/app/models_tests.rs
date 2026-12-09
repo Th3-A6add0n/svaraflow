@@ -263,6 +263,15 @@ fn installed_state_requires_the_exact_size() {
     assert_eq!(status.total_bytes, 5);
     assert_eq!(pack_status(&dir, &pack, true).state, "downloading");
 
+    // The installed state is a size check. A same-size corrupt file still
+    // reports installed, and only the hash check catches it.
+    std::fs::write(&destination, b"world").expect("corrupt same size");
+    assert_eq!(pack_status(&dir, &pack, false).state, "installed");
+    assert_eq!(
+        verify_pack_files(&dir, &pack).expect_err("hash").code,
+        "pack_checksum"
+    );
+
     let _ = std::fs::remove_dir_all(dir);
 }
 

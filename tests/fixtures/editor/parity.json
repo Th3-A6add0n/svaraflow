@@ -1,0 +1,57 @@
+{
+  "transcript": {
+    "id": "parity",
+    "name": "Parity",
+    "source": "generated",
+    "language": "hinglish",
+    "pack": "hinglish",
+    "createdAt": "2026-12-09T00:00:00Z",
+    "guardEvents": [],
+    "chunks": [
+      {
+        "id": "c1",
+        "hidden": false,
+        "locked": false,
+        "words": [
+          { "text": "a", "startMs": 0, "endMs": 100, "estimated": false },
+          { "text": "b", "startMs": 100, "endMs": 200, "estimated": false }
+        ]
+      },
+      {
+        "id": "c2",
+        "hidden": true,
+        "locked": false,
+        "words": [
+          { "text": "secret", "startMs": 300, "endMs": 400, "estimated": false }
+        ]
+      },
+      {
+        "id": "c3",
+        "hidden": false,
+        "locked": false,
+        "words": [
+          { "text": "e.", "startMs": 500, "endMs": 600, "estimated": false }
+        ]
+      }
+    ]
+  },
+  "commands": [
+    { "kind": "setHidden", "chunkId": "c1", "hidden": true },
+    { "kind": "editWord", "chunkId": "c3", "index": 0, "text": "changed" },
+    { "kind": "setHidden", "chunkId": "c1", "hidden": false },
+    { "kind": "undo" },
+    { "kind": "deleteChunk", "chunkId": "c2" },
+    { "kind": "undo" },
+    { "kind": "redo" }
+  ],
+  "expected": {
+    "chunkIds": ["c1", "c3"],
+    "hidden": [true, false],
+    "locked": [false, true],
+    "changed": [1, 1, 1, 1, 1, 1, 1],
+    "undoLen": 3,
+    "canUndo": true,
+    "canRedo": false,
+    "editedText": "changed"
+  }
+}

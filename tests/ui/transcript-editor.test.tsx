@@ -1,10 +1,19 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TranscriptEditor } from '../../app/ui/src/components/TranscriptEditor';
-import { defaultStyle, MockBridge, setBridge } from '../../app/ui/src/bridge';
+import { defaultStyle, setBridge } from '../../app/ui/src/bridge';
+import { MockBridge } from './mock-bridge';
 import type { Transcript } from '../../app/ui/src/types';
+
+beforeEach(() => {
+  setBridge(new MockBridge({ instant: true }));
+});
+
+afterEach(() => {
+  setBridge(null);
+});
 
 function transcript(): Transcript {
   return {

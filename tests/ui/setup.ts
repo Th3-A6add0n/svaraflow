@@ -1,6 +1,18 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
-import { afterEach } from 'vitest';
+import { afterEach, vi } from 'vitest';
+
+// Keep the Tauri module graph deterministic across every UI test file: the
+// command layer is asserted through these mocks, never through the desktop
+// shell. MockBridge does not use them.
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(async () => ({})),
+  isTauri: () => true,
+  convertFileSrc: (path: string) => `asset://${path}`,
+}));
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async () => () => undefined),
+}));
 
 class MemoryStorage implements Storage {
   private data = new Map<string, string>();
