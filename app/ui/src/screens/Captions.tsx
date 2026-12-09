@@ -320,7 +320,6 @@ function CaptionsLanguage() {
     void bridge().installedPacks().then(setPacks);
     void bridge().appInfo().then((info) => setGpuBuilt(info.gpuBuilt));
     // The sequence id is the only input; the bridge is stable.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sequenceId]);
 
   const languageInfo = LANGUAGES.find(([value]) => value === language);
