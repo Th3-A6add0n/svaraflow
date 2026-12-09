@@ -299,6 +299,7 @@ function SettingsStep() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const toggleRef = useRef<() => void>(() => undefined);
   const trackKey = selection.trackIds.join('|');
+  const rangeKey = `${selection.range?.startMs ?? 0}-${selection.range?.endMs ?? 0}`;
 
   useEffect(() => {
     void (async () => {
@@ -438,6 +439,13 @@ function SettingsStep() {
   }, [speed]);
 
   toggleRef.current = () => void togglePlay();
+
+  useEffect(() => {
+    audioRef.current?.pause();
+    audioRef.current = null;
+    setPlaying(false);
+    setPlayhead(0);
+  }, [trackKey, rangeKey]);
 
   useEffect(() => {
     return () => {
