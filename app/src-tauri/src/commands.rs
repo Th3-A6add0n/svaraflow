@@ -219,7 +219,7 @@ async fn mixed_pcm(
         .await
         .map_err(|error| AppError::new("worker_failed", error.to_string()))??;
     if let Ok(mut cache) = state.mix_cache.lock() {
-        if cache.len() >= 8 {
+        if cache.len() >= 3 {
             cache.clear();
         }
         cache.insert(key, mixed.clone());
