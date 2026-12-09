@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Captions as CaptionsIcon,
@@ -694,6 +694,7 @@ function CaptionsSettings() {
   const [transcriptOpen, setTranscriptOpen] = useState(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [mergeGap, setMergeGap] = useState(400);
+  const captionPresetFile = useRef<HTMLInputElement>(null);
   const [runOpen, setRunOpen] = useState(false);
   const [runProgress, setRunProgress] = useState(0);
   const [runStage, setRunStage] = useState('Analysing');
@@ -702,17 +703,25 @@ function CaptionsSettings() {
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
-    void bridge().bundledPresets().then((documents) => {
-      setPresets(documents.captions);
+    void (async () => {
+      const documents = await bridge().bundledPresets();
+      const user = await bridge().presetUserLoad<CaptionStyle>('captions');
+      const merged = {
+        ...documents.captions,
+        presets: [
+          ...documents.captions.presets,
+          ...user.presets.map((preset) => ({ ...preset, builtin: false })),
+        ],
+      };
+      setPresets(merged);
       const defaultPreset =
-        documents.captions.presets.find(
-          (preset) => preset.id === documents.captions.defaultId,
-        ) ?? documents.captions.presets[0];
+        merged.presets.find((preset) => preset.id === merged.defaultId) ??
+        merged.presets[0];
       if (defaultPreset) {
         setPresetId(defaultPreset.id);
         setStyle(defaultPreset.value);
       }
-    });
+    })();
   }, []);
 
   useEffect(() => {
@@ -767,6 +776,105 @@ function CaptionsSettings() {
     setStyle(preset.value);
   };
 
+  const saveUserCaptions = async (list: Preset<CaptionStyle>[]) => {
+    return bridge().presetUserSave('captions', {
+      kind: 'captions',
+      schemaVersion: 1,
+      presets: list,
+    });
+  };
+
+  const replaceUserPresets = (saved: Preset<CaptionStyle>[]) => {
+    setPresets((current) =>
+      current
+        ? {
+            ...current,
+            presets: [
+              ...current.presets.filter((preset) => preset.builtin),
+              ...saved,
+            ],
+          }
+        : current,
+    );
+  };
+
+  const userCaptionPresets = () =>
+    (presets?.presets ?? []).filter((preset) => !preset.builtin);
+
+  const saveCaptionPreset = (saved: CaptionStyle) => {
+    const preset: Preset<CaptionStyle> = {
+      id: `custom-${Date.now()}`,
+      name: 'My caption style',
+      builtin: false,
+      schemaVersion: 1,
+      value: saved,
+    };
+    const next = [...userCaptionPresets(), preset];
+    void saveUserCaptions(next)
+      .then((bundle) => {
+        replaceUserPresets(bundle.presets);
+        setPresetId(preset.id);
+        setStyle(saved);
+        notify('Saved as a custom preset.', 'success');
+      })
+      .catch((error) => notify(`Preset save failed: ${describeError(error)}`, 'error'));
+  };
+
+  const importCaptionPresets = async (file: File) => {
+    try {
+      const text = await readTextFile(file);
+      const bundle = await bridge().presetImport<CaptionStyle>('captions', text);
+      const imported = bundle.presets.map((preset) => ({
+        ...preset,
+        builtin: false,
+      }));
+      const saved = await saveUserCaptions([...userCaptionPresets(), ...imported]);
+      replaceUserPresets(saved.presets);
+      notify(`Imported ${imported.length} preset${imported.length === 1 ? '' : 's'}.`, 'success');
+    } catch (error) {
+      notify(`Preset import failed: ${describeError(error)}`, 'error');
+    }
+  };
+
+  const exportCaptionPresets = async () => {
+    if (!presets) return;
+    try {
+      const text = await bridge().presetExport('captions', {
+        ...presets,
+        defaultId: presetId,
+      });
+      const blob = new Blob([text], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'svaraflow-caption-presets.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      notify(`Preset export failed: ${describeError(error)}`, 'error');
+    }
+  };
+
+  const deleteCaptionPreset = async () => {
+    const current = presets?.presets.find((preset) => preset.id === presetId);
+    if (!current || current.builtin) return;
+    try {
+      const saved = await saveUserCaptions(
+        userCaptionPresets().filter((preset) => preset.id !== presetId),
+      );
+      replaceUserPresets(saved.presets);
+      const fallback =
+        presets?.presets.find((preset) => preset.builtin) ?? presets?.presets[0];
+      if (fallback) {
+        setPresetId(fallback.id);
+        setStyle(fallback.value);
+      }
+      notify('Preset deleted.', 'info');
+    } catch (error) {
+      notify(`Preset delete failed: ${describeError(error)}`, 'error');
+    }
+  };
+
   const runCaptions = async () => {
     setRunOpen(true);
     setRunError(null);
@@ -799,6 +907,11 @@ function CaptionsSettings() {
     }
     setRunOpen(false);
   };
+
+  const editorTranscript = useMemo(
+    () => (transcript ? { ...transcript, chunks } : null),
+    [transcript, chunks],
+  );
 
   if (!transcript) {
     return (
@@ -872,6 +985,29 @@ function CaptionsSettings() {
             <Button variant="ghost" onClick={() => setPositionOpen(true)}>
               Position & size
             </Button>
+            <input
+              ref={captionPresetFile}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              aria-label="Import caption presets"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                if (file) void importCaptionPresets(file);
+                event.target.value = '';
+              }}
+            />
+            <Button variant="ghost" onClick={() => captionPresetFile.current?.click()}>
+              Import presets
+            </Button>
+            <Button variant="ghost" onClick={() => void exportCaptionPresets()}>
+              Export presets
+            </Button>
+            {presets?.presets.find((preset) => preset.id === presetId)?.builtin === false ? (
+              <Button variant="danger" onClick={() => void deleteCaptionPreset()}>
+                Delete preset
+              </Button>
+            ) : null}
           </div>
         </Card>
 
@@ -1023,19 +1159,7 @@ function CaptionsSettings() {
           notify('Style applied.', 'success');
         }}
         onSavePreset={(saved) => {
-          const preset: Preset<CaptionStyle> = {
-            id: `custom-${Date.now()}`,
-            name: 'My caption style',
-            builtin: false,
-            schemaVersion: 1,
-            value: saved,
-          };
-          setPresets((current) =>
-            current
-              ? { ...current, presets: [...current.presets, preset] }
-              : current,
-          );
-          notify('Saved as a custom preset.', 'success');
+          saveCaptionPreset(saved);
         }}
       />
       <PositionSize
@@ -1046,26 +1170,28 @@ function CaptionsSettings() {
         onChange={setStyle}
         onClose={() => setPositionOpen(false)}
       />
-      <TranscriptEditor
-        open={transcriptOpen}
-        transcript={transcript}
-        language={captionDraft?.language ?? 'hinglish'}
-        style={style}
-        onSave={(next) => {
-          void bridge().saveTranscript(sequenceId, next);
-          setCaptionDraft({
-            ...(captionDraft ?? {
-              language: 'hinglish',
-              packId: 'hinglish',
-              sequenceId,
-              sequenceName: sequence?.name ?? 'Sequence',
-            }),
-            transcript: next,
-          });
-          setChunks(next.chunks);
-        }}
-        onClose={() => setTranscriptOpen(false)}
-      />
+      {editorTranscript ? (
+        <TranscriptEditor
+          open={transcriptOpen}
+          transcript={editorTranscript}
+          language={captionDraft?.language ?? 'hinglish'}
+          style={style}
+          onSave={(next) => {
+            void bridge().saveTranscript(sequenceId, next);
+            setCaptionDraft({
+              ...(captionDraft ?? {
+                language: 'hinglish',
+                packId: 'hinglish',
+                sequenceId,
+                sequenceName: sequence?.name ?? 'Sequence',
+              }),
+              transcript: next,
+            });
+            setChunks(next.chunks);
+          }}
+          onClose={() => setTranscriptOpen(false)}
+        />
+      ) : null}
       <Modal
         open={runOpen}
         title="Adding captions"

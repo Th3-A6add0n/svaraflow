@@ -16,6 +16,7 @@ import { useApp } from '../app-context';
 import { bridge } from '../bridge';
 import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
+import { readTextFile } from '../file';
 import type {
   Preset,
   PresetDocuments,
@@ -281,6 +282,10 @@ function SettingsStep() {
     void (async () => {
       const presetsDoc = await bridge().bundledPresets();
       setPresets(presetsDoc.silence);
+      const user = await bridge().presetUserLoad<SilenceTiming>('silence');
+      setCustomPresets(
+        user.presets.map((preset) => ({ ...preset, builtin: false })),
+      );
       const defaultPreset =
         presetsDoc.silence.presets.find(
           (preset) => preset.id === presetsDoc.silence.defaultId,
@@ -403,6 +408,14 @@ function SettingsStep() {
     requestAnalysis({ ...settings, ...preset.value });
   };
 
+  const persistCustom = async (next: Preset<SilenceTiming>[]) => {
+    await bridge().presetUserSave('silence', {
+      kind: 'silence',
+      schemaVersion: 1,
+      presets: next,
+    });
+  };
+
   const addCustomPreset = () => {
     const preset: Preset<SilenceTiming> = {
       id: `custom-${Date.now()}`,
@@ -416,50 +429,52 @@ function SettingsStep() {
         marginAfterMs: settings.marginAfterMs,
       },
     };
-    setCustomPresets((current) => [...current, preset]);
+    const next = [...customPresets, preset];
+    setCustomPresets(next);
     setPresetId(preset.id);
-    notify(`${preset.name} saved for this session.`, 'success');
+    void persistCustom(next)
+      .then(() => notify(`${preset.name} saved.`, 'success'))
+      .catch((error) => notify(`Preset save failed: ${describeError(error)}`, 'error'));
   };
 
   const importPresets = async (file: File) => {
     try {
-      const text = await file.text();
-      const parsed = JSON.parse(text) as PresetDocuments['silence'];
-      if (!Array.isArray(parsed.presets)) throw new Error('no presets array');
-      const valid = parsed.presets.filter(
-        (preset) =>
-          typeof preset.id === 'string' &&
-          typeof preset.name === 'string' &&
-          preset.value &&
-          typeof preset.value.removeLongerThanMs === 'number',
-      );
-      if (valid.length === 0) throw new Error('no valid presets');
-      setCustomPresets((current) => [
-        ...current,
-        ...valid.map((preset) => ({ ...preset, builtin: false })),
-      ]);
-      notify(`Imported ${valid.length} preset${valid.length === 1 ? '' : 's'}.`, 'success');
+      const text = await readTextFile(file);
+      const bundle = await bridge().presetImport<SilenceTiming>('silence', text);
+      const imported = bundle.presets.map((preset) => ({
+        ...preset,
+        builtin: false,
+      }));
+      const next = [...customPresets, ...imported];
+      setCustomPresets(next);
+      await persistCustom(next);
+      notify(`Imported ${imported.length} preset${imported.length === 1 ? '' : 's'}.`, 'success');
     } catch (error) {
       notify(`Preset import failed: ${describeError(error)}`, 'error');
     }
   };
 
-  const exportPresets = () => {
+  const exportPresets = async () => {
     const bundle: PresetDocuments['silence'] = {
       kind: 'silence',
       schemaVersion: 1,
       defaultId: presetId === 'custom' ? undefined : presetId,
       presets: allPresets,
     };
-    const blob = new Blob([JSON.stringify(bundle, null, 2)], {
-      type: 'application/json',
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = 'svaraflow-silence-presets.json';
-    anchor.click();
-    URL.revokeObjectURL(url);
+    try {
+      const text = await bridge().presetExport('silence', bundle);
+      const blob = new Blob([text], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'svaraflow-silence-presets.json';
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      notify(`Preset export failed: ${describeError(error)}`, 'error');
+    }
   };
 
   const remove = result?.remove ?? [];

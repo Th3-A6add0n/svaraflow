@@ -540,3 +540,31 @@ proptest! {
         prop_assert_eq!(parsed.chunks, transcript.chunks);
     }
 }
+
+#[test]
+fn deletes_a_chunk_and_undoes_exactly() {
+    let mut editor = Editor::new(common::sample()).expect("editor");
+    let original = editor.transcript().clone();
+    let removed = editor.delete_chunk("c1").expect("delete");
+    assert_eq!(removed.id, "c1");
+    assert!(editor
+        .transcript()
+        .chunks
+        .iter()
+        .all(|chunk| chunk.id != "c1"));
+    assert!(editor.undo());
+    assert_eq!(editor.transcript(), &original);
+    assert!(matches!(
+        editor.delete_chunk("missing"),
+        Err(Error::UnknownChunk(_))
+    ));
+}
+
+#[test]
+fn rename_is_metadata_and_not_an_undo_step() {
+    let mut editor = Editor::new(common::sample()).expect("editor");
+    editor.rename("  New name  ").expect("rename");
+    assert_eq!(editor.transcript().name, "New name");
+    assert!(!editor.can_undo());
+    assert!(editor.rename("  ").is_err());
+}

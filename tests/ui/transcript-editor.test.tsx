@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -117,8 +117,11 @@ describe('Transcript editor', () => {
     const dialog = screen.getByRole('dialog', { name: 'Transcript editor' });
     await user.click(within(dialog).getByRole('button', { name: 'Split before baat' }));
     fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    await waitFor(() =>
+      expect(within(dialog).getByRole('button', { name: 'Redo' })).toBeEnabled(),
+    );
     fireEvent.keyDown(window, { key: 's', ctrlKey: true });
-    expect(onSave).toHaveBeenCalledOnce();
+    await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
     expect(onSave.mock.calls[0][0].chunks).toHaveLength(2);
   });
 });

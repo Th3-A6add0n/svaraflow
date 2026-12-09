@@ -508,6 +508,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-presets"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "core-stt"
 version = "0.1.0"
 dependencies = [
@@ -3466,6 +3475,7 @@ dependencies = [
  "core-captions",
  "core-host",
  "core-models",
+ "core-presets",
  "core-stt",
  "serde",
  "serde_json",

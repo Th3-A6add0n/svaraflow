@@ -31,6 +31,10 @@ pub struct AppState {
     pub transcripts: crate::transcripts::TranscriptStore,
     /// Cancellation tokens for running transcriptions, keyed by job id.
     pub jobs: Mutex<HashMap<String, Arc<AtomicBool>>>,
+    /// Open transcript editor sessions.
+    pub editor_store: crate::editor::EditorStore,
+    /// Folder for user preset bundles.
+    pub presets_dir: PathBuf,
 }
 
 /// A structured error the UI can show without exposing internals.
