@@ -62,37 +62,39 @@ function handlerNames(): string[] {
 }
 
 function invokes(): Array<{ name: string; keys: string[] }> {
-  const source = ts.createSourceFile(
-    BRIDGE,
-    readFileSync(BRIDGE, 'utf8'),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TS,
-  );
   const calls: Array<{ name: string; keys: string[] }> = [];
-  function walk(node: ts.Node) {
-    if (
-      ts.isCallExpression(node) &&
-      ts.isIdentifier(node.expression) &&
-      node.expression.text === 'invoke' &&
-      node.arguments.length >= 1 &&
-      ts.isStringLiteral(node.arguments[0])
-    ) {
-      const name = node.arguments[0].text;
-      const keys =
-        node.arguments[1] && ts.isObjectLiteralExpression(node.arguments[1])
-          ? node.arguments[1].properties
-              .filter(
-                (property): property is ts.ShorthandPropertyAssignment | ts.PropertyAssignment =>
-                  ts.isShorthandPropertyAssignment(property) || ts.isPropertyAssignment(property),
-              )
-              .map((property) => property.name.getText())
-          : [];
-      calls.push({ name, keys });
+  for (const path of [BRIDGE, join(ROOT, 'app/ui/src/App.tsx')]) {
+    const source = ts.createSourceFile(
+      path,
+      readFileSync(path, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TSX,
+    );
+    function walk(node: ts.Node) {
+      if (
+        ts.isCallExpression(node) &&
+        ts.isIdentifier(node.expression) &&
+        node.expression.text === 'invoke' &&
+        node.arguments.length >= 1 &&
+        ts.isStringLiteral(node.arguments[0])
+      ) {
+        const name = node.arguments[0].text;
+        const keys =
+          node.arguments[1] && ts.isObjectLiteralExpression(node.arguments[1])
+            ? node.arguments[1].properties
+                .filter(
+                  (property): property is ts.ShorthandPropertyAssignment | ts.PropertyAssignment =>
+                    ts.isShorthandPropertyAssignment(property) || ts.isPropertyAssignment(property),
+                )
+                .map((property) => property.name.getText())
+            : [];
+        calls.push({ name, keys });
+      }
+      ts.forEachChild(node, walk);
     }
-    ts.forEachChild(node, walk);
+    walk(source);
   }
-  walk(source);
   return calls;
 }
 
