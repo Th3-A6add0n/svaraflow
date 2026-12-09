@@ -16,9 +16,9 @@ const completedSettings = {
   acknowledgedUntestedHosts: [],
 };
 
-async function openLanguage() {
+async function openLanguage(installed = ['hinglish', 'global', 'silero-v6']) {
   localStorage.setItem('svaraflow.settings', JSON.stringify(completedSettings));
-  localStorage.setItem('svaraflow.packs', JSON.stringify(['hinglish', 'global', 'indic']));
+  localStorage.setItem('svaraflow.packs', JSON.stringify(installed));
   const user = userEvent.setup();
   render(<App />);
   await screen.findByRole('heading', { name: 'What are we fixing today?' });
@@ -42,7 +42,6 @@ describe('Captions flow', () => {
 
   it('saves, imports and deletes user caption presets through the preset layer', async () => {
     const user = await openLanguage();
-    await user.click(screen.getByRole('button', { name: 'Hinglish (Roman)' }));
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
 
@@ -73,7 +72,10 @@ describe('Captions flow', () => {
     expect(await screen.findByRole('button', { name: 'Imported' })).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'Imported' }));
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await user.click(screen.getByRole('button', { name: 'Delete preset' }));
+    expect(screen.getByRole('button', { name: 'Imported' })).toBeInTheDocument();
+    confirmation.mockReturnValue(true);
     await user.click(screen.getByRole('button', { name: 'Delete preset' }));
     await waitFor(() =>
       expect(screen.queryByRole('button', { name: 'Imported' })).not.toBeInTheDocument(),
@@ -98,7 +100,6 @@ describe('Captions flow', () => {
     const bridge = new QuestionBridge({ instant: true });
     setBridge(bridge);
     const user = await openLanguage();
-    await user.click(screen.getByRole('button', { name: 'Hinglish (Roman)' }));
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     const dialog = await screen.findByRole('dialog', { name: 'Which language is this?' });
     expect(within(dialog).getByText(/Detected: hi/)).toBeInTheDocument();
@@ -109,11 +110,15 @@ describe('Captions flow', () => {
     expect(bridge.runs).toBe(2);
   });
 
-  it('asks the Hindi/Urdu/English question and transcribes', async () => {
+  it('blocks Auto when the Global pack is missing', async () => {
+    await openLanguage(['hinglish', 'silero-v6']);
+    expect(screen.getByRole('heading', { name: 'Captions · Language' })).toBeInTheDocument();
+    expect(screen.getByText(/Global pack is not/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Transcribe' })).toBeDisabled();
+  });
+
+  it('transcribes with auto detection and shows guard details', async () => {
     const user = await openLanguage();
-    expect(screen.getByText(/The detector returned/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Hinglish (Roman)' }));
-    expect(screen.getByRole('button', { name: /Transcribe/ })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     expect(
       await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 }),
@@ -124,7 +129,8 @@ describe('Captions flow', () => {
 
   it('re-flows, edits the style and adds captions', async () => {
     const user = await openLanguage();
-    await user.click(screen.getByRole('button', { name: 'Hindi (Devanagari)' }));
+    await user.click(screen.getByRole('radio', { name: 'Pick language' }));
+    await user.click(screen.getByRole('option', { name: /Hinglish/ }));
     await user.click(screen.getByRole('button', { name: /Transcribe/ }));
     await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
 
@@ -156,7 +162,8 @@ describe('Captions flow', () => {
     );
     await user.upload(screen.getByLabelText('Import SRT'), file);
     expect((await screen.findAllByText(/sample\.srt/)).length).toBeGreaterThan(0);
-    await user.click(screen.getByRole('button', { name: 'Hinglish (Roman)' }));
+    await user.click(screen.getByRole('radio', { name: 'Pick language' }));
+    await user.click(screen.getByRole('option', { name: /Hinglish/ }));
     expect(screen.getByRole('button', { name: /Open editor/ })).toBeEnabled();
     await user.click(screen.getByRole('button', { name: /Open editor/ }));
     expect(await screen.findByRole('heading', { name: 'Captions · Settings' })).toBeInTheDocument();
@@ -166,3 +173,4 @@ describe('Captions flow', () => {
     expect(within(dialog).getAllByRole('button', { name: 'Hide chunk' }).length).toBeGreaterThan(0);
   });
 });
+

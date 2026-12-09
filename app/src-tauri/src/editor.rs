@@ -113,6 +113,13 @@ pub enum EditorCommand {
         /// Hidden flag.
         hidden: bool,
     },
+    /// Lock or unlock one chunk so a re-flow keeps it.
+    SetLocked {
+        /// Chunk id.
+        chunk_id: String,
+        /// Locked flag.
+        locked: bool,
+    },
     /// Delete a whole chunk.
     DeleteChunk {
         /// Chunk id.
@@ -213,6 +220,10 @@ fn apply(editor: &mut Editor, command: EditorCommand) -> Result<usize, AppError>
         EditorCommand::MergeNearby { gap_ms } => editor.merge_nearby(gap_ms).map_err(editor_error),
         EditorCommand::SetHidden { chunk_id, hidden } => {
             editor.set_hidden(&chunk_id, hidden).map_err(editor_error)?;
+            Ok(1)
+        }
+        EditorCommand::SetLocked { chunk_id, locked } => {
+            editor.set_locked(&chunk_id, locked).map_err(editor_error)?;
             Ok(1)
         }
         EditorCommand::DeleteChunk { chunk_id } => {

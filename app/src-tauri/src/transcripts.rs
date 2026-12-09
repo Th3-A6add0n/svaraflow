@@ -8,11 +8,14 @@
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use core_captions::Transcript;
 use tauri::State;
 
 use crate::commands::{AppError, AppState};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// Folder layout and file operations for transcripts.
 #[derive(Debug, Clone)]
@@ -92,9 +95,7 @@ impl TranscriptStore {
             )
         })?;
         let path = self.transcript_path(sequence_id, &transcript.id);
-        let mut temporary = path.as_os_str().to_os_string();
-        temporary.push(".tmp");
-        let temporary = PathBuf::from(temporary);
+        let temporary = temp_path(&path);
         let bytes = serde_json::to_vec_pretty(transcript)
             .map_err(|error| AppError::new("transcript_write", error.to_string()))?;
         {
@@ -158,8 +159,12 @@ impl TranscriptStore {
 }
 
 /// Turn an arbitrary id into one safe path segment. Empty values become
-/// `default`; the length is capped so hostile ids cannot exhaust the path limit.
+/// `default`; a value that had to be changed or shortened keeps a stable hash
+/// so two distinct ids cannot collide, and Windows device names are prefixed.
 pub fn safe_key(value: &str) -> String {
+    if value.is_empty() {
+        return "default".to_string();
+    }
     let mut key: String = value
         .chars()
         .map(|character| {
@@ -173,8 +178,45 @@ pub fn safe_key(value: &str) -> String {
     if key.is_empty() {
         key.push_str("default");
     }
-    key.truncate(96);
+    key.truncate(80);
+    if key != value {
+        key.push('-');
+        key.push_str(&format!("{:016x}", fnv1a(value.as_bytes())));
+    }
+    if is_reserved_windows_name(&key) {
+        key.insert_str(0, "x-");
+    }
     key
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn is_reserved_windows_name(key: &str) -> bool {
+    let stem = key
+        .split('.')
+        .next()
+        .unwrap_or(key)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
+fn temp_path(path: &std::path::Path) -> PathBuf {
+    let unique = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".tmp-{}-{unique}", std::process::id()));
+    PathBuf::from(name)
 }
 
 fn store<'a>(state: &'a State<'_, AppState>) -> &'a TranscriptStore {

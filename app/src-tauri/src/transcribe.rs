@@ -48,6 +48,8 @@ pub struct TranscribeRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeProgressInfo {
+    /// Job id so concurrent runs can filter their events.
+    pub job_id: String,
     /// Stage name the UI translates.
     pub stage: String,
     /// Completed percentage from 0 to 100.
@@ -157,6 +159,7 @@ pub fn progress_info(progress: &TranscribeProgress) -> TranscribeProgressInfo {
         TranscribeStage::Done => ("done", "Finished".to_string()),
     };
     TranscribeProgressInfo {
+        job_id: String::new(),
         stage: stage.to_string(),
         percent: progress.percent,
         message,
@@ -272,9 +275,20 @@ pub fn transcribe_job(
         created_at: request.created_at.clone(),
     };
 
-    let result = transcribe_audio(&engine, &detector, &pcm, &pack, &options, progress, || {
-        cancel.load(Ordering::Relaxed)
-    })?;
+    let job_id = request.job_id.clone();
+    let mut wrapped = |mut info: TranscribeProgressInfo| {
+        info.job_id = job_id.clone();
+        progress(info);
+    };
+    let result = transcribe_audio(
+        &engine,
+        &detector,
+        &pcm,
+        &pack,
+        &options,
+        &mut wrapped,
+        || cancel.load(Ordering::Relaxed),
+    )?;
     transcripts.save(&request.sequence_id, &result.transcript)?;
     Ok(TranscribeOutcome {
         transcript: result.transcript,
@@ -316,7 +330,7 @@ pub async fn transcribe_file(
     let models_dir = state.models.models_dir.clone();
     let transcripts = state.transcripts.clone();
     let app_for_worker = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let joined = tauri::async_runtime::spawn_blocking(move || {
         transcribe_job(
             &request,
             &models_dir,
@@ -329,12 +343,11 @@ pub async fn transcribe_file(
             &cancel,
         )
     })
-    .await
-    .map_err(|error| AppError::new("worker_failed", error.to_string()))?;
+    .await;
     if let Ok(mut jobs) = state.jobs.lock() {
         jobs.remove(&job_id);
     }
-    result
+    joined.map_err(|error| AppError::new("worker_failed", error.to_string()))?
 }
 
 /// Ask a running transcription to stop between windows.

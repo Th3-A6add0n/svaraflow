@@ -264,14 +264,16 @@ function CaptionsLanguage() {
   }, [sequenceId]);
 
   const languageInfo = LANGUAGES.find(([value]) => value === language);
-  const packId = PACK_FOR_LANGUAGE[language] ?? 'global';
-  const packInstalled = packs.find((pack) => pack.id === packId)?.state === 'installed';
-  const canStart = Boolean(language) && (mode === 'pick' || questionAnswered);
-
-  const chooseQuestion = (value: string) => {
-    setLanguage(value);
-    setQuestionAnswered(true);
-  };
+  const pickPackId = PACK_FOR_LANGUAGE[language] ?? 'global';
+  const effectivePack = mode === 'auto' ? 'global' : pickPackId;
+  const globalInstalled = packs.find((pack) => pack.id === 'global')?.state === 'installed';
+  const sileroInstalled = packs.find((pack) => pack.id === 'silero-v6')?.state === 'installed';
+  const packInstalled = packs.find((pack) => pack.id === effectivePack)?.state === 'installed';
+  const canStart = imported
+    ? true
+    : mode === 'auto'
+      ? globalInstalled && sileroInstalled
+      : Boolean(language) && questionAnswered && packInstalled && sileroInstalled;
 
   const importSrt = async (file: File) => {
     try {
@@ -291,7 +293,13 @@ function CaptionsLanguage() {
   };
 
   const start = () => {
-    if (!language) return;
+    if (!canStart) return;
+    const chosenLanguage = imported
+      ? language || 'unknown'
+      : mode === 'auto'
+        ? 'auto'
+        : language;
+    const chosenPack = imported || mode === 'pick' ? pickPackId : 'global';
     setCaptionDraft({
       ...(captionDraft ?? {
         transcript: null,
@@ -302,8 +310,8 @@ function CaptionsLanguage() {
         audioPath: '',
       }),
       transcript: imported,
-      language,
-      packId,
+      language: chosenLanguage,
+      packId: chosenPack,
     });
     navigate(imported ? 'captions-settings' : 'captions-transcribing');
   };
@@ -339,7 +347,8 @@ function CaptionsLanguage() {
           <h1 className="page-title">Captions · Language</h1>
           <p className="page-subtitle">
             Hinglish and Hindi are separate entries. Auto detection can confuse
-            mixed Hindi, Urdu and English, so it asks before decoding.
+            mixed Hindi, Urdu and English, so it asks after detection when the
+            result is ambiguous.
           </p>
         </div>
       </header>
@@ -360,25 +369,10 @@ function CaptionsLanguage() {
         {mode === 'auto' ? (
           <div className="question-card">
             <p>
-              The detector returned a Hindi, Urdu or English-mixed result. Which
-              one do you want?
+              Detection runs first on the Global pack. If the result is Hindi,
+              Urdu or English-mixed, the app asks which language you want before
+              finishing the run.
             </p>
-            <div className="flow-row">
-              {[
-                ['hinglish', 'Hinglish (Roman)'],
-                ['hi', 'Hindi (Devanagari)'],
-                ['ur', 'Urdu'],
-                ['en', 'English'],
-              ].map(([value, label]) => (
-                <Button
-                  key={value}
-                  variant={language === value ? 'primary' : 'secondary'}
-                  onClick={() => chooseQuestion(value)}
-                >
-                  {label}
-                </Button>
-              ))}
-            </div>
           </div>
         ) : (
           <SearchableList
@@ -396,25 +390,38 @@ function CaptionsLanguage() {
             }}
           />
         )}
-        {languageInfo ? (
+        {mode === 'pick' && languageInfo ? (
           <p className="flow-meta">
             {languageInfo[1]} uses the {languageInfo[2]} pack ({languageInfo[3]}).
             {packInstalled ? ' Installed.' : ' Download it first.'}
           </p>
         ) : null}
-        {!packInstalled && language ? (
+        {(mode === 'auto' ? !globalInstalled : !packInstalled) ? (
           <Banner
             kind="warning"
             title="Pack missing"
             action={
               <Button variant="secondary" onClick={() => navigate('packs')}>
                 <DownloadCloud size={16} strokeWidth={1.75} aria-hidden="true" />
-                Download ({languageInfo?.[3]})
+                Download ({mode === 'auto' ? '834 MB' : languageInfo?.[3]})
               </Button>
             }
           >
-            The {languageInfo?.[2]} pack is not installed. Download it instead of
-            starting the run.
+            The {mode === 'auto' ? 'Global' : languageInfo?.[2]} pack is not
+            installed. Download it instead of starting the run.
+          </Banner>
+        ) : null}
+        {!sileroInstalled ? (
+          <Banner
+            kind="warning"
+            title="Speech detector missing"
+            action={
+              <Button variant="secondary" onClick={() => navigate('packs')}>
+                Download (2.1 MB)
+              </Button>
+            }
+          >
+            The Silero v6 speech detector is required before any transcription.
           </Banner>
         ) : null}
         <Banner kind="info" title="CPU only">
@@ -506,7 +513,13 @@ function CaptionsLanguage() {
 
       <footer className="flow-actions">
         <span className="flow-actions__hint">
-          {canStart ? 'Ready to transcribe.' : 'Choose a language first.'}
+          {canStart
+            ? 'Ready to transcribe.'
+            : imported
+              ? 'Choose a language for the imported transcript.'
+              : mode === 'auto'
+                ? 'Download the Global pack and the speech detector first.'
+                : 'Choose a language and install its packs first.'}
         </span>
         <span />
         <Button variant="primary" disabled={!canStart} onClick={start}>
@@ -730,14 +743,19 @@ function CaptionsSettings() {
   useEffect(() => {
     void (async () => {
       const documents = await bridge().bundledPresets();
-      const user = await bridge().presetUserLoad<CaptionStyle>('captions');
-      const merged = {
-        ...documents.captions,
-        presets: [
-          ...documents.captions.presets,
-          ...user.presets.map((preset) => ({ ...preset, builtin: false })),
-        ],
-      };
+      let merged = documents.captions;
+      try {
+        const user = await bridge().presetUserLoad<CaptionStyle>('captions');
+        merged = {
+          ...documents.captions,
+          presets: [
+            ...documents.captions.presets,
+            ...user.presets.map((preset) => ({ ...preset, builtin: false })),
+          ],
+        };
+      } catch (error) {
+        notify(`Presets could not be loaded: ${describeError(error)}`, 'error');
+      }
       setPresets(merged);
       const defaultPreset =
         merged.presets.find((preset) => preset.id === merged.defaultId) ??
@@ -747,7 +765,7 @@ function CaptionsSettings() {
         setStyle(defaultPreset.value);
       }
     })();
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     if (!transcript) return;
@@ -766,29 +784,35 @@ function CaptionsSettings() {
       });
   };
 
-  const mergeNearby = () => {
-    const merged: Chunk[] = [];
-    for (const chunk of chunks) {
-      const previous = merged[merged.length - 1];
-      if (
-        previous &&
-        !previous.locked &&
-        !chunk.locked &&
-        (chunk.words[0]?.startMs ?? 0) - (previous.words[previous.words.length - 1]?.endMs ?? 0) <=
-          mergeGap
-      ) {
-        merged[merged.length - 1] = {
-          ...previous,
-          id: previous.id,
-          words: [...previous.words, ...chunk.words],
-        };
-      } else {
-        merged.push(chunk);
-      }
+  const mergeNearby = async () => {
+    if (!transcript) return;
+    const session = await bridge().editorOpen({ ...transcript, chunks });
+    try {
+      const view = await bridge().editorApply(session.sessionId, {
+        kind: 'mergeNearby',
+        gapMs: mergeGap,
+      });
+      setChunks(view.transcript.chunks);
+      setCaptionDraft({
+        ...(captionDraft ?? {
+          transcript: null,
+          language: 'hinglish',
+          packId: 'hinglish',
+          sequenceId,
+          sequenceName: sequence?.name ?? 'Sequence',
+        }),
+        transcript: view.transcript,
+      });
+      notify(
+        `${view.transcript.chunks.length} captions after merging ${view.changed}.`,
+        'info',
+      );
+    } catch (error) {
+      notify(`Merge failed: ${describeError(error)}`, 'error');
+    } finally {
+      await bridge().editorClose(session.sessionId);
+      setMergeOpen(false);
     }
-    setChunks(merged);
-    setMergeOpen(false);
-    notify(`Merged to ${merged.length} captions.`, 'info');
   };
 
   const presetList = presets?.presets ?? [];
@@ -922,7 +946,16 @@ function CaptionsSettings() {
       setRunOpen(false);
       setFinished(true);
     } catch (error) {
-      setRunError(describeError(error));
+      const code = (error as { code?: string }).code;
+      setRunError(
+        code === 'host_disconnected'
+          ? stateCopy('bridgeLost')
+          : code === 'disk_full'
+            ? stateCopy('diskLow')
+            : code === 'backup_failed'
+              ? stateCopy('backupFailed')
+              : describeError(error),
+      );
     }
   };
 
@@ -1157,7 +1190,7 @@ function CaptionsSettings() {
             />
           ) : null}
           {mergeOpen ? (
-            <Button variant="secondary" onClick={mergeNearby}>
+            <Button variant="secondary" onClick={() => void mergeNearby()}>
               Merge
             </Button>
           ) : null}

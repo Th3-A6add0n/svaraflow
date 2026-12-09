@@ -181,9 +181,15 @@ fn overwriting_replaces_the_document() {
 }
 
 #[test]
-fn empty_ids_use_the_default_segment() {
+fn empty_ids_use_the_default_segment_and_collisions_keep_a_hash() {
     assert_eq!(safe_key(""), "default");
-    assert_eq!(safe_key("///"), "___");
-    assert!(safe_key(&"x".repeat(200)).len() <= 96);
+    assert!(!safe_key("///").contains('/'));
+    assert_ne!(safe_key("a/b"), safe_key("a_b"));
+    assert_ne!(
+        safe_key(&format!("{}x", "x".repeat(100))),
+        safe_key(&"x".repeat(100))
+    );
+    assert!(safe_key("CON").starts_with("x-"));
     assert_eq!(safe_key("valid-id_1"), "valid-id_1");
+    assert!(safe_key(&"x".repeat(200)).len() <= 100);
 }

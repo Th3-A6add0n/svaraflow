@@ -278,7 +278,7 @@ function SettingsStep() {
   const [settings, setSettings] = useState<SilenceSettings>(defaultSettings());
   const [result, setResult] = useState<SilenceResult | null>(null);
   const [wave, setWave] = useState<WaveformData | null>(null);
-  const [audioPath, setAudioPath] = useState<string | null>(null);
+  const [mapDuration, setMapDuration] = useState(0);
   const [clips, setClips] = useState<ClipSpec[]>([]);
   const [analysisMs, setAnalysisMs] = useState(0);
   const [presets, setPresets] = useState<PresetDocuments['silence'] | null>(null);
@@ -305,10 +305,14 @@ function SettingsStep() {
     void (async () => {
       const presetsDoc = await bridge().bundledPresets();
       setPresets(presetsDoc.silence);
-      const user = await bridge().presetUserLoad<SilenceTiming>('silence');
-      setCustomPresets(
-        user.presets.map((preset) => ({ ...preset, builtin: false })),
-      );
+      try {
+        const user = await bridge().presetUserLoad<SilenceTiming>('silence');
+        setCustomPresets(
+          user.presets.map((preset) => ({ ...preset, builtin: false })),
+        );
+      } catch (error) {
+        notify(`Presets could not be loaded: ${describeError(error)}`, 'error');
+      }
       const defaultPreset =
         presetsDoc.silence.presets.find(
           (preset) => preset.id === presetsDoc.silence.defaultId,
@@ -326,20 +330,28 @@ function SettingsStep() {
   useEffect(() => {
     void (async () => {
       const map = await bridge().audioMap(selection.trackIds);
-      const path = map.clips[0]?.path ?? 'mock://audio.wav';
-      setAudioPath(path);
       setClips(map.clips);
-      setWave(await bridge().waveform(path, 20));
+      setMapDuration(map.durationMs);
+      const range = selection.range ?? {
+        startMs: 0,
+        endMs: map.durationMs,
+      };
+      if (map.clips.length > 0) {
+        setWave(await bridge().waveformMap(map.clips, range, 20));
+      }
     })();
-    // The key changes only when the selected tracks change.
-  }, [trackKey]);
+    // The key changes only when the selected tracks or range change.
+  }, [trackKey, rangeKey]);
+
+  const duration = wave?.durationMs ?? mapDuration ?? 90_000;
 
   useEffect(() => {
-    if (!audioPath) return;
+    if (clips.length === 0) return;
     let alive = true;
+    const range = selection.range ?? { startMs: 0, endMs: mapDuration || duration };
     const timer = window.setTimeout(async () => {
       const started = performance.now();
-      const next = await bridge().analyzeSilence(audioPath, settings);
+      const next = await bridge().analyzeSilenceMap(clips, range, settings);
       if (!alive) return;
       setResult(next);
       setAnalysisMs(performance.now() - started);
@@ -348,9 +360,7 @@ function SettingsStep() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [audioPath, settings]);
-
-  const duration = wave?.durationMs ?? 90_000;
+  }, [clips, rangeKey, settings, mapDuration, duration]);
 
   const togglePlay = async () => {
     if (playing) {
@@ -952,7 +962,16 @@ function RunDialog({
           backupId: backup,
         });
       } catch (error) {
-        setFailed(describeError(error));
+        const code = (error as { code?: string }).code;
+        setFailed(
+          code === 'host_disconnected'
+            ? stateCopy('bridgeLost')
+            : code === 'disk_full'
+              ? stateCopy('diskLow')
+              : code === 'backup_failed'
+                ? stateCopy('backupFailed')
+                : describeError(error),
+        );
         setStage('idle');
       }
     })();

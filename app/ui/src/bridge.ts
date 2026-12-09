@@ -94,6 +94,12 @@ export interface Bridge {
 
   waveform(path: string, windowMs: number): Promise<WaveformData>;
   analyzeSilence(path: string, settings: SilenceSettings): Promise<SilenceResult>;
+  waveformMap(clips: ClipSpec[], range: Range, windowMs: number): Promise<WaveformData>;
+  analyzeSilenceMap(
+    clips: ClipSpec[],
+    range: Range,
+    settings: SilenceSettings,
+  ): Promise<SilenceResult>;
   playbackUrl(clips: ClipSpec[], range: Range): Promise<string | null>;
 
   backupCreate(): Promise<string>;
@@ -383,6 +389,10 @@ function mockEditorCommand(session: MockEditorSession, command: EditorCommand): 
     }
     case 'setHidden': {
       session.transcript.chunks[index].hidden = command.hidden;
+      return 1;
+    }
+    case 'setLocked': {
+      session.transcript.chunks[index].locked = command.locked;
       return 1;
     }
     case 'deleteChunk': {
@@ -762,6 +772,22 @@ export class MockBridge implements Bridge {
     return mockAnalyze(settings);
   }
 
+  async waveformMap(
+    _clips: ClipSpec[],
+    _range: Range,
+    windowMs: number,
+  ): Promise<WaveformData> {
+    return mockWaveform(Math.max(5, windowMs));
+  }
+
+  async analyzeSilenceMap(
+    _clips: ClipSpec[],
+    _range: Range,
+    settings: SilenceSettings,
+  ): Promise<SilenceResult> {
+    return mockAnalyze(settings);
+  }
+
   async playbackUrl(): Promise<string | null> {
     return null;
   }
@@ -1131,6 +1157,22 @@ export class TauriBridge implements Bridge {
     return invoke<SilenceResult>('analyze_silence_file', { path, settings });
   }
 
+  async waveformMap(
+    clips: ClipSpec[],
+    range: Range,
+    windowMs: number,
+  ): Promise<WaveformData> {
+    return invoke<WaveformData>('waveform_map', { clips, range, windowMs });
+  }
+
+  async analyzeSilenceMap(
+    clips: ClipSpec[],
+    range: Range,
+    settings: SilenceSettings,
+  ): Promise<SilenceResult> {
+    return invoke<SilenceResult>('analyze_silence_map', { clips, range, settings });
+  }
+
   async playbackUrl(clips: ClipSpec[], range: Range): Promise<string | null> {
     const path = await invoke<string>('render_playback', { clips, range });
     return convertFileSrc(path);
@@ -1211,6 +1253,7 @@ export class TauriBridge implements Bridge {
   ): Promise<TranscribeOutcome> {
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = await listen<ProgressInfo>('transcribe-progress', (event) => {
+      if (event.payload.jobId && event.payload.jobId !== request.jobId) return;
       handlers.onProgress(event.payload);
     });
     try {
@@ -1296,6 +1339,7 @@ export class TauriBridge implements Bridge {
   ): Promise<InstalledPack> {
     const { listen } = await import('@tauri-apps/api/event');
     const unlisten = await listen<ProgressInfo>('pack-progress', (event) => {
+      if (event.payload.packId && event.payload.packId !== id) return;
       handlers.onProgress(event.payload);
     });
     try {
@@ -1325,10 +1369,20 @@ export function hasTauri(): boolean {
 
 let shared: Bridge | null = null;
 
-/** The bridge for this window; the mock is used in a plain browser. */
+/** The bridge for this window; the mock is used only outside the desktop shell. */
 export function bridge(): Bridge {
   if (!shared) {
-    shared = hasTauri() ? new TauriBridge() : new MockBridge();
+    if (hasTauri()) {
+      shared = new TauriBridge();
+    } else {
+      // MockBridge is a development and test double, never the product path.
+      // A production web bundle without Tauri must fail loudly instead of
+      // silently running the in-memory host.
+      if (import.meta.env.PROD) {
+        throw new Error('The SvaraFlow desktop bridge is unavailable in this build.');
+      }
+      shared = new MockBridge();
+    }
   }
   return shared;
 }

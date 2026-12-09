@@ -87,7 +87,10 @@ describe('screens against the mock bridge', () => {
     expect(await card.findByText('Installed')).toBeInTheDocument();
     await user.click(card.getByRole('button', { name: 'Verify' }));
     expect(await screen.findByText(/passed its checksum/)).toBeInTheDocument();
-    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const confirmation = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await user.click(card.getByRole('button', { name: 'Delete' }));
+    expect(card.getByRole('button', { name: 'Verify' })).toBeInTheDocument();
+    confirmation.mockReturnValue(true);
     await user.click(card.getByRole('button', { name: 'Delete' }));
     expect(await card.findByRole('button', { name: 'Download' })).toBeInTheDocument();
   });

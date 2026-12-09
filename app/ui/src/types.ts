@@ -251,6 +251,7 @@ export type EditorCommand =
   | { kind: 'splitByCharacters'; characters: string }
   | { kind: 'mergeNearby'; gapMs?: number }
   | { kind: 'setHidden'; chunkId: string; hidden: boolean }
+  | { kind: 'setLocked'; chunkId: string; locked: boolean }
   | { kind: 'deleteChunk'; chunkId: string }
   | { kind: 'rename'; name: string }
   | { kind: 'undo' }
@@ -335,6 +336,8 @@ export interface ProgressInfo {
   message?: string;
   etaMs?: number;
   detail?: string;
+  jobId?: string;
+  packId?: string;
 }
 
 export interface JobHandle {

@@ -78,6 +78,51 @@ fn render_writes_a_decodable_preview() {
 }
 
 #[test]
+fn a_clip_map_mixes_offsets_and_speed_for_waveform_and_analysis() {
+    let dir = temp_dir("map");
+    let first = dir.join("first.wav");
+    let second = dir.join("second.wav");
+    write_sine(&first, 1);
+    write_sine(&second, 1);
+    let clips = vec![
+        clip(&first, 1000),
+        ClipSpec {
+            path: second.clone(),
+            src_in_ms: 200,
+            src_out_ms: 700,
+            timeline_start_ms: 1000,
+            speed: 2.0,
+            enabled: true,
+            gain_db: 0.0,
+        },
+    ];
+    let range = Range {
+        start_ms: 0,
+        end_ms: 1500,
+    };
+    let mixed = crate::commands::map_pcm(&clips, range).expect("map");
+    assert_eq!(mixed.len(), 24_000);
+    let direct = core_audio::mix(&clips, range).expect("direct mix");
+    assert_eq!(mixed, direct.samples);
+    let wave = crate::commands::waveform_data(&mixed, 20);
+    assert_eq!(wave.duration_ms, 1500);
+    assert_eq!(wave.peaks.len(), 75);
+    let settings = core_audio::SilenceSettings {
+        threshold_db: -40.0,
+        auto: true,
+        remove_longer_than_ms: 10,
+        keep_talks_longer_than_ms: 0,
+        margin_before_ms: 0,
+        margin_after_ms: 0,
+        mode: core_audio::SilenceMode::Remove,
+    };
+    let result = core_audio::analyze(&mixed, &settings).expect("analysis");
+    assert_eq!(result.keep.first().map(|range| range.start_ms), Some(0));
+    assert_eq!(result.keep.last().map(|range| range.end_ms), Some(1250));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_empty_clip_map_is_rejected() {
     let dir = temp_dir("empty");
     let error = render(

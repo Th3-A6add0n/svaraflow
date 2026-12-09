@@ -106,6 +106,8 @@ pub struct PackStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelProgress {
+    /// Pack id so concurrent downloads can filter their events.
+    pub pack_id: String,
     /// Stage name: `downloading` or `verifying`.
     pub stage: String,
     /// Completed percentage from 0 to 100.
@@ -234,6 +236,7 @@ pub fn download_pack_files(
                 .unwrap_or(100)
                 .min(99);
             progress(ModelProgress {
+                pack_id: pack.id.clone(),
                 stage: "downloading".to_string(),
                 percent,
                 message: format!("Downloading file {} of {total_files}", index + 1),
@@ -244,6 +247,7 @@ pub fn download_pack_files(
         .map_err(download_error)?;
         done_bytes = done_bytes.saturating_add(file.size);
         progress(ModelProgress {
+            pack_id: pack.id.clone(),
             stage: "verifying".to_string(),
             percent: u8::try_from(done_bytes.saturating_mul(100) / total_bytes)
                 .unwrap_or(100)
@@ -337,17 +341,16 @@ pub async fn download_pack(
     let models_dir = state.models.models_dir.clone();
     let pack_for_worker = pack.clone();
     let app_for_worker = app.clone();
-    let result = tauri::async_runtime::spawn_blocking(move || {
+    let joined = tauri::async_runtime::spawn_blocking(move || {
         download_pack_files(&models_dir, &pack_for_worker, &cancel, &mut |progress| {
             let _ = app_for_worker.emit("pack-progress", &progress);
         })
     })
-    .await
-    .map_err(|error| AppError::new("worker_failed", error.to_string()))?;
+    .await;
     if let Ok(mut downloads) = state.models.downloads.lock() {
         downloads.remove(&id);
     }
-    result?;
+    joined.map_err(|error| AppError::new("worker_failed", error.to_string()))??;
     Ok(pack_status(&state.models.models_dir, &pack, false))
 }
 
@@ -386,9 +389,30 @@ pub fn delete_pack(state: State<'_, AppState>, id: String) -> Result<(), AppErro
         .find(&id)
         .cloned()
         .ok_or_else(|| AppError::new("pack_unknown", format!("unknown pack {id}")))?;
-    if let Ok(downloads) = state.models.downloads.lock() {
+    let active = if let Ok(downloads) = state.models.downloads.lock() {
         if let Some(token) = downloads.get(&id) {
             token.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if active {
+        // The worker removes its token after the transfer loop; wait so a
+        // late install cannot recreate a file the user just deleted.
+        for _ in 0..500 {
+            let still = state
+                .models
+                .downloads
+                .lock()
+                .map(|downloads| downloads.contains_key(&id))
+                .unwrap_or(false);
+            if !still {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
     delete_pack_files(&state.models.models_dir, &pack);
