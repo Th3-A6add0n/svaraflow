@@ -23,6 +23,7 @@ import type {
   InstalledPack,
   Preset,
   PresetDocuments,
+  Range,
   ScopeMode,
   Transcript,
 } from '../types';
@@ -132,27 +133,74 @@ function CaptionsSections() {
   const [trackIds, setTrackIds] = useState<string[]>(
     sequence?.tracks.map((track) => track.id) ?? [],
   );
-  const canValidate = scope !== null && trackIds.length > 0;
+  const [selected, setSelected] = useState<{
+    ranges: Range[];
+    trackIds: string[];
+  } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const canValidate = scope !== null && selected !== null && trackIds.length > 0;
   const locked = (sequence?.tracks ?? []).some(
     (track) => trackIds.includes(track.id) && track.locked,
   );
 
+  useEffect(() => {
+    setSelected(null);
+    if (!scope) return;
+    let alive = true;
+    setChecking(true);
+    void (async () => {
+      try {
+        const selection = await bridge().scopeGet(scope);
+        if (!alive) return;
+        if (selection.ranges.length === 0) {
+          notify('The host returned no selected range.', 'warning');
+          return;
+        }
+        if (selection.trackIds.length === 0) {
+          notify('The host returned no audio tracks for this scope.', 'warning');
+          return;
+        }
+        setSelected({ ranges: selection.ranges, trackIds: selection.trackIds });
+        setTrackIds(selection.trackIds);
+      } catch (error) {
+        if (alive) notify(`Scope check failed: ${describeError(error)}`, 'error');
+      } finally {
+        if (alive) setChecking(false);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [scope, notify]);
+
+  const selectedDuration = selected
+    ? selected.ranges.reduce(
+        (total, range) => total + (range.endMs - range.startMs),
+        0,
+      )
+    : 0;
+
   const validate = async () => {
-    if (!canValidate) return;
+    if (!scope || !selected) return;
     try {
-      const map = await bridge().audioMap(trackIds);
-      const audioPath = map.clips.find((clip) => clip.enabled)?.path ?? '';
-      if (!audioPath) {
+      const map = await bridge().audioMap(selected.trackIds);
+      if (map.clips.length === 0) {
         notify('The host returned no audio for the selected tracks.', 'error');
         return;
       }
+      const range = {
+        startMs: selected.ranges[0].startMs,
+        endMs: selected.ranges[selected.ranges.length - 1].endMs,
+      };
       setCaptionDraft({
         transcript: null,
         language: '',
         packId: '',
         sequenceId: sequence?.id ?? 'default',
         sequenceName: sequence?.name ?? 'Sequence',
-        audioPath,
+        audioPath: map.clips.find((clip) => clip.enabled)?.path ?? '',
+        clips: map.clips,
+        range,
       });
       navigate('captions-language');
     } catch (error) {
@@ -204,7 +252,15 @@ function CaptionsSections() {
         <p className="flow-meta">
           {scope === null
             ? 'Choose the entire timeline or the in/out range.'
-            : `${formatDuration(scope === 'inout' ? 37_000 : 90_000)} selected`}
+            : checking
+              ? 'Checking the host selection…'
+              : selected
+                ? `${formatDuration(selectedDuration)} selected${
+                    selected.ranges.length > 1
+                      ? ` in ${selected.ranges.length} ranges`
+                      : ''
+                  }`
+                : 'No range or audio was found for this scope.'}
         </p>
         <div className="track-list">
           {(sequence?.tracks ?? []).map((track, index) => (
@@ -562,6 +618,8 @@ function CaptionsTranscribing() {
         const outcome = await bridge().transcribe(
           {
             audioPath: captionDraft.audioPath ?? '',
+            clips: captionDraft.clips ?? [],
+            range: captionDraft.range,
             language: captionDraft.language,
             packId: captionDraft.packId,
             sequenceId,
@@ -930,11 +988,13 @@ function CaptionsSettings() {
     setRunError(null);
     setRunStage('Analysing');
     setRunProgress(8);
+    let backupId: string | null = null;
     try {
       await new Promise((resolve) => setTimeout(resolve, 250));
       setRunStage('Backing up');
       setRunProgress(30);
       const backup = await bridge().backupCreate();
+      backupId = backup;
       setRunBackup(backup);
       await new Promise((resolve) => setTimeout(resolve, 200));
       setRunStage('Cutting');
@@ -947,14 +1007,24 @@ function CaptionsSettings() {
       setFinished(true);
     } catch (error) {
       const code = (error as { code?: string }).code;
+      let suffix = '';
+      if (backupId) {
+        try {
+          await bridge().restore(backupId);
+          suffix = ' The backup was restored.';
+          setRunBackup(null);
+        } catch {
+          suffix = ' The backup could not be restored; use Restore.';
+        }
+      }
       setRunError(
-        code === 'host_disconnected'
+        (code === 'host_disconnected'
           ? stateCopy('bridgeLost')
           : code === 'disk_full'
             ? stateCopy('diskLow')
             : code === 'backup_failed'
               ? stateCopy('backupFailed')
-              : describeError(error),
+              : describeError(error)) + suffix,
       );
     }
   };

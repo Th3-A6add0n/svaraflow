@@ -1,9 +1,10 @@
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import App from '../../app/ui/src/App';
 import { MockBridge, setBridge } from '../../app/ui/src/bridge';
+import type { AudioMap, Range, ScopeSelection, SilenceResult } from '../../app/ui/src/types';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -34,6 +35,7 @@ describe('Silences flow', () => {
 
   afterEach(() => {
     setBridge(null);
+    vi.unstubAllGlobals();
   });
 
   it('requires a scope before validating sections', async () => {
@@ -45,7 +47,9 @@ describe('Silences flow', () => {
     await user.click(screen.getByRole('radio', { name: 'In/Out points' }));
     expect(validate).toBeEnabled();
     await user.click(screen.getByRole('button', { name: 'Clear selection' }));
-    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled(),
+    );
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     await user.click(screen.getByLabelText('Include A1 · Dialogue'));
     await user.click(validate);
@@ -93,6 +97,8 @@ describe('Silences flow', () => {
   });
 
   it('runs the cut, shows the finish dialog and can restore from history', async () => {
+    // The run dialog has four staged delays; a hosted Linux runner needs more
+    // than the default 5 s.
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     await user.click(screen.getByRole('button', { name: 'Validate sections' }));
@@ -110,7 +116,7 @@ describe('Silences flow', () => {
     expect(await screen.findByText('Previous runs')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Restore' }));
     expect(await screen.findByText(/Restored/)).toBeInTheDocument();
-  });
+  }, 15_000);
 
   it('cancels before cutting without a finish dialog', async () => {
     const user = await openSilences();
@@ -125,5 +131,183 @@ describe('Silences flow', () => {
       expect(screen.queryByRole('heading', { name: 'Cutting silences' })).not.toBeInTheDocument(),
     );
     expect(screen.queryByRole('heading', { name: 'Finished' })).not.toBeInTheDocument();
+  });
+
+  it('keeps Validate disabled when the host returns no range', async () => {
+    class NoRangeBridge extends MockBridge {
+      async scopeGet(mode: ScopeSelection['mode']): Promise<ScopeSelection> {
+        return { mode, ranges: [], trackIds: ['A1'], selectedClipIds: [] };
+      }
+    }
+    setBridge(new NoRangeBridge({ instant: true }));
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    expect(
+      await screen.findByText('No range or audio was found for this scope.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled();
+  });
+
+  it('clears the preview and keeps Cut disabled when the selected tracks have no audio', async () => {
+    class EmptyMapBridge extends MockBridge {
+      empty = false;
+      async audioMap(trackIds: string[]): Promise<AudioMap> {
+        if (this.empty) return { durationMs: 0, clips: [] };
+        return super.audioMap(trackIds);
+      }
+    }
+    const bridge = new EmptyMapBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    bridge.empty = true;
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    expect(await screen.findByText(/no audio/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cut silences' })).toBeDisabled();
+  });
+
+  it('sends timeline-absolute removals for a scope that starts at five seconds', async () => {
+    class RecordingBridge extends MockBridge {
+      cuts: Range[][] = [];
+      async cutApply(
+        backupId: string,
+        ranges: Range[],
+      ): Promise<{ applied: number; elapsedMs: number }> {
+        this.cuts.push(ranges);
+        return super.cutApply(backupId, ranges);
+      }
+    }
+    const bridge = new RecordingBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'In/Out points' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 });
+    expect(bridge.cuts).toHaveLength(1);
+    expect(bridge.cuts[0].length).toBeGreaterThan(0);
+    for (const range of bridge.cuts[0]) {
+      expect(range.startMs).toBeGreaterThanOrEqual(5_000);
+    }
+  });
+
+  it('clears the result and keeps Cut disabled when analysis fails', async () => {
+    class FailingAnalysisBridge extends MockBridge {
+      async analyzeSilenceMap(): Promise<SilenceResult> {
+        throw new Error('analysis boom');
+      }
+    }
+    setBridge(new FailingAnalysisBridge({ instant: true }));
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    expect(await screen.findByText(/Analysis failed/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cut silences' })).toBeDisabled();
+  });
+
+  it('analyses every scope range, not only the first', async () => {
+    class TwoRangeBridge extends MockBridge {
+      analysed: Range[] = [];
+      async scopeGet(mode: ScopeSelection['mode']): Promise<ScopeSelection> {
+        return {
+          mode,
+          ranges: [
+            { startMs: 0, endMs: 2_000 },
+            { startMs: 5_000, endMs: 7_000 },
+          ],
+          trackIds: ['A1'],
+          selectedClipIds: [],
+        };
+      }
+      async analyzeSilenceMap(
+        clips: Parameters<MockBridge['analyzeSilenceMap']>[0],
+        range: Range,
+        settings: Parameters<MockBridge['analyzeSilenceMap']>[2],
+      ): Promise<SilenceResult> {
+        this.analysed.push(range);
+        return super.analyzeSilenceMap(clips, range, settings);
+      }
+    }
+    const bridge = new TwoRangeBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await waitFor(() => expect(bridge.analysed.length).toBe(2));
+    expect(bridge.analysed).toContainEqual({ startMs: 0, endMs: 2_000 });
+    expect(bridge.analysed).toContainEqual({ startMs: 5_000, endMs: 7_000 });
+  });
+
+  it('skips a 50 ms removal at double speed on the real audio element', async () => {
+    class FakeAudio {
+      static last: FakeAudio | null = null;
+      currentTime = 0;
+      playbackRate = 1;
+      preload = '';
+      paused = true;
+      ended = false;
+      constructor(public src: string) {
+        FakeAudio.last = this;
+      }
+      play(): Promise<void> {
+        this.paused = false;
+        return Promise.resolve();
+      }
+      pause(): void {
+        this.paused = true;
+      }
+    }
+    vi.stubGlobal('Audio', FakeAudio);
+    class FixedBridge extends MockBridge {
+      async playbackUrl(): Promise<string | null> {
+        return 'asset://fake-preview.wav';
+      }
+      async analyzeSilenceMap(): Promise<SilenceResult> {
+        return {
+          keep: [],
+          remove: [{ startMs: 250, endMs: 300 }],
+          savedMs: 50,
+          detectedDb: -40,
+          thresholdFallback: false,
+          mode: 'remove',
+        };
+      }
+    }
+    setBridge(new FixedBridge({ instant: true }));
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+    );
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: '×2' }));
+    await user.click(screen.getByRole('switch', { name: 'Skip silences' }));
+    await user.click(screen.getByRole('button', { name: 'Play preview' }));
+    await screen.findByRole('button', { name: 'Pause preview' });
+    const audio = FakeAudio.last;
+    expect(audio).not.toBeNull();
+    audio!.currentTime = 0.21;
+    await waitFor(() => expect(audio!.currentTime).toBeCloseTo(0.3, 3), {
+      timeout: 1000,
+    });
   });
 });

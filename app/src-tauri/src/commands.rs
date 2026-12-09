@@ -24,10 +24,10 @@ pub struct AppState {
     /// Mock host setup actions in development builds; T7 adds the real
     /// per-user installer. `None` in release builds.
     pub installer: Option<Arc<core_host::MockInstaller>>,
-    /// Decoded 16 kHz PCM keyed by path and modification time.
-    pub pcm_cache: Mutex<HashMap<String, Arc<Vec<f32>>>>,
-    /// Mixed PCM keyed by clip map and range.
-    pub mix_cache: Mutex<HashMap<u64, Arc<Vec<f32>>>>,
+    /// Decoded 16 kHz PCM keyed by path, modification time and size.
+    pub pcm_cache: Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>>,
+    /// Mixed PCM keyed by clip map, source metadata and range.
+    pub mix_cache: Arc<Mutex<HashMap<u64, Arc<Vec<f32>>>>>,
     /// Model catalog, folder and active downloads.
     pub models: crate::models::ModelState,
     /// Per-sequence transcript storage.
@@ -126,6 +126,12 @@ pub struct BundledPresets {
     pub captions: serde_json::Value,
 }
 
+/// Two hours of mono 16 kHz samples across the PCM and mix caches.
+const AUDIO_CACHE_BUDGET_SAMPLES: usize = core_audio::TARGET_SAMPLE_RATE as usize * 60 * 60 * 2;
+
+/// The waveform view never receives more peaks than this.
+const MAX_WAVE_PEAKS: usize = 200_000;
+
 pub(crate) fn audio_error(error: core_audio::AudioError) -> AppError {
     let code = match &error {
         core_audio::AudioError::MissingMedia(_) => "media_missing",
@@ -135,11 +141,17 @@ pub(crate) fn audio_error(error: core_audio::AudioError) -> AppError {
     AppError::new(code, error.to_string())
 }
 
+/// Pick a peak window that keeps the peak count under the visual budget.
+pub(crate) fn peak_window_ms(duration_ms: u64, requested_ms: u32) -> u32 {
+    let needed = (duration_ms / MAX_WAVE_PEAKS as u64).clamp(5, 1000) as u32;
+    requested_ms.clamp(5, 200).max(needed).min(1000)
+}
+
 /// Build the waveform payload from decoded 16 kHz PCM. Shared by the command
 /// and the local playback check.
 pub(crate) fn waveform_data(pcm: &[f32], window_ms: u32) -> WaveformData {
-    let window_ms = window_ms.clamp(5, 200);
     let duration_ms = (pcm.len() as u64 * 1000) / u64::from(core_audio::TARGET_SAMPLE_RATE);
+    let window_ms = peak_window_ms(duration_ms, window_ms);
     let peaks = core_audio::peak_windows(pcm, core_audio::TARGET_SAMPLE_RATE, window_ms)
         .into_iter()
         .map(|peak| WavePeak {
@@ -172,6 +184,14 @@ fn mix_key(clips: &[core_audio::ClipSpec], range: core_audio::Range) -> u64 {
     add(&range.end_ms.to_le_bytes());
     for clip in clips {
         add(clip.path.to_string_lossy().as_bytes());
+        if let Ok(metadata) = std::fs::metadata(&clip.path) {
+            add(&metadata.len().to_le_bytes());
+            if let Ok(modified) = metadata.modified() {
+                if let Ok(duration) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    add(&duration.as_millis().to_le_bytes());
+                }
+            }
+        }
         for value in [
             clip.src_in_ms,
             clip.src_out_ms,
@@ -186,7 +206,8 @@ fn mix_key(clips: &[core_audio::ClipSpec], range: core_audio::Range) -> u64 {
     hash
 }
 
-/// Mix a clip map without the Tauri state, for tests and the cache path.
+/// Mix a clip map without the Tauri state, for tests.
+#[cfg(test)]
 pub(crate) fn map_pcm(
     clips: &[core_audio::ClipSpec],
     range: core_audio::Range,
@@ -207,20 +228,52 @@ async fn mixed_pcm(
     clips: Vec<core_audio::ClipSpec>,
     range: core_audio::Range,
 ) -> Result<Arc<Vec<f32>>, AppError> {
-    let key = mix_key(&clips, range);
-    if let Some(pcm) = state
-        .mix_cache
+    let pcm_cache = state.pcm_cache.clone();
+    let mix_cache = state.mix_cache.clone();
+    tauri::async_runtime::spawn_blocking(move || mix_cached(&clips, range, &pcm_cache, &mix_cache))
+        .await
+        .map_err(|error| AppError::new("worker_failed", error.to_string()))?
+}
+
+/// Mixed PCM with shared caches; state-free so tests can call it directly.
+pub(crate) fn mix_cached(
+    clips: &[core_audio::ClipSpec],
+    range: core_audio::Range,
+    pcm_cache: &Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    mix_cache: &Mutex<HashMap<u64, Arc<Vec<f32>>>>,
+) -> Result<Arc<Vec<f32>>, AppError> {
+    let key = mix_key(clips, range);
+    if let Some(pcm) = mix_cache
         .lock()
         .ok()
         .and_then(|cache| cache.get(&key).cloned())
     {
         return Ok(pcm);
     }
-    let mixed = tauri::async_runtime::spawn_blocking(move || map_pcm(&clips, range).map(Arc::new))
-        .await
-        .map_err(|error| AppError::new("worker_failed", error.to_string()))??;
-    if let Ok(mut cache) = state.mix_cache.lock() {
-        if cache.len() >= 3 {
+    let mixed = core_audio::mix_with(clips, range, |path| {
+        let cache_key = cache_key(path);
+        if let Some(pcm) = pcm_cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&cache_key).cloned())
+        {
+            return Ok(pcm);
+        }
+        let pcm = Arc::new(core_audio::decode_mono_16k(path)?);
+        if let Ok(mut cache) = pcm_cache.lock() {
+            let total: usize = cache.values().map(|value| value.len()).sum();
+            if total.saturating_add(pcm.len()) > AUDIO_CACHE_BUDGET_SAMPLES {
+                cache.clear();
+            }
+            cache.insert(cache_key, pcm.clone());
+        }
+        Ok(pcm)
+    })
+    .map(|mixed| Arc::new(mixed.samples))
+    .map_err(audio_error)?;
+    if let Ok(mut cache) = mix_cache.lock() {
+        let total: usize = cache.values().map(|value| value.len()).sum();
+        if total.saturating_add(mixed.len()) > AUDIO_CACHE_BUDGET_SAMPLES || cache.len() >= 3 {
             cache.clear();
         }
         cache.insert(key, mixed.clone());
@@ -253,13 +306,15 @@ pub async fn analyze_silence_map(
 }
 
 fn cache_key(path: &Path) -> String {
-    let modified = std::fs::metadata(path)
-        .and_then(|metadata| metadata.modified())
-        .ok()
+    let metadata = std::fs::metadata(path).ok();
+    let modified = metadata
+        .as_ref()
+        .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|duration| duration.as_millis())
         .unwrap_or(0);
-    format!("{}:{modified}", path.display())
+    let size = metadata.map(|metadata| metadata.len()).unwrap_or(0);
+    format!("{}:{modified}:{size}", path.display())
 }
 
 fn cached_pcm(state: &State<'_, AppState>, path: &Path) -> Option<Arc<Vec<f32>>> {
@@ -272,6 +327,10 @@ fn cached_pcm(state: &State<'_, AppState>, path: &Path) -> Option<Arc<Vec<f32>>>
 
 fn store_pcm(state: &State<'_, AppState>, path: &Path, pcm: Arc<Vec<f32>>) {
     if let Ok(mut cache) = state.pcm_cache.lock() {
+        let total: usize = cache.values().map(|value| value.len()).sum();
+        if total.saturating_add(pcm.len()) > AUDIO_CACHE_BUDGET_SAMPLES {
+            cache.clear();
+        }
         cache.insert(cache_key(path), pcm);
     }
 }
@@ -465,3 +524,7 @@ pub fn startup_ready(app: tauri::AppHandle) {
         let _ = app;
     }
 }
+
+#[cfg(test)]
+#[path = "../../../tests/app/commands_tests.rs"]
+mod tests;

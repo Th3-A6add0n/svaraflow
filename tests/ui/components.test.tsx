@@ -454,6 +454,29 @@ describe('waveform and tracks', () => {
     expect(screen.getByRole('img')).toHaveAccessibleName(/Selected range 5 to 25 seconds/);
   });
 
+  it('draws the left margin from marginAfter and the right from marginBefore', () => {
+    const { container } = render(
+      <WaveformView
+        durationMs={1_000}
+        peaks={[]}
+        remove={[{ startMs: 400, endMs: 600 }]}
+        margins={[
+          { startMs: 320, endMs: 400 },
+          { startMs: 600, endMs: 660 },
+        ]}
+        thresholdDb={-40}
+        autoThreshold
+        onThresholdChange={() => undefined}
+      />,
+    );
+    const bands = container.querySelectorAll('.waveform__margin');
+    expect(bands).toHaveLength(2);
+    expect(bands[0].getAttribute('x')).toBe('320');
+    expect(bands[0].getAttribute('width')).toBe('80');
+    expect(bands[1].getAttribute('x')).toBe('600');
+    expect(bands[1].getAttribute('width')).toBe('60');
+  });
+
   it('track rows toggle inclusion and show the locked warning', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();

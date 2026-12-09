@@ -25,6 +25,9 @@ async function openLanguage(installed = ['hinglish', 'global', 'silero-v6']) {
   await user.click(screen.getByText('Open Captions'));
   await screen.findByRole('heading', { name: 'Captions · Sections' });
   await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
+  );
   await user.click(screen.getByRole('button', { name: 'Validate sections' }));
   await screen.findByRole('heading', { name: 'Captions · Language' });
   return user;
@@ -174,3 +177,35 @@ describe('Captions flow', () => {
   });
 });
 
+
+describe('Captions failure path', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setBridge(new MockBridge({ instant: true }));
+  });
+
+  afterEach(() => {
+    setBridge(null);
+  });
+
+  it('restores the backup when the caption apply fails', async () => {
+    class FailingApplyBridge extends MockBridge {
+      restored: string[] = [];
+      async captionsApply(): Promise<{ applied: number; elapsedMs: number }> {
+        throw Object.assign(new Error('apply failed'), { code: 'host_failed' });
+      }
+      async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new FailingApplyBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openLanguage();
+    await user.click(screen.getByRole('button', { name: /Transcribe/ }));
+    await screen.findByRole('heading', { name: 'Captions · Settings' }, { timeout: 5000 });
+    await user.click(screen.getByRole('button', { name: 'Add captions' }));
+    expect(await screen.findByText(/backup was restored/)).toBeInTheDocument();
+    expect(bridge.restored).toHaveLength(1);
+  });
+});

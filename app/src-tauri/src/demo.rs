@@ -44,6 +44,7 @@ pub struct DemoHost {
     audio_path: PathBuf,
     duration_ms: Mutex<Option<u64>>,
     next_backup: AtomicU64,
+    next_run: AtomicU64,
     last_backup: Mutex<Option<String>>,
     runs: Mutex<Vec<RunRecord>>,
 }
@@ -55,6 +56,7 @@ impl DemoHost {
             audio_path,
             duration_ms: Mutex::new(None),
             next_backup: AtomicU64::new(1),
+            next_run: AtomicU64::new(1),
             last_backup: Mutex::new(None),
             runs: Mutex::new(Vec::new()),
         }
@@ -126,18 +128,15 @@ impl DemoHost {
         }
     }
 
-    /// Demo audio map: the first selected track points at the demo file. The
-    /// second track is silent so the preview is not the same file twice.
+    /// Demo audio map: only A1 carries the demo file. A2 is silent, so an
+    /// A2-only selection returns no clips instead of playing dialogue on the
+    /// music track.
     pub fn audio_map(&self, track_ids: &[String]) -> AudioMap {
         let duration = self.duration_ms();
-        let track = track_ids
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "A1".to_string());
-        AudioMap {
-            duration_ms: duration,
-            clips: vec![core_host::ClipSpec {
-                id: format!("demo-{track}-1"),
+        let carries_audio = track_ids.iter().any(|track| track == "A1");
+        let clips = if carries_audio {
+            vec![core_host::ClipSpec {
+                id: "demo-A1-1".to_string(),
                 path: self.audio_path.display().to_string(),
                 src_in_ms: 0,
                 src_out_ms: duration,
@@ -145,7 +144,13 @@ impl DemoHost {
                 speed: 1.0,
                 enabled: true,
                 gain_db: 0.0,
-            }],
+            }]
+        } else {
+            Vec::new()
+        };
+        AudioMap {
+            duration_ms: duration,
+            clips,
         }
     }
 
@@ -177,14 +182,18 @@ impl DemoHost {
 
     /// Record a silence cut and return the applied count.
     pub fn cut_apply(&self, backup_id: &str, ranges: &[Range]) -> ApplyReport {
+        let valid: Vec<&Range> = ranges
+            .iter()
+            .filter(|range| range.end_ms >= range.start_ms)
+            .collect();
         self.push_run(RunRecord {
-            id: format!("run-{}", self.next_backup.load(Ordering::Relaxed)),
+            id: format!("run-{}", self.next_run.fetch_add(1, Ordering::Relaxed)),
             kind: "silence".to_string(),
             sequence_name: self.sequence().name,
             backup_id: backup_id.to_string(),
             at: iso8601_now(),
             saved_ms: Some(
-                ranges
+                valid
                     .iter()
                     .map(|range| range.end_ms - range.start_ms)
                     .sum(),
@@ -192,7 +201,7 @@ impl DemoHost {
             restore_available: true,
         });
         ApplyReport {
-            applied: ranges.len() as u64,
+            applied: valid.len() as u64,
             elapsed_ms: 0,
         }
     }
@@ -206,7 +215,7 @@ impl DemoHost {
             .and_then(|value| value.clone())
             .unwrap_or_else(|| "demo-backup-none".to_string());
         self.push_run(RunRecord {
-            id: format!("run-{}", self.next_backup.load(Ordering::Relaxed)),
+            id: format!("run-{}", self.next_run.fetch_add(1, Ordering::Relaxed)),
             kind: "captions".to_string(),
             sequence_name: self.sequence().name,
             backup_id,

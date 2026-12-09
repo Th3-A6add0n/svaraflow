@@ -111,6 +111,53 @@ fn demo_backups_cuts_and_restores_are_recorded() {
 }
 
 #[test]
+fn an_a2_only_selection_returns_no_audio() {
+    let (host, dir) = demo("a2");
+    let map = host.audio_map(&["A2".to_string()]);
+    assert_eq!(map.duration_ms, 2000);
+    assert!(map.clips.is_empty());
+    let both = host.audio_map(&["A2".to_string(), "A1".to_string()]);
+    assert_eq!(both.clips.len(), 1);
+    assert_eq!(both.clips[0].id, "demo-A1-1");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn two_runs_after_one_backup_and_a_reversed_range_are_honest() {
+    let (host, dir) = demo("runs2");
+    let backup = host.backup_create();
+    let first = host.cut_apply(
+        &backup.backup_id,
+        &[
+            core_host::Range {
+                start_ms: 100,
+                end_ms: 400,
+            },
+            core_host::Range {
+                start_ms: 900,
+                end_ms: 800,
+            },
+        ],
+    );
+    assert_eq!(first.applied, 1);
+    let second = host.cut_apply(
+        &backup.backup_id,
+        &[core_host::Range {
+            start_ms: 1200,
+            end_ms: 1500,
+        }],
+    );
+    assert_eq!(second.applied, 1);
+    let runs = host.run_history();
+    assert_eq!(runs.len(), 2);
+    assert_ne!(runs[0].id, runs[1].id);
+    assert_eq!(runs[0].backup_id, backup.backup_id);
+    assert_eq!(runs[1].backup_id, backup.backup_id);
+    assert_eq!(runs[1].saved_ms, Some(300));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn civil_dates_are_correct() {
     assert_eq!(civil_from_days(0), (1970, 1, 1));
     assert_eq!(civil_from_days(20_796), (2026, 12, 9));

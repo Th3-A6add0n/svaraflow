@@ -25,11 +25,19 @@ use crate::models;
 use crate::transcripts::{safe_key, TranscriptStore};
 
 /// One transcription request from the UI.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscribeRequest {
-    /// Decoded media file path.
+    /// Decoded media file path; empty when a clip map is supplied.
+    #[serde(default)]
     pub audio_path: String,
+    /// Clip map for the chosen scope. When non-empty, the command mixes it
+    /// through `core-audio` instead of decoding `audioPath`.
+    #[serde(default)]
+    pub clips: Vec<core_audio::ClipSpec>,
+    /// Timeline range for the clip map; word timings are offset by its start.
+    #[serde(default)]
+    pub range: Option<core_audio::Range>,
     /// Product language code, or `auto` for Whisper's detector.
     pub language: String,
     /// Pack id (`hinglish` or `global`).
@@ -211,6 +219,53 @@ pub fn transcribe_audio(
     .map_err(stt_error)
 }
 
+/// Mix the request's clip map or decode its single audio path.
+///
+/// Returns the mono 16 kHz samples and the timeline offset the pipeline's
+/// word timings must be shifted by.
+pub fn caption_pcm(
+    audio_path: &str,
+    clips: &[core_audio::ClipSpec],
+    range: Option<core_audio::Range>,
+) -> Result<(Vec<f32>, u64), AppError> {
+    if clips.is_empty() {
+        if audio_path.trim().is_empty() {
+            return Err(AppError::new("invalid_payload", "audioPath is required"));
+        }
+        return Ok((
+            core_audio::decode_mono_16k(audio_path).map_err(audio_error)?,
+            0,
+        ));
+    }
+    let range = range.ok_or_else(|| {
+        AppError::new(
+            "invalid_payload",
+            "a clip map transcription needs a timeline range",
+        )
+    })?;
+    let mixed = core_audio::mix(clips, range).map_err(audio_error)?;
+    Ok((mixed.samples, range.start_ms))
+}
+
+/// Shift every word and display time by the scope start.
+pub fn offset_transcript(transcript: &mut Transcript, offset_ms: u64) {
+    if offset_ms == 0 {
+        return;
+    }
+    for chunk in &mut transcript.chunks {
+        for word in &mut chunk.words {
+            word.start_ms = word.start_ms.saturating_add(offset_ms);
+            word.end_ms = word.end_ms.saturating_add(offset_ms);
+        }
+        if let Some(start) = chunk.display_start_ms {
+            chunk.display_start_ms = Some(start.saturating_add(offset_ms));
+        }
+        if let Some(end) = chunk.display_end_ms {
+            chunk.display_end_ms = Some(end.saturating_add(offset_ms));
+        }
+    }
+}
+
 /// The command path without Tauri: decode, load the engine and VAD, run the
 /// pipeline, store the transcript. Shared by `transcribe_file` and the ignored
 /// local model test.
@@ -244,7 +299,7 @@ pub fn transcribe_job(
         ));
     }
 
-    let pcm = core_audio::decode_mono_16k(&request.audio_path).map_err(audio_error)?;
+    let (pcm, offset_ms) = caption_pcm(&request.audio_path, &request.clips, request.range)?;
     let detector = SileroVad::new(&vad_path, VadSettings::default())
         .map_err(|error| AppError::new("vad_failed", error.to_string()))?;
     let engine = WhisperCppEngine::new_with_options(
@@ -289,9 +344,11 @@ pub fn transcribe_job(
         &mut wrapped,
         || cancel.load(Ordering::Relaxed),
     )?;
-    transcripts.save(&request.sequence_id, &result.transcript)?;
+    let mut transcript = result.transcript;
+    offset_transcript(&mut transcript, offset_ms);
+    transcripts.save(&request.sequence_id, &transcript)?;
     Ok(TranscribeOutcome {
-        transcript: result.transcript,
+        transcript,
         backend: info.backend,
         gpu_fallback: info.gpu_fallback,
         detected_language: result

@@ -25,7 +25,7 @@ pub use vad::{speech_segments_from_probs, VadSettings};
 
 pub use decode::{decode_file, decode_mono_16k, DecodedAudio};
 pub use error::{AudioError, Result};
-pub use mix::{mix, ClipSpec, MixResult, Range};
+pub use mix::{mix, mix_with, ClipSpec, MixResult, Range};
 pub use resample::resample_mono;
 pub use silence::{
     analyze, analyze_with_speech, SilenceMode, SilenceResult, SilenceSettings, SilenceTiming,
