@@ -210,13 +210,13 @@ jobs:
     steps:
       - name: Require every Ubuntu job
         env:
-          GATES: ${{ needs.ubuntu-gates.result }}
-          RUST: ${{ needs.ubuntu-rust.result }}
-          SHELL: ${{ needs.ubuntu-shell.result }}
-          RELEASE: ${{ needs.ubuntu-release.result }}
+          UBUNTU_GATES_RESULT: ${{ needs.ubuntu-gates.result }}
+          UBUNTU_RUST_RESULT: ${{ needs.ubuntu-rust.result }}
+          UBUNTU_SHELL_RESULT: ${{ needs.ubuntu-shell.result }}
+          UBUNTU_RELEASE_RESULT: ${{ needs.ubuntu-release.result }}
         run: |
           failed=0
-          for pair in "gates=$GATES" "rust=$RUST" "shell=$SHELL" "release=$RELEASE"; do
+          for pair in "gates=$UBUNTU_GATES_RESULT" "rust=$UBUNTU_RUST_RESULT" "shell=$UBUNTU_SHELL_RESULT" "release=$UBUNTU_RELEASE_RESULT"; do
             name="${pair%%=*}"
             result="${pair#*=}"
             if [ "$result" != "success" ]; then
@@ -304,12 +304,12 @@ jobs:
     steps:
       - name: Require every Windows job
         env:
-          RUST: ${{ needs.windows-rust.result }}
-          SHELL: ${{ needs.windows-shell.result }}
+          WINDOWS_RUST_RESULT: ${{ needs.windows-rust.result }}
+          WINDOWS_SHELL_RESULT: ${{ needs.windows-shell.result }}
         shell: bash
         run: |
           failed=0
-          for pair in "rust=$RUST" "shell=$SHELL"; do
+          for pair in "rust=$WINDOWS_RUST_RESULT" "shell=$WINDOWS_SHELL_RESULT"; do
             name="${pair%%=*}"
             result="${pair#*=}"
             if [ "$result" != "success" ]; then
