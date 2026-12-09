@@ -193,3 +193,28 @@ fn empty_ids_use_the_default_segment_and_collisions_keep_a_hash() {
     assert_eq!(safe_key("valid-id_1"), "valid-id_1");
     assert!(safe_key(&"x".repeat(200)).len() <= 100);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_transcripts_keep_owner_only_mode_after_first_write_and_overwrite() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("mode");
+    let store = TranscriptStore::new(dir.clone());
+    let transcript = sample("t1", "Take", "2026-12-09T00:00:00Z");
+    store.save("seq", &transcript).expect("first write");
+    let path = store.transcript_path("seq", "t1");
+    let first = std::fs::metadata(&path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(first, 0o600);
+    store.save("seq", &transcript).expect("overwrite");
+    let second = std::fs::metadata(&path)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(second, 0o600);
+    let _ = std::fs::remove_dir_all(dir);
+}

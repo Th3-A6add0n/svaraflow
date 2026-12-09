@@ -39,8 +39,8 @@ fn hello_pack(url: String, hash: &str) -> PackManifest {
         }],
         license: PackLicense {
             name: "MIT".to_string(),
-            text: "Test licence".to_string(),
-            url: None,
+            text: "Test licence text".to_string(),
+            url: Some("https://example.com/licence".to_string()),
         },
         attribution: "Test pack".to_string(),
         languages: vec!["en".to_string()],
@@ -107,6 +107,73 @@ fn unknown_packs_use_the_url_file_name() {
         HELLO_SHA256,
     );
     assert_eq!(file_target_name(&pack, &pack.files[0], 0), "model.bin");
+}
+
+#[test]
+fn url_derived_file_names_are_one_safe_component() {
+    let name_for = |url: &str| {
+        let pack = hello_pack(url.to_string(), HELLO_SHA256);
+        file_target_name(&pack, &pack.files[0], 0)
+    };
+    let backslash = '\\';
+
+    assert_eq!(safe_file_name("model.bin"), Some("model.bin".to_string()));
+    assert_eq!(
+        safe_file_name("ggml-large-v3-turbo-q8_0.bin"),
+        Some("ggml-large-v3-turbo-q8_0.bin".to_string())
+    );
+    let mut bad: Vec<String> = [
+        "",
+        ".",
+        "..",
+        "a/b",
+        "C:",
+        "CON",
+        "con.bin",
+        "PRN",
+        "AUX",
+        "NUL",
+        "COM1",
+        "LPT9",
+        "name.",
+        ".hidden",
+        "name with space.bin",
+        "quote\".bin",
+        "nul\0.bin",
+    ]
+    .iter()
+    .map(|value| (*value).to_string())
+    .collect();
+    bad.push(format!("a{backslash}b"));
+    bad.push(format!("C:{backslash}evil.bin"));
+    for bad in &bad {
+        assert_eq!(safe_file_name(bad), None, "{bad:?} must be rejected");
+    }
+    let long = format!("{}.bin", "a".repeat(200));
+    assert_eq!(safe_file_name(&long), None);
+
+    let traversal = format!("https://example.com/..{backslash}..{backslash}evil");
+    assert_eq!(name_for("https://example.com/.."), "model.bin");
+    assert_eq!(name_for("https://example.com/C:"), "model.bin");
+    assert_eq!(name_for("https://example.com/CON"), "model.bin");
+    assert_eq!(name_for("https://example.com/"), "model.bin");
+    assert_eq!(name_for(&traversal), "evil");
+    assert_eq!(
+        name_for(&format!("https://example.com/{long}")),
+        "model.bin"
+    );
+
+    for url in [
+        "https://example.com/..".to_string(),
+        traversal,
+        "https://example.com/C:".to_string(),
+        "https://example.com/CON".to_string(),
+    ] {
+        let name = name_for(&url);
+        assert!(!name.contains(['/', '\\', ':']), "{url} produced {name}");
+        assert_ne!(name, "..");
+        assert_ne!(name, ".");
+    }
 }
 
 #[test]
@@ -185,6 +252,12 @@ fn downloads_a_pack_from_a_local_server() {
     assert!(events.iter().any(|event| event.stage == "downloading"));
     assert_eq!(events.last().expect("last").stage, "verifying");
     assert_eq!(events.last().expect("last").percent, 100);
+    let sidecar = dir.join("model.bin.LICENSE.txt");
+    let notice = std::fs::read_to_string(&sidecar).expect("licence sidecar");
+    assert!(notice.contains("Licence: MIT"));
+    assert!(notice.contains("Test licence text"));
+    assert!(notice.contains("https://example.com/licence"));
+    assert!(notice.contains("Test pack"));
     assert_eq!(pack_status(&dir, &pack, false).state, "installed");
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -222,10 +295,12 @@ fn deleting_a_pack_removes_model_and_partial_files() {
     std::fs::write(&destination, b"hello").expect("model");
     std::fs::write(dir.join("model.bin.part"), b"hel").expect("part");
     std::fs::write(dir.join("model.bin.part.json"), b"{}").expect("meta");
+    std::fs::write(dir.join("model.bin.LICENSE.txt"), b"notice").expect("notice");
     delete_pack_files(&dir, &pack);
     assert!(!destination.exists());
     assert!(!dir.join("model.bin.part").exists());
     assert!(!dir.join("model.bin.part.json").exists());
+    assert!(!dir.join("model.bin.LICENSE.txt").exists());
     let _ = std::fs::remove_dir_all(dir);
 }
 

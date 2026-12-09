@@ -10,6 +10,7 @@
 mod commands;
 mod demo;
 mod editor;
+mod fsutil;
 mod host;
 mod models;
 mod playback;
@@ -25,6 +26,32 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 
 use commands::AppState;
+
+/// The mock host installer is a development aid and never exists in a release
+/// build; T7 replaces it with the real per-user installer.
+#[cfg(debug_assertions)]
+fn dev_installer() -> Option<Arc<core_host::MockInstaller>> {
+    Some(Arc::new(core_host::MockInstaller::new()))
+}
+
+/// Release builds have no mock installer.
+#[cfg(not(debug_assertions))]
+fn dev_installer() -> Option<Arc<core_host::MockInstaller>> {
+    None
+}
+
+/// The demo host answers only when `SVARAFLOW_DEMO_AUDIO` points at a file and
+/// the build is a development build.
+#[cfg(debug_assertions)]
+fn dev_demo() -> Option<Arc<demo::DemoHost>> {
+    demo::DemoHost::from_env()
+}
+
+/// Release builds have no demo host.
+#[cfg(not(debug_assertions))]
+fn dev_demo() -> Option<Arc<demo::DemoHost>> {
+    None
+}
 
 /// Starts the Tauri application.
 pub fn run() {
@@ -64,7 +91,7 @@ pub fn run() {
             app.manage(AppState {
                 settings_path: config_dir.join("settings.json"),
                 bridge,
-                installer: Arc::new(core_host::MockInstaller::new()),
+                installer: dev_installer(),
                 pcm_cache: Mutex::new(HashMap::new()),
                 mix_cache: Mutex::new(HashMap::new()),
                 models: models::ModelState::new(models_dir, model_catalog),
@@ -72,7 +99,7 @@ pub fn run() {
                 jobs: Mutex::new(HashMap::new()),
                 editor_store: editor::EditorStore::new(),
                 presets_dir: data_dir.join("presets"),
-                demo: demo::DemoHost::from_env(),
+                demo: dev_demo(),
                 playback_dir: data_dir.join("playback"),
             });
             Ok(())
@@ -132,3 +159,7 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("failed to run SvaraFlow");
 }
+
+#[cfg(test)]
+#[path = "../../../tests/app/build_tests.rs"]
+mod build_tests;

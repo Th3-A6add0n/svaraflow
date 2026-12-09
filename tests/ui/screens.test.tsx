@@ -56,6 +56,10 @@ describe('screens against the mock bridge', () => {
     await user.click(screen.getByRole('button', { name: 'Install Premiere bridge' }));
     await user.click(screen.getByRole('button', { name: /Continue/ }));
     expect(await screen.findByRole('heading', { name: 'Language models' })).toBeInTheDocument();
+    await user.click(screen.getByText('Licence text · Apache-2.0'));
+    expect(
+      screen.getByText(/Oriserve Whisper-Hindi2Hinglish-Apex weights, Apache-2.0/),
+    ).toBeVisible();
     await user.click(screen.getByRole('button', { name: /Download and continue/ }));
     expect(await screen.findByRole('heading', { name: 'You are set' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Open Home' }));
@@ -93,5 +97,26 @@ describe('screens against the mock bridge', () => {
     confirmation.mockReturnValue(true);
     await user.click(card.getByRole('button', { name: 'Delete' }));
     expect(await card.findByRole('button', { name: 'Download' })).toBeInTheDocument();
+  });
+
+  it('shows the pack licence text and source link', async () => {
+    completeSettings();
+    const user = userEvent.setup();
+    render(<App />);
+    expect(
+      await screen.findByRole('heading', { name: 'What are we fixing today?' }),
+    ).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: 'Settings', exact: true })[0]);
+    await user.click(await screen.findByRole('button', { name: 'Manage packs' }));
+    const hinglish = (await screen.findByRole('heading', { name: 'Hinglish' })).closest('section');
+    expect(hinglish).not.toBeNull();
+    const card = within(hinglish as HTMLElement);
+    await user.click(card.getByText(/Licence · Apache-2.0/));
+    expect(
+      card.getByText(/Oriserve Whisper-Hindi2Hinglish-Apex weights, Apache-2.0/),
+    ).toBeVisible();
+    expect(
+      card.getByRole('link', { name: /huggingface\.co\/Oriserve/ }),
+    ).toHaveAttribute('href', 'https://huggingface.co/Oriserve/Whisper-Hindi2Hinglish-Apex');
   });
 });

@@ -77,8 +77,8 @@ function TitleBar() {
   const { canGoBack, back, navigate, hosts, hostConnection } = useApp();
   const { pinned, togglePin, minimise, close } = useWindowControls();
   return (
-    <header className="titlebar">
-      <div className="titlebar__left">
+    <header className="titlebar" data-tauri-drag-region>
+      <div className="titlebar__left" data-tauri-drag-region>
         <button
           type="button"
           className="icon-button"
@@ -102,7 +102,7 @@ function TitleBar() {
         <Logo size={32} className="titlebar__logo" />
         <Wordmark className="titlebar__wordmark" />
       </div>
-      <div className="titlebar__center">
+      <div className="titlebar__center" data-tauri-drag-region>
         <HostBadge />
         {hosts.length > 1 ? (
           <span className="titlebar__host-count" title="Other detected hosts">
@@ -110,7 +110,7 @@ function TitleBar() {
           </span>
         ) : null}
       </div>
-      <div className="titlebar__right">
+      <div className="titlebar__right" data-tauri-drag-region>
         <button
           type="button"
           className="icon-button"

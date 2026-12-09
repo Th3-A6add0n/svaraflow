@@ -70,14 +70,81 @@ pub fn file_target_name(pack: &PackManifest, file: &PackFile, index: usize) -> S
     url_file_name(&file.url)
 }
 
+/// Accept one URL-derived file name only when it is a single safe component.
+///
+/// The name must be ASCII letters, digits, `.`, `-` or `_`; it must not be
+/// empty, longer than 128 bytes, start with a dot, end with a dot or space,
+/// be `.` or `..`, contain a path separator or drive prefix, or collide with
+/// a reserved Windows device name. Anything else is rejected and the caller
+/// falls back to `model.bin`.
+pub fn safe_file_name(name: &str) -> Option<String> {
+    if name.is_empty() || name.len() > 128 {
+        return None;
+    }
+    if name == "." || name == ".." || name.starts_with('.') {
+        return None;
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return None;
+    }
+    if !name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
+    {
+        return None;
+    }
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    if is_reserved_windows_name(&stem) {
+        return None;
+    }
+    Some(name.to_string())
+}
+
+fn is_reserved_windows_name(stem: &str) -> bool {
+    matches!(stem, "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0')
+}
+
 fn url_file_name(url: &str) -> String {
     let trimmed = url.split(['?', '#']).next().unwrap_or(url);
-    let name = trimmed.rsplit('/').next().unwrap_or("model.bin");
-    if name.is_empty() {
-        format!("{}.bin", PLACEHOLDER_REPO.to_ascii_lowercase())
-    } else {
-        name.to_string()
-    }
+    let name = trimmed.rsplit(['/', '\\']).next().unwrap_or_default();
+    safe_file_name(name).unwrap_or_else(|| "model.bin".to_string())
+}
+
+/// The licence notice written next to a verified model file.
+pub fn license_text(pack: &PackManifest) -> String {
+    format!(
+        "SvaraFlow model licence notice\n\nPack: {}\nLicence: {}\nURL: {}\nAttribution: {}\n\n{}\n",
+        pack.name,
+        pack.license.name,
+        pack.license.url.as_deref().unwrap_or("(none)"),
+        pack.attribution,
+        pack.license.text
+    )
+}
+
+/// Write `<model>.LICENSE.txt` beside a verified model file.
+pub fn write_license_sidecar(
+    models_dir: &Path,
+    pack: &PackManifest,
+    index: usize,
+) -> Result<(), AppError> {
+    let destination = target_path(models_dir, pack, index);
+    let mut name = destination.as_os_str().to_os_string();
+    name.push(".LICENSE.txt");
+    let path = PathBuf::from(name);
+    crate::fsutil::write_atomic(&path, license_text(pack).as_bytes()).map_err(|error| {
+        AppError::new(
+            "pack_license",
+            format!(
+                "cannot write the licence notice {}: {error}",
+                path.display()
+            ),
+        )
+    })
 }
 
 /// Destination path for one manifest file.
@@ -245,6 +312,7 @@ pub fn download_pack_files(
             });
         })
         .map_err(download_error)?;
+        write_license_sidecar(models_dir, pack, index)?;
         done_bytes = done_bytes.saturating_add(file.size);
         progress(ModelProgress {
             pack_id: pack.id.clone(),
@@ -280,6 +348,7 @@ fn remove_if_exists(path: &Path) {
     let _ = std::fs::remove_file(path);
     let _ = std::fs::remove_file(format!("{}.part", path.display()));
     let _ = std::fs::remove_file(format!("{}.part.json", path.display()));
+    let _ = std::fs::remove_file(format!("{}.LICENSE.txt", path.display()));
 }
 
 /// Delete every file of a pack, including partial downloads.

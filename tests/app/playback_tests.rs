@@ -198,3 +198,33 @@ fn real_waveform_and_silence_match_direct_core_audio_calls() {
     assert!(worst < 1.0 / 10_000.0);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_playback_files_keep_owner_only_mode_after_first_render_and_overwrite() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("mode");
+    let source = dir.join("tone.wav");
+    write_sine(&source, 1);
+    let out = dir.join("out");
+    let clips = [clip(&source, 1000)];
+    let range = Range {
+        start_ms: 0,
+        end_ms: 1000,
+    };
+    let first = render(&clips, range, &out).expect("first render");
+    let first_mode = std::fs::metadata(&first)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(first_mode, 0o600);
+    let second = render(&clips, range, &out).expect("second render");
+    let second_mode = std::fs::metadata(&second)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(second_mode, 0o600);
+    let _ = std::fs::remove_dir_all(dir);
+}

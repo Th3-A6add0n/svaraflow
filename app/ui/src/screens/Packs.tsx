@@ -116,6 +116,15 @@ export function Packs() {
           return (
             <Card key={pack.id} title={pack.name} help={`${pack.license.name} · ${formatBytes(size)}`}>
               <p className="packs__copy">{pack.attribution}</p>
+              <details className="packs__licence">
+                <summary>Licence · {pack.license.name}</summary>
+                <p>{pack.license.text}</p>
+                {pack.license.url ? (
+                  <a href={pack.license.url} target="_blank" rel="noreferrer">
+                    {pack.license.url}
+                  </a>
+                ) : null}
+              </details>
               <div className="packs__meta">
                 <span>{pack.languages.length ? pack.languages.join(', ') : 'Shared runtime'}</span>
                 <span>

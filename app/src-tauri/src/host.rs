@@ -74,10 +74,13 @@ fn bridge_error(error: core_host::Error) -> AppError {
 pub fn detect_hosts(state: State<'_, AppState>) -> Result<Vec<core_host::DetectedHost>, AppError> {
     let mut hosts = core_host::detect_hosts(&hosts_config()).map_err(bridge_error)?;
     for host in &mut hosts {
+        let Some(installer) = state.installer.as_ref() else {
+            continue;
+        };
         let setup_missing = if host.id == "premiere" {
-            !state.installer.premiere_installed()
+            !installer.premiere_installed()
         } else {
-            !state.installer.resolve_scripting_checked()
+            !installer.resolve_scripting_checked()
         };
         if setup_missing {
             host.status = core_host::HostStatus::NeedsSetup;
@@ -92,22 +95,28 @@ pub fn host_setup_info() -> core_host::SetupInfo {
     hosts_config().setup_info()
 }
 
-/// Install the Premiere bridge for the current user (mock until T7).
+/// Install the Premiere bridge for the current user (mock in development).
 #[tauri::command]
 pub fn install_premiere_bridge(state: State<'_, AppState>) -> Result<(), AppError> {
-    state
-        .installer
-        .install_premiere_bridge()
-        .map_err(bridge_error)
+    let installer = state.installer.as_ref().ok_or_else(|| {
+        AppError::new(
+            "host_setup_unavailable",
+            "the host installer is not available in this build",
+        )
+    })?;
+    installer.install_premiere_bridge().map_err(bridge_error)
 }
 
-/// Check Resolve external scripting (mock until T7).
+/// Check Resolve external scripting (mock in development).
 #[tauri::command]
 pub fn check_resolve_scripting(state: State<'_, AppState>) -> Result<bool, AppError> {
-    state
-        .installer
-        .check_resolve_scripting()
-        .map_err(bridge_error)
+    let installer = state.installer.as_ref().ok_or_else(|| {
+        AppError::new(
+            "host_setup_unavailable",
+            "the host installer is not available in this build",
+        )
+    })?;
+    installer.check_resolve_scripting().map_err(bridge_error)
 }
 
 /// Current bridge connection state.

@@ -5,15 +5,20 @@
 //! returns the path, which the webview plays through the Tauri asset protocol.
 //! Playback never drives the host.
 
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::State;
 
 use core_audio::{ClipSpec, Range};
 
 use crate::commands::{AppError, AppState};
+
+static RENDER_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn next_render() -> u64 {
+    RENDER_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Encode mono f32 samples as a 16-bit PCM WAV.
 pub fn wav_bytes(samples: &[f32], sample_rate: u32) -> Vec<u8> {
@@ -51,35 +56,15 @@ pub fn render(clips: &[ClipSpec], range: Range, directory: &Path) -> Result<Path
     let mix = core_audio::mix(clips, range)
         .map_err(|error| AppError::new("audio_decode", error.to_string()))?;
     let bytes = wav_bytes(&mix.samples, mix.sample_rate);
-    fs::create_dir_all(directory).map_err(|error| {
+    let path = directory.join(format!(
+        "preview-{}-{}.wav",
+        std::process::id(),
+        next_render()
+    ));
+    crate::fsutil::write_atomic(&path, &bytes).map_err(|error| {
         AppError::new(
             "playback_write",
-            format!("cannot create {}: {error}", directory.display()),
-        )
-    })?;
-    let path = directory.join("preview.wav");
-    let mut temporary = path.as_os_str().to_os_string();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    {
-        let mut file = fs::File::create(&temporary).map_err(|error| {
-            AppError::new(
-                "playback_write",
-                format!("cannot create {}: {error}", temporary.display()),
-            )
-        })?;
-        file.write_all(&bytes).map_err(|error| {
-            AppError::new(
-                "playback_write",
-                format!("cannot write {}: {error}", temporary.display()),
-            )
-        })?;
-        file.sync_all().ok();
-    }
-    fs::rename(&temporary, &path).map_err(|error| {
-        AppError::new(
-            "playback_write",
-            format!("cannot replace {}: {error}", path.display()),
+            format!("cannot write {}: {error}", path.display()),
         )
     })?;
     Ok(path)

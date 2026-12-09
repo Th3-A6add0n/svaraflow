@@ -152,7 +152,7 @@ pub fn audio_map() -> AudioMap {
         duration_ms: 8_000,
         clips: vec![ClipSpec {
             id: "clip-1".to_string(),
-            path: "C:\\media\\take.wav".to_string(),
+            path: format!("C:{}media{}take.wav", '\\', '\\'),
             src_in_ms: 500,
             src_out_ms: 8_500,
             timeline_start_ms: 1_000,

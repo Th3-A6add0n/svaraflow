@@ -6,16 +6,12 @@
 //! are sanitised before they touch the filesystem.
 
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use core_captions::Transcript;
 use tauri::State;
 
 use crate::commands::{AppError, AppState};
-
-static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 /// Folder layout and file operations for transcripts.
 #[derive(Debug, Clone)]
@@ -95,34 +91,12 @@ impl TranscriptStore {
             )
         })?;
         let path = self.transcript_path(sequence_id, &transcript.id);
-        let temporary = temp_path(&path);
         let bytes = serde_json::to_vec_pretty(transcript)
             .map_err(|error| AppError::new("transcript_write", error.to_string()))?;
-        {
-            let mut file = fs::File::create(&temporary).map_err(|error| {
-                AppError::new(
-                    "transcript_write",
-                    format!("cannot create {}: {error}", temporary.display()),
-                )
-            })?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let permissions = fs::Permissions::from_mode(0o600);
-                let _ = file.set_permissions(permissions);
-            }
-            file.write_all(&bytes).map_err(|error| {
-                AppError::new(
-                    "transcript_write",
-                    format!("cannot write {}: {error}", temporary.display()),
-                )
-            })?;
-            file.sync_all().ok();
-        }
-        fs::rename(&temporary, &path).map_err(|error| {
+        crate::fsutil::write_atomic(&path, &bytes).map_err(|error| {
             AppError::new(
                 "transcript_write",
-                format!("cannot replace {}: {error}", path.display()),
+                format!("cannot write {}: {error}", path.display()),
             )
         })
     }
@@ -210,13 +184,6 @@ fn is_reserved_windows_name(key: &str) -> bool {
             && (stem.starts_with("COM") || stem.starts_with("LPT"))
             && stem.as_bytes()[3].is_ascii_digit()
             && stem.as_bytes()[3] != b'0')
-}
-
-fn temp_path(path: &std::path::Path) -> PathBuf {
-    let unique = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".tmp-{}-{unique}", std::process::id()));
-    PathBuf::from(name)
 }
 
 fn store<'a>(state: &'a State<'_, AppState>) -> &'a TranscriptStore {
