@@ -320,71 +320,11 @@ textarea {
   margin-top: var(--space-32);
 }
 
-.toast {
-  position: fixed;
-  right: var(--space-24);
-  bottom: calc(64px + var(--space-12));
-  z-index: 50;
-  display: flex;
-  align-items: center;
-  gap: var(--space-12);
-  max-width: 420px;
-  padding: var(--space-12) var(--space-16);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-card);
-  background: var(--raised);
-  box-shadow: var(--shadow-modal);
-  font-size: var(--text-sm);
-  animation: toast-in var(--duration-normal) var(--ease-standard);
-}
-
-.toast--warning {
-  border-color: var(--warning);
-}
-
-.toast--error {
-  border-color: var(--error);
-}
-
-.toast--success {
-  border-color: var(--success);
-}
-
-.toast__close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-input);
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-}
-
-.toast__close:hover {
-  background: var(--surface);
-  color: var(--text);
-}
-
 .app-version {
   position: fixed;
   left: var(--space-16);
   bottom: var(--space-12);
   display: none;
-}
-
-@keyframes toast-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
 }
 
 [data-reduce-motion="true"] *,
