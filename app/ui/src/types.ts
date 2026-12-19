@@ -75,9 +75,17 @@ export interface DetectedHost {
   note: string;
 }
 
+export interface HostCapabilities {
+  qe: boolean;
+  razor: boolean;
+  addTransition: boolean;
+  hostRender: boolean;
+}
+
 export interface HostConnection {
   connected: boolean;
   host: DetectedHost | null;
+  capabilities?: HostCapabilities | null;
 }
 
 export interface SilenceSettings {

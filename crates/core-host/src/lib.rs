@@ -26,7 +26,10 @@ pub use hosts::{
     detect_hosts, detect_installed, DetectedHost, HostRule, HostStatus, HostsConfig, InstalledApp,
     SetupInfo, HOSTS_SCHEMA_VERSION,
 };
-pub use installer::{HostInstaller, MockInstaller};
+pub use installer::{
+    csxs_version_for_premiere_major, csxs_versions_for_premiere_versions, required_csxs_versions,
+    HostInstaller, MockInstaller, SystemInstaller, CEP_EXTENSION_ID,
+};
 pub use memory::{
     guard_ok, low_memory_text, projected_growth_mb, warning_needed, warning_text, MemoryChoice,
     MemoryPrompt, MemorySample, MemorySampler, SysInfoSampler, FREE_MIN_FRACTION,
@@ -45,13 +48,13 @@ pub use protocol::{
     version_major, ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, AudioTrack,
     BackupInfo, BatchCounts, BatchReport, BridgeComponent, CaptionChunk, CaptionPlan, CaptionWord,
     ClipInfo, ClipSpec, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
-    Envelope, ErrorPayload, Hello, HelloInfo, HostError, MarkerDelete, MarkerInfo, MarkerMove,
-    MarkersApplyRequest, ProgressEvent, Range, RestoreBatchRequest, RestorePrepareRequest,
-    RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo, Tick, TickRange, TrackConfig,
-    TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd,
-    TransitionsApplyRequest, VideoTrack, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY,
-    CLIPS_READ, CUT_APPLY, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY, MESSAGE_TYPES, PROGRESS,
-    PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET,
+    Envelope, ErrorPayload, Hello, HelloInfo, HostCapabilities, HostError, MarkerDelete,
+    MarkerInfo, MarkerMove, MarkersApplyRequest, ProgressEvent, Range, RestoreBatchRequest,
+    RestorePrepareRequest, RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo, Tick,
+    TickRange, TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo,
+    TransitionReAdd, TransitionsApplyRequest, VideoTrack, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE,
+    CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY, MESSAGE_TYPES,
+    PROGRESS, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET,
     SEQUENCE_GET, TICKS_PER_MS, TICKS_PER_SECOND, TRANSITIONS_APPLY,
 };
 pub use security::{constant_time_eq, generate_token};

@@ -1,0 +1,27 @@
+{
+  "manifestVersion": 5,
+  "id": "com.svaraflow.bridge.uxp",
+  "name": "SvaraFlow Bridge",
+  "version": "0.1.0",
+  "_comment": "DEVELOPMENT ONLY: requiredPermissions.network.domains \"all\" must not ship; restricted manifest mechanism is T7 (bridges/premiere-uxp/README.md).",
+  "main": "index.html",
+  "host": {
+    "app": "premierepro",
+    "minVersion": "24.0"
+  },
+  "entrypoints": [
+    {
+      "type": "panel",
+      "id": "svfBridgePanel",
+      "label": {
+        "default": "SvaraFlow Bridge"
+      }
+    }
+  ],
+  "requiredPermissions": {
+    "localFileSystem": "fullAccess",
+    "network": {
+      "domains": "all"
+    }
+  }
+}

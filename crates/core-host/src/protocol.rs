@@ -249,6 +249,24 @@ impl<'de> Deserialize<'de> for Tick {
     }
 }
 
+/// What the connected bridge reports about its host capabilities at `hello`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HostCapabilities {
+    /// Quick Edit (QE) is available.
+    #[serde(default)]
+    pub qe: bool,
+    /// QE track razor is available.
+    #[serde(default)]
+    pub razor: bool,
+    /// QE transition add handles are available.
+    #[serde(default)]
+    pub add_transition: bool,
+    /// ExtendScript host render is available.
+    #[serde(default)]
+    pub host_render: bool,
+}
+
 /// The `hello` payload sent by the host bridge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -267,6 +285,9 @@ pub struct Hello {
     /// 1.0 clients omit it and are treated as a single legacy CEP client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component: Option<BridgeComponent>,
+    /// Host capability report (QE calls and host render), when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<HostCapabilities>,
 }
 
 /// The host identity kept after authentication.
@@ -279,6 +300,9 @@ pub struct HelloInfo {
     pub host_version: String,
     /// Bridge version.
     pub bridge_version: String,
+    /// Host capability report from the CEP component, when supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<HostCapabilities>,
 }
 
 impl From<&Hello> for HelloInfo {
@@ -287,6 +311,7 @@ impl From<&Hello> for HelloInfo {
             host: hello.host.clone(),
             host_version: hello.host_version.clone(),
             bridge_version: hello.bridge_version.clone(),
+            capabilities: hello.capabilities,
         }
     }
 }
@@ -372,6 +397,9 @@ pub struct ScopeSelection {
     pub mode: ScopeMode,
     /// Selected time ranges.
     pub ranges: Vec<Range>,
+    /// Selected time ranges in integer tick strings (protocol 1.1 hosts).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tick_ranges: Vec<TickRange>,
     /// Selected track ids.
     pub track_ids: Vec<String>,
     /// Selected clip ids, empty for the other modes.
@@ -399,6 +427,10 @@ pub struct ClipSpec {
     pub enabled: bool,
     /// Track gain in dB.
     pub gain_db: f64,
+    /// True when the host-render fallback must be used (nested, missing media,
+    /// time remapping or speed change; S1e rule).
+    #[serde(default)]
+    pub host_render: bool,
 }
 
 /// The clip map for a scope.
@@ -419,6 +451,18 @@ pub struct BackupInfo {
     pub backup_id: String,
     /// Sequence name at backup time.
     pub sequence_name: String,
+    /// Clone step time in milliseconds, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clone_ms: Option<u64>,
+    /// Bin-move step time in milliseconds, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_ms: Option<u64>,
+    /// Project-save step time in milliseconds, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_ms: Option<u64>,
+    /// Total host time in milliseconds, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<u64>,
 }
 
 /// Result of a host edit batch.

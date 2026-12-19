@@ -368,6 +368,27 @@ async fn bridge_file_has_port_token_and_restrictive_permissions() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn bridge_file_rewrites_stale_content_at_a_unicode_space_path() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let folder = dir.path().join("देवनागरी फ़ोल्डर");
+    let path = folder.join("bridge file.json");
+    std::fs::create_dir_all(&folder).expect("folder");
+    std::fs::write(&path, "{\"port\":1,\"token\":\"stale\"}").expect("stale file");
+    let server = BridgeServer::start(&path).await.expect("start");
+    assert!(server.local_addr().ip().is_loopback());
+    let text = std::fs::read_to_string(&path).expect("bridge file");
+    let document: Value = serde_json::from_str(&text).expect("json");
+    assert_eq!(
+        document["port"].as_u64(),
+        Some(u64::from(server.local_addr().port()))
+    );
+    assert_eq!(document["token"].as_str(), Some(server.token()));
+    assert_ne!(document["token"].as_str(), Some("stale"));
+    drop(server);
+    assert!(!path.exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn protocol_metadata_is_v1() {
     assert_eq!(core_host::protocol_version(), "1.1");
     assert_eq!(core_host::protocol_major(), 1);

@@ -21,9 +21,9 @@ pub struct AppState {
     pub settings_path: PathBuf,
     /// The loopback bridge server, when it started.
     pub bridge: Option<Arc<core_host::BridgeServer>>,
-    /// Mock host setup actions in development builds; T7 adds the real
-    /// per-user installer. `None` in release builds.
-    pub installer: Option<Arc<core_host::MockInstaller>>,
+    /// Host setup installer. Development builds use the mock installer;
+    /// release Windows/macOS builds use the real per-user CEP installer.
+    pub installer: Option<Arc<dyn core_host::HostInstaller>>,
     /// Decoded 16 kHz PCM keyed by path, modification time and size.
     pub pcm_cache: Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>>,
     /// Mixed PCM keyed by clip map, source metadata and range.

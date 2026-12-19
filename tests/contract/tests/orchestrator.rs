@@ -140,6 +140,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             start_ms: 0,
             end_ms: 3000,
         }],
+        tick_ranges: Vec::new(),
         track_ids: vec!["A1".to_string()],
         selected_clip_ids: Vec::new(),
     };
@@ -155,6 +156,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             speed: 1.0,
             enabled: true,
             gain_db: 0.0,
+            host_render: false,
         }],
     };
     let mut markers = Vec::new();
@@ -272,6 +274,7 @@ impl HostAdapter for FakeHost {
             host: "Mock Premiere".to_string(),
             host_version: "26.5.2".to_string(),
             bridge_version: "0.1.0".to_string(),
+            capabilities: None,
         })
     }
 
@@ -301,6 +304,10 @@ impl HostAdapter for FakeHost {
         Ok(BackupInfo {
             backup_id: "backup-1".to_string(),
             sequence_name: "Test sequence backup".to_string(),
+            clone_ms: None,
+            move_ms: None,
+            save_ms: None,
+            elapsed_ms: None,
         })
     }
 
@@ -690,6 +697,25 @@ async fn host_render_fallback_runs_when_decode_fails() {
     assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
     assert_eq!(report.decode_source, "hostRender");
     assert!(report.saved_ms > 0);
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.render_calls, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_render_flag_forces_fallback_even_when_the_file_decodes() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.audio_map.clips[0].host_render = true;
+    host.render_silent_middle.store(true, Ordering::SeqCst);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.decode_source, "hostRender");
     let state = host.state.lock().unwrap();
     assert_eq!(state.render_calls, 1);
 }

@@ -97,6 +97,7 @@ impl MockHost {
             host: "Mock Premiere".to_string(),
             host_version: "26.5.2".to_string(),
             bridge_version: "0.1.0".to_string(),
+            capabilities: None,
         };
         let _ = port;
         info
@@ -115,6 +116,7 @@ pub fn hello(token: &str) -> Hello {
         host_version: "26.5.2".to_string(),
         bridge_version: "0.1.0".to_string(),
         component: Some(BridgeComponent::Cep),
+        capabilities: None,
     }
 }
 
@@ -151,6 +153,7 @@ pub fn scope(mode: ScopeMode) -> ScopeSelection {
             start_ms: 1_000,
             end_ms: 9_000,
         }],
+        tick_ranges: Vec::new(),
         track_ids: vec!["A1".to_string()],
         selected_clip_ids: Vec::new(),
     }
@@ -168,6 +171,7 @@ pub fn audio_map() -> AudioMap {
             speed: 1.0,
             enabled: true,
             gain_db: 0.0,
+            host_render: false,
         }],
     }
 }
@@ -176,6 +180,10 @@ pub fn backup() -> BackupInfo {
     BackupInfo {
         backup_id: "backup-7".to_string(),
         sequence_name: "Podcast episode 12".to_string(),
+        clone_ms: None,
+        move_ms: None,
+        save_ms: None,
+        elapsed_ms: None,
     }
 }
 

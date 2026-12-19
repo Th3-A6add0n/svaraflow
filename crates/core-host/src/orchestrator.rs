@@ -491,14 +491,25 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
 
     let analysis_started = Instant::now();
     let core_clips = to_core_clips(&audio_map.clips);
-    let scope_ticks: Vec<TickRange> = selection
-        .ranges
-        .iter()
-        .map(|range| TickRange {
-            start: Tick::from_ms(range.start_ms),
-            end: Tick::from_ms(range.end_ms),
-        })
-        .collect();
+    let force_host_render = audio_map.clips.iter().any(|clip| {
+        clip.enabled
+            && (clip.host_render
+                || clip.path.is_empty()
+                || !Path::new(&clip.path).is_file()
+                || (clip.speed - 1.0).abs() > 0.001)
+    });
+    let scope_ticks: Vec<TickRange> = if !selection.tick_ranges.is_empty() {
+        selection.tick_ranges.clone()
+    } else {
+        selection
+            .ranges
+            .iter()
+            .map(|range| TickRange {
+                start: Tick::from_ms(range.start_ms),
+                end: Tick::from_ms(range.end_ms),
+            })
+            .collect()
+    };
     let mut decode_cache: std::collections::HashMap<PathBuf, Arc<Vec<f32>>> =
         std::collections::HashMap::new();
     let mut removals: Vec<TickRange> = Vec::new();
@@ -528,14 +539,20 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             start_ms: range.start_ms,
             end_ms: range.end_ms,
         };
-        let pcm_result = core_audio::mix_with(&core_clips, audio_range, |path| {
-            if let Some(cached) = decode_cache.get(path) {
-                return Ok(cached.clone());
-            }
-            let decoded = Arc::new(core_audio::decode_mono_16k(path)?);
-            decode_cache.insert(path.to_path_buf(), decoded.clone());
-            Ok(decoded)
-        });
+        let pcm_result = if force_host_render {
+            Err(core_audio::AudioError::Invalid(
+                "host-render fallback required by the clip map".to_string(),
+            ))
+        } else {
+            core_audio::mix_with(&core_clips, audio_range, |path| {
+                if let Some(cached) = decode_cache.get(path) {
+                    return Ok(cached.clone());
+                }
+                let decoded = Arc::new(core_audio::decode_mono_16k(path)?);
+                decode_cache.insert(path.to_path_buf(), decoded.clone());
+                Ok(decoded)
+            })
+        };
         let pcm = match pcm_result {
             Ok(mixed) => {
                 used_decode = true;
