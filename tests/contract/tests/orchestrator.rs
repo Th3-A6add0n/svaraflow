@@ -678,7 +678,7 @@ async fn host_render_fallback_runs_when_decode_fails() {
     let dir = tempfile::tempdir().unwrap();
     let host = build_host(
         &dir.path().join("unused.wav"),
-        "Z:/missing/fixture-audio.wav",
+        "missing/fixture-audio.wav",
         false,
     );
     let _ = &host;
