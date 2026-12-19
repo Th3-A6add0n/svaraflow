@@ -48,6 +48,9 @@ pub enum Error {
     /// Host discovery or configuration failed.
     #[error("host detection failed: {0}")]
     Hosts(String),
+    /// A cut plan could not be built from the input.
+    #[error("invalid cut plan: {0}")]
+    Plan(String),
 }
 
 impl From<HostError> for Error {

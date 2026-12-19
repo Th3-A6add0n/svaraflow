@@ -3,8 +3,9 @@
 #![allow(dead_code)]
 
 use core_host::{
-    ApplyReport, AudioMap, AudioTrack, BackupInfo, CaptionChunk, CaptionPlan, CaptionWord,
-    ClipSpec, Envelope, Hello, HelloInfo, Range, ScopeMode, ScopeSelection, SequenceInfo, HELLO,
+    ApplyReport, AudioMap, AudioTrack, BackupInfo, BridgeComponent, CaptionChunk, CaptionPlan,
+    CaptionWord, ClipSpec, Envelope, Hello, HelloInfo, Range, ScopeMode, ScopeSelection,
+    SequenceInfo, HELLO,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -76,14 +77,19 @@ impl MockHost {
     }
 
     pub async fn handshake(&mut self, port: u16, token: &str) -> HelloInfo {
+        self.handshake_as(port, token, "cep").await
+    }
+
+    pub async fn handshake_as(&mut self, port: u16, token: &str, component: &str) -> HelloInfo {
         self.send(&Envelope::request(
-            "hello-1",
+            format!("hello-{component}"),
             HELLO,
             json!({
                 "token": token,
                 "host": "Mock Premiere",
                 "hostVersion": "26.5.2",
-                "bridgeVersion": "0.1.0"
+                "bridgeVersion": "0.1.0",
+                "component": component
             }),
         ))
         .await;
@@ -108,6 +114,7 @@ pub fn hello(token: &str) -> Hello {
         host: "Mock Premiere".to_string(),
         host_version: "26.5.2".to_string(),
         bridge_version: "0.1.0".to_string(),
+        component: Some(BridgeComponent::Cep),
     }
 }
 
@@ -132,6 +139,8 @@ pub fn sequence() -> SequenceInfo {
                 kind: None,
             },
         ],
+        video_tracks: Vec::new(),
+        ticks_per_frame: Some(core_host::Tick(10_160_640_000)),
     }
 }
 

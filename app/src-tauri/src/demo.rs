@@ -107,6 +107,8 @@ impl DemoHost {
                     kind: None,
                 },
             ],
+            video_tracks: Vec::new(),
+            ticks_per_frame: Some(core_host::Tick(core_host::TICKS_PER_SECOND / 25)),
         }
     }
 

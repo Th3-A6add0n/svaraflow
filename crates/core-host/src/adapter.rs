@@ -7,9 +7,12 @@ use serde_json::json;
 
 use crate::error::{Error, Result};
 use crate::protocol::{
-    ApplyReport, AudioMap, BackupInfo, CaptionPlan, HelloInfo, Range, ScopeMode, ScopeSelection,
-    SequenceInfo, AUDIO_MAP, BACKUP_CREATE, CAPTIONS_APPLY, CUT_APPLY, RESTORE, SCOPE_GET,
-    SEQUENCE_GET,
+    ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, BackupInfo, BatchReport,
+    CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
+    MarkersApplyRequest, Range, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
+    ScopeMode, ScopeSelection, SequenceInfo, TransitionsApplyRequest, AUDIO_MAP, AUDIO_RENDER,
+    BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, MARKERS_APPLY, RESTORE,
+    RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, TRANSITIONS_APPLY,
 };
 use crate::server::BridgeServer;
 
@@ -38,11 +41,35 @@ pub trait HostAdapter: Send + Sync {
     /// Remove ranges in place.
     async fn cut_apply(&self, backup_id: &str, ranges: &[Range]) -> Result<ApplyReport>;
 
-    /// Restore a backup by id.
+    /// Restore a backup by id (legacy v1.0 single message).
     async fn restore(&self, backup_id: &str) -> Result<()>;
 
     /// Build the nested caption sequence.
     async fn captions_apply(&self, plan: &CaptionPlan) -> Result<ApplyReport>;
+
+    /// One bounded batch of cut operations (CEP).
+    async fn cut_batch(&self, request: &CutBatchRequest) -> Result<BatchReport>;
+
+    /// Clear working tracks and read the backup state before a restore (CEP).
+    async fn restore_prepare(
+        &self,
+        request: &RestorePrepareRequest,
+    ) -> Result<RestorePrepareResponse>;
+
+    /// Clone backup items back into the working sequence (UXP).
+    async fn restore_batch(&self, request: &RestoreBatchRequest) -> Result<BatchReport>;
+
+    /// Remove misplaced transitions and re-add mapped ones with QE (CEP).
+    async fn transitions_apply(&self, request: &TransitionsApplyRequest) -> Result<BatchReport>;
+
+    /// Move or delete sequence markers (UXP).
+    async fn markers_apply(&self, request: &MarkersApplyRequest) -> Result<BatchReport>;
+
+    /// Read clips, markers and transitions back from the sequence (UXP).
+    async fn clips_read(&self, request: &ClipsReadRequest) -> Result<ClipsReadResponse>;
+
+    /// Render a sequence range to WAV for the host-render fallback (CEP).
+    async fn audio_render(&self, request: &AudioRenderRequest) -> Result<AudioRenderResponse>;
 }
 
 /// A [`HostAdapter`] backed by the live bridge connection.
@@ -105,5 +132,36 @@ impl HostAdapter for RemoteHost {
         self.server
             .call(CAPTIONS_APPLY, json!({ "plan": plan }))
             .await
+    }
+
+    async fn cut_batch(&self, request: &CutBatchRequest) -> Result<BatchReport> {
+        self.server.call(CUT_BATCH, json!(request)).await
+    }
+
+    async fn restore_prepare(
+        &self,
+        request: &RestorePrepareRequest,
+    ) -> Result<RestorePrepareResponse> {
+        self.server.call(RESTORE_PREPARE, json!(request)).await
+    }
+
+    async fn restore_batch(&self, request: &RestoreBatchRequest) -> Result<BatchReport> {
+        self.server.call(RESTORE_BATCH, json!(request)).await
+    }
+
+    async fn transitions_apply(&self, request: &TransitionsApplyRequest) -> Result<BatchReport> {
+        self.server.call(TRANSITIONS_APPLY, json!(request)).await
+    }
+
+    async fn markers_apply(&self, request: &MarkersApplyRequest) -> Result<BatchReport> {
+        self.server.call(MARKERS_APPLY, json!(request)).await
+    }
+
+    async fn clips_read(&self, request: &ClipsReadRequest) -> Result<ClipsReadResponse> {
+        self.server.call(CLIPS_READ, json!(request)).await
+    }
+
+    async fn audio_render(&self, request: &AudioRenderRequest) -> Result<AudioRenderResponse> {
+        self.server.call(AUDIO_RENDER, json!(request)).await
     }
 }

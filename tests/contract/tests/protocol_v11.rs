@@ -1,0 +1,691 @@
+//! Protocol v1.1 contract tests: component roles, routing, refusal codes,
+//! v1.0 compatibility, timeouts and tick-string batch payloads.
+
+mod support;
+
+use std::time::{Duration, Instant};
+
+use core_host::{
+    AudioRenderRequest, BatchCounts, BatchReport, BridgeComponent, BridgeServer, ClipsReadRequest,
+    ClipsReadResponse, CutBatchRequest, CutOperation, Envelope, ErrorPayload, MarkersApplyRequest,
+    RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, Tick, TickRange,
+    TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd,
+    TransitionsApplyRequest, AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY,
+    RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, TRANSITIONS_APPLY,
+};
+use serde_json::{json, Value};
+use support::{decode, sequence, MockHost};
+
+async fn start() -> (tempfile::TempDir, BridgeServer) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let server = BridgeServer::start(dir.path().join("bridge.json"))
+        .await
+        .expect("start server");
+    (dir, server)
+}
+
+async fn wait_components(server: &BridgeServer, expected: &[BridgeComponent]) {
+    for _ in 0..200 {
+        if server.connected_components().await == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "components did not connect: {:?}",
+        server.connected_components().await
+    );
+}
+
+async fn wait_connected(server: &BridgeServer) {
+    for _ in 0..200 {
+        if server.is_connected().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("host did not connect");
+}
+
+async fn expect_error(host: &mut MockHost) -> ErrorPayload {
+    let envelope = host.recv().await;
+    assert_eq!(envelope.message_type, ERROR);
+    decode(&envelope)
+}
+
+async fn exchange(
+    server: &BridgeServer,
+    host: &mut MockHost,
+    message_type: &str,
+    payload: Value,
+    response_payload: Value,
+) -> (Envelope, Envelope) {
+    let request_future = server.request(message_type, payload);
+    let host_future = async {
+        let request = host.recv().await;
+        assert_eq!(request.message_type, message_type);
+        let id = request.id.clone().expect("request id");
+        host.send(&Envelope::response(id, message_type, response_payload))
+            .await;
+        request
+    };
+    let (response, request) = tokio::join!(request_future, host_future);
+    (request, response.expect("response"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cep_and_uxp_roles_route_requests_and_duplicates_are_refused() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+
+    let mut uxp = MockHost::connect(server.local_addr().port()).await;
+    uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+    assert!(server.is_connected().await);
+    assert!(server.connected_host().await.is_some());
+
+    // CEP request goes only to the CEP client.
+    let (_req, response) = exchange(
+        &server,
+        &mut cep,
+        SEQUENCE_GET,
+        json!({}),
+        json!(sequence()),
+    )
+    .await;
+    let info: core_host::SequenceInfo = decode(&response);
+    assert_eq!(info.name, "Podcast episode 12");
+    assert!(
+        uxp.recv_timeout().await.is_none(),
+        "UXP must not see CEP requests"
+    );
+
+    // UXP request goes only to the UXP client.
+    let clips_response = ClipsReadResponse {
+        request_id: "r1".to_string(),
+        batch_index: 0,
+        clips: Vec::new(),
+        markers: Vec::new(),
+        transitions: Vec::new(),
+        applied: 0,
+        counts: BatchCounts::default(),
+        elapsed_ms: 3,
+    };
+    let request_future = server.call_to::<ClipsReadResponse>(
+        BridgeComponent::Uxp,
+        CLIPS_READ,
+        json!({
+            "requestId": "r1",
+            "batchIndex": 0,
+            "sequenceId": "seq-1",
+            "sequenceName": "Podcast episode 12",
+            "tracks": []
+        }),
+    );
+    let host_future = async {
+        let request = uxp.recv().await;
+        assert_eq!(request.message_type, CLIPS_READ);
+        let id = request.id.clone().expect("id");
+        uxp.send(&Envelope::response(id, CLIPS_READ, json!(clips_response)))
+            .await;
+    };
+    let (parsed, ()) = tokio::join!(request_future, host_future);
+    assert_eq!(parsed.expect("clips read").applied, 0);
+    assert!(
+        cep.recv_timeout().await.is_none(),
+        "CEP must not see UXP requests"
+    );
+
+    // Second CEP client is refused.
+    let mut second_cep = MockHost::connect(server.local_addr().port()).await;
+    second_cep
+        .handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    assert_eq!(expect_error(&mut second_cep).await.code, "busy");
+    // Second UXP client is refused.
+    let mut second_uxp = MockHost::connect(server.local_addr().port()).await;
+    second_uxp
+        .handshake_as(server.local_addr().port(), server.token(), "uxp")
+        .await;
+    assert_eq!(expect_error(&mut second_uxp).await.code, "busy");
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_or_missing_component_and_wrong_tokens_are_refused() {
+    let (_dir, server) = start().await;
+    let port = server.local_addr().port();
+    let token = server.token().to_string();
+
+    // Valid v1.1 token but missing component.
+    let mut missing = MockHost::connect(port).await;
+    missing
+        .send(&Envelope::request(
+            "h1",
+            HELLO,
+            json!({
+                "token": token,
+                "host": "Mock Premiere",
+                "hostVersion": "26.5.2",
+                "bridgeVersion": "0.1.0"
+            }),
+        ))
+        .await;
+    assert_eq!(expect_error(&mut missing).await.code, "invalid_component");
+
+    // Unknown component.
+    let mut unknown = MockHost::connect(port).await;
+    unknown
+        .send(&Envelope::request(
+            "h2",
+            HELLO,
+            json!({
+                "token": token,
+                "host": "Mock Premiere",
+                "hostVersion": "26.5.2",
+                "bridgeVersion": "0.1.0",
+                "component": "panel"
+            }),
+        ))
+        .await;
+    assert_eq!(expect_error(&mut unknown).await.code, "invalid_component");
+
+    // Wrong token on each component.
+    for component in ["cep", "uxp"] {
+        let mut wrong = MockHost::connect(port).await;
+        wrong
+            .send(&Envelope::request(
+                "h3",
+                HELLO,
+                json!({
+                    "token": "wrong",
+                    "host": "Mock Premiere",
+                    "hostVersion": "26.5.2",
+                    "bridgeVersion": "0.1.0",
+                    "component": component
+                }),
+            ))
+            .await;
+        assert_eq!(expect_error(&mut wrong).await.code, "unauthorized");
+    }
+    assert!(!server.is_connected().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10_hello_without_component_is_still_answered() {
+    let (_dir, server) = start().await;
+    let mut host = MockHost::connect(server.local_addr().port()).await;
+    let mut hello = Envelope::request(
+        "legacy-hello",
+        HELLO,
+        json!({
+            "token": server.token(),
+            "host": "Legacy Premiere",
+            "hostVersion": "26.5.2",
+            "bridgeVersion": "1.0.0"
+        }),
+    );
+    hello.protocol_version = "1.0".to_string();
+    host.send(&hello).await;
+    wait_connected(&server).await;
+    assert_eq!(
+        server.connected_components().await,
+        vec![BridgeComponent::Cep]
+    );
+    let (request, response) = exchange(
+        &server,
+        &mut host,
+        SEQUENCE_GET,
+        json!({}),
+        json!(sequence()),
+    )
+    .await;
+    assert_eq!(request.protocol_version, "1.1");
+    let info: core_host::SequenceInfo = decode(&response);
+    assert_eq!(info.id, "seq-1");
+
+    // A v1.0 hello still needs a token.
+    let mut bad = MockHost::connect(server.local_addr().port()).await;
+    bad.send(&Envelope::request(
+        "bad",
+        HELLO,
+        json!({ "token": "nope", "host": "Old", "hostVersion": "1", "bridgeVersion": "1" }),
+    ))
+    .await;
+    assert_eq!(expect_error(&mut bad).await.code, "unauthorized");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn request_timeout_stops_waiting_and_late_response_is_ignored() {
+    let (_dir, server) = start().await;
+    server.set_request_timeout(Duration::from_millis(80));
+    let mut host = MockHost::connect(server.local_addr().port()).await;
+    host.handshake(server.local_addr().port(), server.token())
+        .await;
+    wait_connected(&server).await;
+
+    let started = Instant::now();
+    let future = server.request(SEQUENCE_GET, json!({}));
+    let host_future = async {
+        let request = host.recv().await;
+        // Hold the response past the timeout.
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        let id = request.id.clone().expect("id");
+        host.send(&Envelope::response(id, SEQUENCE_GET, json!(sequence())))
+            .await;
+        // The late response is refused as an unsolicited request.
+        let late_reply = host.recv().await;
+        assert_eq!(late_reply.message_type, ERROR);
+        let error: ErrorPayload = decode(&late_reply);
+        assert_eq!(error.code, "unsupported_request");
+    };
+    let (result, ()) = tokio::join!(future, host_future);
+    assert!(matches!(result, Err(core_host::Error::Timeout)));
+    assert!(started.elapsed() >= Duration::from_millis(75));
+    assert!(started.elapsed() < Duration::from_secs(2));
+
+    // The connection still answers a follow-up request.
+    let (_request, response) = exchange(
+        &server,
+        &mut host,
+        SEQUENCE_GET,
+        json!({}),
+        json!(sequence()),
+    )
+    .await;
+    assert_eq!(decode::<core_host::SequenceInfo>(&response).id, "seq-1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v11_batch_messages_round_trip_with_tick_strings() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    let mut uxp = MockHost::connect(server.local_addr().port()).await;
+    uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+
+    // Cut batch with tick strings and signed delta strings (no floats).
+    let cut_request = CutBatchRequest {
+        request_id: "plan-1".to_string(),
+        batch_index: 2,
+        batch_count: 4,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        operations: vec![
+            CutOperation::Razor {
+                track: TrackRef {
+                    kind: TrackKind::Video,
+                    index: 0,
+                },
+                at: Tick(10_160_640_000),
+            },
+            CutOperation::Remove {
+                track: TrackRef {
+                    kind: TrackKind::Audio,
+                    index: 0,
+                },
+                start: Tick(10_160_640_000),
+                end: Tick(20_321_280_000),
+            },
+            CutOperation::Move {
+                track: TrackRef {
+                    kind: TrackKind::Audio,
+                    index: 0,
+                },
+                from_start: Tick(20_321_280_000),
+                from_end: Tick(30_481_920_000),
+                from_in_point: Tick(1_016_064_000),
+                delta: -10_160_640_000,
+            },
+        ],
+        expected_before: vec![TrackExpectation {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            clip_count: 1,
+            first_start: Some(Tick(0)),
+            last_end: Some(Tick(30_481_920_000)),
+        }],
+        last_batch: false,
+    };
+    let batch_response = BatchReport {
+        request_id: "plan-1".to_string(),
+        batch_index: 2,
+        applied: 3,
+        counts: BatchCounts {
+            razors: 1,
+            removes: 1,
+            moves: 1,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: 12,
+        transitions: Vec::new(),
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        CUT_BATCH,
+        json!(cut_request),
+        json!(batch_response),
+    )
+    .await;
+    assert_eq!(request.payload["requestId"], "plan-1");
+    assert_eq!(request.payload["batchIndex"], 2);
+    assert_eq!(request.payload["batchCount"], 4);
+    assert_eq!(request.payload["operations"][0]["op"], "razor");
+    assert_eq!(request.payload["operations"][0]["at"], "10160640000");
+    assert_eq!(request.payload["operations"][2]["delta"], "-10160640000");
+    assert!(request.payload["operations"][2]["fromInPoint"].is_string());
+    assert!(request.payload["expectedBefore"][0]["lastEnd"].is_string());
+    let decoded: BatchReport = decode(&response);
+    assert_eq!(decoded.counts.moves, 1);
+    assert_eq!(decoded.elapsed_ms, 12);
+
+    // Transitions apply.
+    let transitions_request = TransitionsApplyRequest {
+        request_id: "plan-1-t".to_string(),
+        batch_index: 0,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        remove: vec![TransitionInfo {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            name: "Cross Dissolve".to_string(),
+            start: Tick(100),
+            end: Tick(200),
+        }],
+        add: vec![TransitionReAdd {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            name: "Cross Dissolve".to_string(),
+            start: Tick(50),
+            end: Tick(150),
+            target_start: Tick(150),
+        }],
+    };
+    let transition_response = BatchReport {
+        request_id: "plan-1-t".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts {
+            transitions_removed: 1,
+            transitions_added: 1,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: 20,
+        transitions: vec![TransitionInfo {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            name: "Cross Dissolve".to_string(),
+            start: Tick(50),
+            end: Tick(150),
+        }],
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        TRANSITIONS_APPLY,
+        json!(transitions_request),
+        json!(transition_response),
+    )
+    .await;
+    assert_eq!(request.payload["add"][0]["targetStart"], "150");
+    let decoded: BatchReport = decode(&response);
+    assert_eq!(decoded.transitions.len(), 1);
+
+    // Markers apply on UXP.
+    let markers_request = MarkersApplyRequest {
+        request_id: "plan-1-m".to_string(),
+        batch_index: 0,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        moves: vec![core_host::MarkerMove {
+            name: "Mid".to_string(),
+            comments: "c".to_string(),
+            from: Tick(600),
+            to: Tick(400),
+        }],
+        deletes: vec![core_host::MarkerDelete {
+            name: "Intro".to_string(),
+            comments: "c".to_string(),
+            from: Tick(120),
+        }],
+        last_batch: true,
+    };
+    let markers_response = BatchReport {
+        request_id: "plan-1-m".to_string(),
+        batch_index: 0,
+        applied: 2,
+        counts: BatchCounts {
+            markers_moved: 1,
+            markers_deleted: 1,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: 8,
+        transitions: Vec::new(),
+    };
+    let request_future =
+        server.request_to(BridgeComponent::Uxp, MARKERS_APPLY, json!(markers_request));
+    let host_future = async {
+        let request = uxp.recv().await;
+        assert_eq!(request.message_type, MARKERS_APPLY);
+        assert_eq!(request.payload["moves"][0]["from"], "600");
+        let id = request.id.clone().expect("id");
+        uxp.send(&Envelope::response(
+            id,
+            MARKERS_APPLY,
+            json!(markers_response),
+        ))
+        .await;
+    };
+    let (response, ()) = tokio::join!(request_future, host_future);
+    let decoded: BatchReport = decode(&response.expect("markers"));
+    assert_eq!(decoded.counts.markers_moved, 1);
+
+    // Clips read on UXP.
+    let clips_request = ClipsReadRequest {
+        request_id: "plan-1-r".to_string(),
+        batch_index: 0,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        tracks: vec![
+            TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            TrackRef {
+                kind: TrackKind::Audio,
+                index: 0,
+            },
+        ],
+    };
+    let clips_response = ClipsReadResponse {
+        request_id: "plan-1-r".to_string(),
+        batch_index: 0,
+        clips: Vec::new(),
+        markers: vec![core_host::MarkerInfo {
+            name: "Mid".to_string(),
+            comments: "c".to_string(),
+            start: Tick(400),
+        }],
+        transitions: Vec::new(),
+        applied: 0,
+        counts: BatchCounts::default(),
+        elapsed_ms: 5,
+    };
+    let request_future =
+        server.call_to::<ClipsReadResponse>(BridgeComponent::Uxp, CLIPS_READ, json!(clips_request));
+    let host_future = async {
+        let request = uxp.recv().await;
+        assert_eq!(request.message_type, CLIPS_READ);
+        let id = request.id.clone().expect("id");
+        uxp.send(&Envelope::response(id, CLIPS_READ, json!(clips_response)))
+            .await;
+    };
+    let (parsed, ()) = tokio::join!(request_future, host_future);
+    assert_eq!(parsed.expect("clips").markers[0].start, Tick(400));
+
+    // Restore prepare on CEP and restore batch on UXP.
+    let prepare_request = RestorePrepareRequest {
+        request_id: "restore-1".to_string(),
+        batch_index: 0,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        backup_name: "Podcast episode 12 backup".to_string(),
+        tracks: vec![TrackRef {
+            kind: TrackKind::Video,
+            index: 0,
+        }],
+        last_batch: true,
+    };
+    let prepare_response = RestorePrepareResponse {
+        request_id: "restore-1".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts {
+            cleared: 1,
+            ..BatchCounts::default()
+        },
+        clips: Vec::new(),
+        transitions: Vec::new(),
+        markers: Vec::new(),
+        elapsed_ms: 4,
+    };
+    let (_request, response) = exchange(
+        &server,
+        &mut cep,
+        RESTORE_PREPARE,
+        json!(prepare_request),
+        json!(prepare_response),
+    )
+    .await;
+    assert_eq!(decode::<RestorePrepareResponse>(&response).applied, 1);
+
+    let restore_request = RestoreBatchRequest {
+        request_id: "restore-1".to_string(),
+        batch_index: 0,
+        batch_count: 1,
+        sequence_id: "seq-1".to_string(),
+        working_name: "Podcast episode 12".to_string(),
+        backup_name: "Podcast episode 12 backup".to_string(),
+        tracks: vec![TrackRef {
+            kind: TrackKind::Video,
+            index: 0,
+        }],
+        locked: Vec::new(),
+        last_batch: true,
+    };
+    let restore_response = BatchReport {
+        request_id: "restore-1".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts {
+            cloned: 1,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: 7,
+        transitions: Vec::new(),
+    };
+    let request_future =
+        server.call_to::<BatchReport>(BridgeComponent::Uxp, RESTORE_BATCH, json!(restore_request));
+    let host_future = async {
+        let request = uxp.recv().await;
+        assert_eq!(request.message_type, RESTORE_BATCH);
+        let id = request.id.clone().expect("id");
+        uxp.send(&Envelope::response(
+            id,
+            RESTORE_BATCH,
+            json!(restore_response),
+        ))
+        .await;
+    };
+    let (parsed, ()) = tokio::join!(request_future, host_future);
+    assert_eq!(parsed.expect("restore").counts.cloned, 1);
+
+    // Audio render on CEP.
+    let render_request = AudioRenderRequest {
+        request_id: "render-1".to_string(),
+        batch_index: 0,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        start: Tick(0),
+        end: Tick(10_160_640_000),
+        output_path: "out.wav".to_string(),
+    };
+    let render_response = core_host::AudioRenderResponse {
+        request_id: "render-1".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts::default(),
+        path: "out.wav".to_string(),
+        elapsed_ms: 9,
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        AUDIO_RENDER,
+        json!(render_request),
+        json!(render_response),
+    )
+    .await;
+    assert_eq!(request.payload["end"], "10160640000");
+    assert_eq!(
+        decode::<core_host::AudioRenderResponse>(&response).path,
+        "out.wav"
+    );
+}
+
+#[test]
+fn tick_serializes_as_decimal_string_and_refuses_numbers() {
+    let tick = Tick(254_016_000_000);
+    assert_eq!(
+        serde_json::to_string(&tick).expect("json"),
+        "\"254016000000\""
+    );
+    assert_eq!(
+        serde_json::from_str::<Tick>("\"254016000000\"").expect("parse"),
+        tick
+    );
+    assert!(serde_json::from_str::<Tick>("254016000000").is_err());
+    assert!(serde_json::from_str::<Tick>("\"12.5\"").is_err());
+    assert!(serde_json::from_str::<Tick>("\"abc\"").is_err());
+    let range = TickRange {
+        start: Tick(1),
+        end: Tick(2),
+    };
+    let encoded = serde_json::to_string(&range).expect("range");
+    assert_eq!(encoded, "{\"start\":\"1\",\"end\":\"2\"}");
+}
+
+#[test]
+fn track_config_wire_shape_uses_lowercase_modes() {
+    let config = TrackConfig {
+        track: TrackRef {
+            kind: TrackKind::Audio,
+            index: 0,
+        },
+        name: "Dialogue".to_string(),
+        locked: false,
+        mode: TrackMode::Analyse,
+    };
+    let value = serde_json::to_value(&config).expect("config");
+    assert_eq!(value["mode"], "analyse");
+    assert_eq!(value["track"]["kind"], "audio");
+    assert_eq!(value["track"]["index"], 0);
+    let _ = SCOPE_GET;
+}

@@ -1,16 +1,17 @@
 //! The loopback WebSocket bridge server.
 //!
 //! The app listens on `127.0.0.1` on a random free port and writes
-//! `{port, token}` to a per-user file. The host-side bridge is the only client:
-//! it authenticates with the token in a `hello` message, then answers app
-//! requests and sends progress events. One client is accepted at a time; a
-//! second connection receives `busy` and is closed.
+//! `{port, token}` to a per-user file. A Premiere session has at most one CEP
+//! client and one UXP client; each authenticates with the token in `hello`.
+//! Protocol 1.0 clients omit `component` and are treated as one legacy CEP
+//! client. Requests are routed to the component that owns the operation, and
+//! every request has a timeout.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -25,11 +26,12 @@ use tokio_tungstenite::{accept_async_with_config, WebSocketStream};
 
 use crate::error::{Error, Result};
 use crate::protocol::{
-    Envelope, ErrorPayload, Hello, HelloInfo, ERROR, HELLO, PROTOCOL_MAJOR, PROTOCOL_VERSION,
+    BridgeComponent, Envelope, ErrorPayload, Hello, HelloInfo, CLIPS_READ, ERROR, HELLO,
+    MARKERS_APPLY, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE_BATCH,
 };
 use crate::security::{constant_time_eq, generate_token};
 
-/// How long the app waits for a host response.
+/// How long the app waits for a host response by default.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a new connection has to send its `hello`.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -44,13 +46,19 @@ struct Client {
     outbound: mpsc::UnboundedSender<WsMessage>,
 }
 
+struct Pending {
+    component: BridgeComponent,
+    sender: oneshot::Sender<Envelope>,
+}
+
 struct Inner {
     next_id: AtomicU64,
-    client: Mutex<Option<Client>>,
-    connected_host: Mutex<Option<HelloInfo>>,
-    pending: Mutex<HashMap<String, oneshot::Sender<Envelope>>>,
+    clients: Mutex<HashMap<BridgeComponent, Client>>,
+    connected: Mutex<HashMap<BridgeComponent, HelloInfo>>,
+    pending: Mutex<HashMap<String, Pending>>,
     events: broadcast::Sender<Envelope>,
     shutdown: Notify,
+    request_timeout: StdMutex<Duration>,
 }
 
 /// A running bridge server.
@@ -60,6 +68,20 @@ pub struct BridgeServer {
     token_path: PathBuf,
     inner: Arc<Inner>,
     accept_task: JoinHandle<()>,
+}
+
+fn component_for_message(message_type: &str) -> BridgeComponent {
+    match message_type {
+        RESTORE_BATCH | MARKERS_APPLY | CLIPS_READ => BridgeComponent::Uxp,
+        _ => BridgeComponent::Cep,
+    }
+}
+
+fn component_label(component: BridgeComponent) -> &'static str {
+    match component {
+        BridgeComponent::Cep => "CEP",
+        BridgeComponent::Uxp => "UXP",
+    }
 }
 
 impl BridgeServer {
@@ -76,11 +98,12 @@ impl BridgeServer {
 
         let inner = Arc::new(Inner {
             next_id: AtomicU64::new(1),
-            client: Mutex::new(None),
-            connected_host: Mutex::new(None),
+            clients: Mutex::new(HashMap::new()),
+            connected: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             events: broadcast::channel(EVENT_BUFFER).0,
             shutdown: Notify::new(),
+            request_timeout: StdMutex::new(REQUEST_TIMEOUT),
         });
 
         let accept_inner = Arc::clone(&inner);
@@ -131,14 +154,50 @@ impl BridgeServer {
         &self.token_path
     }
 
-    /// True while an authenticated host bridge is connected.
-    pub async fn is_connected(&self) -> bool {
-        self.inner.client.lock().await.is_some()
+    /// Override the default request timeout (tests and the run orchestrator).
+    pub fn set_request_timeout(&self, timeout: Duration) {
+        if let Ok(mut guard) = self.inner.request_timeout.lock() {
+            *guard = timeout;
+        }
     }
 
-    /// Identity the host reported at handshake time.
+    /// Current request timeout.
+    pub fn request_timeout(&self) -> Duration {
+        self.inner
+            .request_timeout
+            .lock()
+            .map(|guard| *guard)
+            .unwrap_or(REQUEST_TIMEOUT)
+    }
+
+    /// True while at least one authenticated host bridge client is connected.
+    pub async fn is_connected(&self) -> bool {
+        !self.inner.clients.lock().await.is_empty()
+    }
+
+    /// Connected bridge components.
+    pub async fn connected_components(&self) -> Vec<BridgeComponent> {
+        let clients = self.inner.clients.lock().await;
+        let mut components: Vec<BridgeComponent> = clients.keys().copied().collect();
+        components.sort_by_key(|component| match component {
+            BridgeComponent::Cep => 0,
+            BridgeComponent::Uxp => 1,
+        });
+        components
+    }
+
+    /// True when the given component is connected.
+    pub async fn is_component_connected(&self, component: BridgeComponent) -> bool {
+        self.inner.clients.lock().await.contains_key(&component)
+    }
+
+    /// Identity the host reported at handshake time (CEP preferred, then UXP).
     pub async fn connected_host(&self) -> Option<HelloInfo> {
-        self.inner.connected_host.lock().await.clone()
+        let connected = self.inner.connected.lock().await;
+        connected
+            .get(&BridgeComponent::Cep)
+            .or_else(|| connected.get(&BridgeComponent::Uxp))
+            .cloned()
     }
 
     /// Subscribe to one-way progress and error events.
@@ -146,23 +205,39 @@ impl BridgeServer {
         self.inner.events.subscribe()
     }
 
-    /// Send a request and return the raw response envelope.
+    /// Send a request on the component that owns the message type.
     pub async fn request(&self, message_type: &str, payload: Value) -> Result<Envelope> {
+        let component = component_for_message(message_type);
+        self.request_to(component, message_type, payload).await
+    }
+
+    /// Send a request to one specific component.
+    pub async fn request_to(
+        &self,
+        component: BridgeComponent,
+        message_type: &str,
+        payload: Value,
+    ) -> Result<Envelope> {
         let (client_id, outbound) = {
-            let client = self.inner.client.lock().await;
-            let client = client.as_ref().ok_or(Error::NotConnected)?;
+            let clients = self.inner.clients.lock().await;
+            let client = clients.get(&component).ok_or(Error::NotConnected)?;
             (client.id, client.outbound.clone())
         };
         let id = format!("app-{}", self.inner.next_id.fetch_add(1, Ordering::Relaxed));
         let envelope = Envelope::request(id.clone(), message_type, payload);
         let text = serde_json::to_string(&envelope)?;
         let (sender, receiver) = oneshot::channel();
-        self.inner.pending.lock().await.insert(id.clone(), sender);
+        self.inner
+            .pending
+            .lock()
+            .await
+            .insert(id.clone(), Pending { component, sender });
         if outbound.send(WsMessage::Text(text.into())).is_err() {
             self.inner.pending.lock().await.remove(&id);
             return Err(Error::Closed);
         }
-        let response = match tokio::time::timeout(REQUEST_TIMEOUT, receiver).await {
+        let timeout = self.request_timeout();
+        let response = match tokio::time::timeout(timeout, receiver).await {
             Ok(Ok(response)) => response,
             Ok(Err(_)) => {
                 self.inner.pending.lock().await.remove(&id);
@@ -183,10 +258,10 @@ impl BridgeServer {
         // A response must come back on the connection that is still current.
         if !self
             .inner
-            .client
+            .clients
             .lock()
             .await
-            .as_ref()
+            .get(&component)
             .is_some_and(|client| client.id == client_id)
         {
             return Err(Error::Closed);
@@ -194,9 +269,22 @@ impl BridgeServer {
         Ok(response)
     }
 
-    /// Send a typed request and decode its typed payload.
+    /// Send a typed request on the owning component and decode its payload.
     pub async fn call<T: DeserializeOwned>(&self, message_type: &str, payload: Value) -> Result<T> {
         let response = self.request(message_type, payload).await?;
+        response
+            .decode()
+            .map_err(|error| Error::Protocol(error.message))
+    }
+
+    /// Send a typed request to one specific component.
+    pub async fn call_to<T: DeserializeOwned>(
+        &self,
+        component: BridgeComponent,
+        message_type: &str,
+        payload: Value,
+    ) -> Result<T> {
+        let response = self.request_to(component, message_type, payload).await?;
         response
             .decode()
             .map_err(|error| Error::Protocol(error.message))
@@ -281,6 +369,33 @@ async fn send_error_and_close(mut socket: WebSocketStream<TcpStream>, envelope: 
     let _ = socket.close(None).await;
 }
 
+fn role_from_hello(envelope: &Envelope) -> std::result::Result<BridgeComponent, (String, String)> {
+    match envelope.payload.get("component") {
+        Some(Value::String(text)) => match text.as_str() {
+            "cep" => Ok(BridgeComponent::Cep),
+            "uxp" => Ok(BridgeComponent::Uxp),
+            other => Err((
+                "invalid_component".to_string(),
+                format!("hello component {other:?} must be \"cep\" or \"uxp\""),
+            )),
+        },
+        Some(_) => Err((
+            "invalid_component".to_string(),
+            "hello component must be \"cep\" or \"uxp\"".to_string(),
+        )),
+        None => {
+            if envelope.protocol_version == "1.0" {
+                Ok(BridgeComponent::Cep)
+            } else {
+                Err((
+                    "invalid_component".to_string(),
+                    "hello must carry component \"cep\" or \"uxp\"".to_string(),
+                ))
+            }
+        }
+    }
+}
+
 async fn handle_connection(inner: Arc<Inner>, stream: TcpStream, token: &str) -> Result<()> {
     let config = WebSocketConfig::default()
         .max_message_size(Some(MAX_MESSAGE_BYTES))
@@ -345,14 +460,15 @@ async fn handle_connection(inner: Arc<Inner>, stream: TcpStream, token: &str) ->
         .await;
         return Ok(());
     }
-    let hello: Hello = match envelope.decode() {
-        Ok(hello) => hello,
-        Err(error) => {
-            send_error_and_close(socket, Envelope::error(id, &error.code, &error.message)).await;
-            return Ok(());
-        }
-    };
-    if !constant_time_eq(&hello.token, token) {
+    // Check the token directly from the envelope before decoding the typed
+    // hello so a wrong token is always unauthorized, even with a bad payload.
+    let token_matches = envelope
+        .payload
+        .get("token")
+        .and_then(Value::as_str)
+        .map(|presented| constant_time_eq(presented, token))
+        .unwrap_or_else(|| constant_time_eq("", token));
+    if !token_matches {
         send_error_and_close(
             socket,
             Envelope::error(id, "unauthorized", "the session token is missing or wrong"),
@@ -360,13 +476,34 @@ async fn handle_connection(inner: Arc<Inner>, stream: TcpStream, token: &str) ->
         .await;
         return Ok(());
     }
+    let component = match role_from_hello(&envelope) {
+        Ok(component) => component,
+        Err((code, message)) => {
+            send_error_and_close(socket, Envelope::error(id, &code, &message)).await;
+            return Ok(());
+        }
+    };
+    let hello: Hello = match envelope.decode() {
+        Ok(hello) => hello,
+        Err(error) => {
+            send_error_and_close(socket, Envelope::error(id, &error.code, &error.message)).await;
+            return Ok(());
+        }
+    };
 
-    let mut client_slot = inner.client.lock().await;
-    if client_slot.is_some() {
-        drop(client_slot);
+    let mut clients = inner.clients.lock().await;
+    if clients.contains_key(&component) {
+        drop(clients);
         send_error_and_close(
             socket,
-            Envelope::error(id, "busy", "another bridge client is already connected"),
+            Envelope::error(
+                id,
+                "busy",
+                &format!(
+                    "another {} bridge client is already connected",
+                    component_label(component)
+                ),
+            ),
         )
         .await;
         return Ok(());
@@ -385,26 +522,33 @@ async fn handle_connection(inner: Arc<Inner>, stream: TcpStream, token: &str) ->
         let _ = sink.close().await;
     });
 
-    *client_slot = Some(Client {
-        id: client_id,
-        outbound,
-    });
-    *inner.connected_host.lock().await = Some(hello_info);
-    drop(client_slot);
+    clients.insert(
+        component,
+        Client {
+            id: client_id,
+            outbound,
+        },
+    );
+    inner.connected.lock().await.insert(component, hello_info);
+    drop(clients);
 
-    let result = loop_reading(&inner, &mut source, client_id).await;
+    let result = loop_reading(&inner, &mut source, client_id, component).await;
 
     {
-        let mut client_slot = inner.client.lock().await;
-        if client_slot
-            .as_ref()
+        let mut clients = inner.clients.lock().await;
+        if clients
+            .get(&component)
             .is_some_and(|client| client.id == client_id)
         {
-            *client_slot = None;
+            clients.remove(&component);
         }
     }
-    *inner.connected_host.lock().await = None;
-    inner.pending.lock().await.clear();
+    inner.connected.lock().await.remove(&component);
+    inner
+        .pending
+        .lock()
+        .await
+        .retain(|_, pending| pending.component != component);
     writer.abort();
     result
 }
@@ -413,6 +557,7 @@ async fn loop_reading(
     inner: &Arc<Inner>,
     source: &mut futures_util::stream::SplitStream<WebSocketStream<TcpStream>>,
     _client_id: u64,
+    component: BridgeComponent,
 ) -> Result<()> {
     while let Some(message) = source.next().await {
         let message = message?;
@@ -427,25 +572,47 @@ async fn loop_reading(
                 }
                 if envelope.message_type == ERROR {
                     if let Some(id) = envelope.id.clone() {
-                        if let Some(pending) = inner.pending.lock().await.remove(&id) {
-                            let _ = pending.send(envelope);
-                            continue;
+                        let mut pending_map = inner.pending.lock().await;
+                        let matches = pending_map
+                            .get(&id)
+                            .is_some_and(|pending| pending.component == component);
+                        if matches {
+                            if let Some(pending) = pending_map.remove(&id) {
+                                drop(pending_map);
+                                let _ = pending.sender.send(envelope);
+                                continue;
+                            }
                         }
                     }
                 } else if let Some(id) = &envelope.id {
-                    if let Some(pending) = inner.pending.lock().await.remove(id) {
-                        let _ = pending.send(envelope);
+                    let mut pending = inner.pending.lock().await;
+                    if let Some(existing) = pending.get(id) {
+                        if existing.component == component {
+                            let pending = pending.remove(id).expect("pending entry exists");
+                            let _ = pending.sender.send(envelope);
+                            continue;
+                        }
+                        drop(pending);
+                        let error = Envelope::error(
+                            Some(id.clone()),
+                            "wrong_component",
+                            "this request belongs to the other bridge component",
+                        );
+                        if let Ok(text) = serde_json::to_string(&error) {
+                            if let Some(client) = inner.clients.lock().await.get(&component) {
+                                let _ = client.outbound.send(WsMessage::Text(text.into()));
+                            }
+                        }
                         continue;
                     }
-                    // A response we did not ask for is dropped. A request from
-                    // the host is refused on the host connection.
+                    drop(pending);
                     let error = Envelope::error(
                         Some(id.clone()),
                         "unsupported_request",
                         "the app does not accept requests from the host",
                     );
                     if let Ok(text) = serde_json::to_string(&error) {
-                        if let Some(client) = inner.client.lock().await.as_ref() {
+                        if let Some(client) = inner.clients.lock().await.get(&component) {
                             let _ = client.outbound.send(WsMessage::Text(text.into()));
                         }
                     }
@@ -455,9 +622,7 @@ async fn loop_reading(
             }
             WsMessage::Close(_) => break,
             WsMessage::Ping(payload) => {
-                // The split writer owns the sink, so a ping is answered by
-                // enqueueing the pong through the client channel.
-                if let Some(client) = inner.client.lock().await.as_ref() {
+                if let Some(client) = inner.clients.lock().await.get(&component) {
                     let _ = client.outbound.send(WsMessage::Pong(payload));
                 }
             }
