@@ -224,6 +224,7 @@ impl SystemInstaller {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
 fn copy_dir(source: &Path, target: &Path) -> Result<()> {
     std::fs::create_dir_all(target)?;
     for entry in std::fs::read_dir(source)? {
@@ -244,9 +245,9 @@ impl HostInstaller for SystemInstaller {
     fn install_premiere_bridge(&self) -> Result<()> {
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            return Err(Error::Hosts(
+            Err(Error::Hosts(
                 "the Premiere bridge installer is not enabled on this platform yet".to_string(),
-            ));
+            ))
         }
         #[cfg(any(windows, target_os = "macos"))]
         {

@@ -158,24 +158,19 @@ fn effective_mode(config: &TrackConfig) -> TrackMode {
     }
 }
 
-fn canonical_clip_key(clip: &ClipInfo) -> (u8, u32, u64, u64, String, u64, u64, String, bool) {
-    let order = track_order(clip.track);
-    (
-        order.0,
-        order.1,
-        clip.start.0,
-        clip.end.0,
-        clip.name.clone(),
-        clip.in_point.0,
-        clip.out_point.0,
-        clip.speed.clone(),
-        clip.enabled,
-    )
-}
-
 /// Sort clips into the canonical expected-list order.
 pub fn sort_clips(clips: &mut [ClipInfo]) {
-    clips.sort_by_key(canonical_clip_key);
+    clips.sort_by(|left, right| {
+        track_order(left.track)
+            .cmp(&track_order(right.track))
+            .then_with(|| left.start.0.cmp(&right.start.0))
+            .then_with(|| left.end.0.cmp(&right.end.0))
+            .then_with(|| left.name.cmp(&right.name))
+            .then_with(|| left.in_point.0.cmp(&right.in_point.0))
+            .then_with(|| left.out_point.0.cmp(&right.out_point.0))
+            .then_with(|| left.speed.cmp(&right.speed))
+            .then_with(|| left.enabled.cmp(&right.enabled))
+    });
 }
 
 fn split_clip(clip: &ClipInfo, at: u64) -> (ClipInfo, ClipInfo) {
