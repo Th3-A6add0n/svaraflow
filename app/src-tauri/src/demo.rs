@@ -121,6 +121,7 @@ impl DemoHost {
                 start_ms: 0,
                 end_ms: duration,
             }],
+            tick_ranges: Vec::new(),
             track_ids: vec!["A1".to_string(), "A2".to_string()],
             selected_clip_ids: if mode == ScopeMode::Selected {
                 vec!["demo-clip-1".to_string()]
@@ -146,6 +147,7 @@ impl DemoHost {
                 speed: 1.0,
                 enabled: true,
                 gain_db: 0.0,
+                host_render: false,
             }]
         } else {
             Vec::new()
@@ -179,6 +181,10 @@ impl DemoHost {
         BackupInfo {
             backup_id: id,
             sequence_name: self.sequence().name,
+            clone_ms: None,
+            move_ms: None,
+            save_ms: None,
+            elapsed_ms: None,
         }
     }
 

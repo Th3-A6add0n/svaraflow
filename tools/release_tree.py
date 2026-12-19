@@ -11,6 +11,7 @@ and its path is printed for inspection. Python standard library only.
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import sys
@@ -63,7 +64,43 @@ def require_tool(name: str) -> str:
     return path
 
 
+def check_uxp_manifests(root: Path) -> None:
+    """Refuse a release tree whose UXP manifests use development-only domains.
+
+    The development UXP manifest keeps ``requiredPermissions.network.domains:
+    "all"`` (marked in its comment key and README) because exact localhost
+    forms failed on 26.5.2; shipping that value is a security defect. The
+    restricted mechanism or recorded host constraint is T7.
+    """
+    bridges = root / "bridges"
+    if not bridges.is_dir():
+        return
+    for manifest in sorted(bridges.rglob("manifest.json")):
+        relative = manifest.relative_to(root).as_posix()
+        try:
+            document = json.loads(manifest.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise BuildError(f"cannot parse UXP manifest {relative}: {exc}") from exc
+        if not isinstance(document, dict):
+            raise BuildError(f"UXP manifest {relative} is not a JSON object")
+        domains = (
+            document.get("requiredPermissions", {})
+            .get("network", {})
+            .get("domains")
+            if isinstance(document.get("requiredPermissions"), dict)
+            and isinstance(document.get("requiredPermissions", {}).get("network"), dict)
+            else None
+        )
+        values = [domains] if isinstance(domains, str) else domains if isinstance(domains, list) else []
+        if any(str(value).strip().lower() == "all" for value in values):
+            raise BuildError(
+                f"UXP manifest {relative} contains development-only "
+                'requiredPermissions.network.domains "all" (T7 restricted manifest required)'
+            )
+
+
 def build_release_tree(tree: Path) -> None:
+    check_uxp_manifests(tree)
     npm = require_tool("npm")
     cargo = require_tool("cargo")
 

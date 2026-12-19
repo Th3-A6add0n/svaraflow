@@ -1,7 +1,19 @@
-# Premiere Pro bridge (placeholder)
+# Premiere Pro bridge (CEP)
 
-The Premiere Pro bridge will be a CEP panel (HTML) plus ExtendScript (`.jsx`)
-host code, talking to the app over a local WebSocket.
+CEP 12 extension `com.svaraflow.bridge`: invisible, starts with Premiere Pro,
+reads `{port, token}` from the per-user app bridge file and keeps a WebSocket
+connection with reconnect. It runs the ExtendScript executor for `sequence.get`
+(with `Track.isLocked`), `scope.get`, `audio.map`, host-render WAV,
+`backup.create` (sequence clone into `SvaraFlow/Backups`), `cut.batch`,
+working-track clear, `transitions.apply` (QE) and `restore.prepare`.
 
-Nothing is implemented yet. The final layout adds `CSXS/manifest.xml`, the
-panel HTML and scripts, and the host ExtendScript files.
+The app shell installs this folder per user through `core-host`'s
+`SystemInstaller` (copy the extension, set `PlayerDebugMode=1` for the CSXS
+version of each installed Premiere release) and removes only this extension
+folder (registry flags stay unchanged). Development host runs load the same
+extension from the per-user CEP extensions folder.
+
+The companion UXP plugin (`../premiere-uxp/`) serves markers and read-back on a
+second WebSocket connection with the same token. Both components are product
+code: no probe project names, no reference-product material and no third-party
+code.

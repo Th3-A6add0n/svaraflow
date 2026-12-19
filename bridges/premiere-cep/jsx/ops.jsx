@@ -1,0 +1,761 @@
+// SvaraFlow CEP ExtendScript operations. All host edits are driven by the
+// typed protocol payloads; no case is taken here that the planner did not plan.
+
+function svfCapabilities() {
+    var caps = { qe: false, razor: false, addTransition: false, hostRender: false };
+    try {
+        app.enableQE();
+        caps.qe = typeof qe !== "undefined" && qe !== null && !!qe.project;
+        var active = app.project ? app.project.activeSequence : null;
+        if (active) {
+            try {
+                caps.hostRender = typeof active.exportAsMediaDirect === "function";
+            } catch (ignoredRender) {}
+        } else if (app.project) {
+            // A project may not have activated its timeline yet at hello; check
+            // the first available sequence object or assume the built-in export.
+            try {
+                if (app.project.sequences.numSequences > 0) {
+                    caps.hostRender = typeof app.project.sequences[0].exportAsMediaDirect === "function";
+                } else {
+                    caps.hostRender = true;
+                }
+            } catch (ignoredRender2) {
+                caps.hostRender = true;
+            }
+        }
+        if (caps.qe) {
+            var qs = null;
+            try {
+                qs = qe.project.getActiveSequence();
+            } catch (ignoredSeq) {}
+            if (qs) {
+                var razorOk = false;
+                try {
+                    var vt = qs.getVideoTrackAt ? qs.getVideoTrackAt(0) : null;
+                    if (vt && typeof vt.razor === "function") razorOk = true;
+                    var at = qs.getAudioTrackAt ? qs.getAudioTrackAt(0) : null;
+                    if (at && typeof at.razor === "function") razorOk = true;
+                } catch (ignoredRazor) {}
+                caps.razor = razorOk && typeof qs.getVideoTrackAt === "function" && typeof qs.getAudioTrackAt === "function";
+                try {
+                    caps.addTransition = typeof qe.project.getVideoTransitionByName === "function" && typeof qe.project.getAudioTransitionByName === "function";
+                } catch (ignoredTransition) {}
+            } else {
+                // No sequence is open yet; Premiere QE is present.
+                caps.razor = typeof qe.project.getActiveSequence === "function";
+                try {
+                    caps.addTransition = typeof qe.project.getVideoTransitionByName === "function" || typeof qe.project.getAudioTransitionByName === "function";
+                } catch (ignoredTransition2) {}
+            }
+        }
+    } catch (ignoredAll) {}
+    return JSON.stringify(caps);
+}
+
+function svfHandle(type, payloadJson) {
+    try {
+        var payload = payloadJson ? JSON.parse(payloadJson) : {};
+        if (type === "sequence.get") return svfSequenceGet();
+        if (type === "scope.get") return svfScopeGet(payload);
+        if (type === "audio.map") return svfAudioMap(payload);
+        if (type === "audio.render") return svfAudioRender(payload);
+        if (type === "backup.create") return svfBackupCreate(payload);
+        if (type === "cut.batch") return svfCutBatch(payload);
+        if (type === "restore.prepare") return svfRestorePrepare(payload);
+        if (type === "transitions.apply") return svfTransitionsApply(payload);
+        return { __svfError: { code: "unsupported_message", message: "CEP bridge does not handle " + type } };
+    } catch (error) {
+        return {
+            __svfError: {
+                code: error.svfCode || "host_error",
+                message: String(error.message || error) + (error.line ? " line " + error.line : "")
+            }
+        };
+    }
+}
+
+function svfSequenceGet() {
+    var seq = svfActiveSequence();
+    var tpf = svfSequenceTicksPerFrame(seq);
+    var videoTracks = [];
+    var v;
+    for (v = 0; v < seq.videoTracks.numTracks; v++) {
+        var vt = seq.videoTracks[v];
+        videoTracks.push({ id: "V" + (v + 1), name: String(vt.name), locked: svfIsLocked(vt) });
+    }
+    var audioTracks = [];
+    var a;
+    for (a = 0; a < seq.audioTracks.numTracks; a++) {
+        var at = seq.audioTracks[a];
+        audioTracks.push({ id: "A" + (a + 1), name: String(at.name), locked: svfIsLocked(at) });
+    }
+    var width = svfNumber(seq.frameSizeHorizontal, 0);
+    var height = svfNumber(seq.frameSizeVertical, 0);
+    if (!width || !height) {
+        try {
+            var settings = seq.getSettings();
+            if (!width) width = svfNumber(settings.videoFrameWidth, 1920);
+            if (!height) height = svfNumber(settings.videoFrameHeight, 1080);
+        } catch (ignoredSettings) {}
+    }
+    var fps = Math.round(svfTimebaseFps(tpf) * 1000) / 1000;
+    return {
+        id: String(seq.sequenceID),
+        name: String(seq.name),
+        fps: fps,
+        width: Math.round(width),
+        height: Math.round(height),
+        tracks: audioTracks,
+        videoTracks: videoTracks,
+        ticksPerFrame: tpf
+    };
+}
+
+function svfMaxSequenceEndSeconds(seq) {
+    var end = 0;
+    var i;
+    var j;
+    for (i = 0; i < seq.videoTracks.numTracks; i++) {
+        var vtrack = seq.videoTracks[i];
+        for (j = 0; j < vtrack.clips.numItems; j++) {
+            var ve = Number(vtrack.clips[j].end.seconds);
+            if (ve > end) end = ve;
+        }
+    }
+    for (i = 0; i < seq.audioTracks.numTracks; i++) {
+        var atrack = seq.audioTracks[i];
+        for (j = 0; j < atrack.clips.numItems; j++) {
+            var ae = Number(atrack.clips[j].end.seconds);
+            if (ae > end) end = ae;
+        }
+    }
+    return end;
+}
+
+function svfClipSelected(clip) {
+    try {
+        if (typeof clip.isSelected === "function") return !!clip.isSelected();
+    } catch (ignoredOne) {}
+    try {
+        if (typeof clip.isSelected === "boolean") return clip.isSelected;
+    } catch (ignoredTwo) {}
+    try {
+        if (typeof clip.selected === "boolean") return clip.selected;
+    } catch (ignoredThree) {}
+    return false;
+}
+
+function svfSelectedRanges(seq) {
+    var ranges = [];
+    var trackIds = [];
+    var selectedIds = [];
+    var seenTracks = {};
+    function collect(kind, track, trackIndex) {
+        for (var c = 0; c < track.clips.numItems; c++) {
+            var clip = track.clips[c];
+            if (!svfClipSelected(clip)) continue;
+            var start = Number(clip.start.seconds);
+            var end = Number(clip.end.seconds);
+            if (end > start) {
+                ranges.push([start, end]);
+                selectedIds.push(kind + trackIndex + ":" + c + ":" + svfClipStartTicks(clip));
+                if (kind === "A" && !seenTracks[trackIndex]) {
+                    seenTracks[trackIndex] = true;
+                    trackIds.push("A" + (trackIndex + 1));
+                }
+            }
+        }
+    }
+    var i;
+    for (i = 0; i < seq.videoTracks.numTracks; i++) collect("V", seq.videoTracks[i], i);
+    for (i = 0; i < seq.audioTracks.numTracks; i++) collect("A", seq.audioTracks[i], i);
+    return { ranges: ranges, trackIds: trackIds, selectedIds: selectedIds };
+}
+
+function svfScopeGet(payload) {
+    var seq = svfActiveSequence();
+    var mode = String(payload.mode || "entire");
+    var ranges = [];
+    var tickRanges = [];
+    var trackIds = [];
+    var selectedClipIds = [];
+    var i;
+    for (i = 0; i < seq.audioTracks.numTracks; i++) trackIds.push("A" + (i + 1));
+    function addRange(startSeconds, endSeconds) {
+        if (!(endSeconds > startSeconds)) return;
+        var startTicks = svfTicks(startSeconds);
+        var endTicks = svfTicks(endSeconds);
+        ranges.push({ startMs: svfMs(startSeconds), endMs: svfMs(endSeconds) });
+        tickRanges.push({ start: startTicks, end: endTicks });
+    }
+    if (mode === "entire") {
+        var end = Number(seq.end.seconds);
+        if (!(end > 0)) end = svfMaxSequenceEndSeconds(seq);
+        addRange(0, end);
+    } else if (mode === "inout") {
+        var inPoint = Number(seq.getInPoint());
+        var outPoint = Number(seq.getOutPoint());
+        addRange(inPoint, outPoint);
+    } else if (mode === "selected") {
+        var selection = svfSelectedRanges(seq);
+        trackIds = selection.trackIds;
+        selectedClipIds = selection.selectedIds;
+        for (i = 0; i < selection.ranges.length; i++) {
+            addRange(selection.ranges[i][0], selection.ranges[i][1]);
+        }
+    } else {
+        svfErr("invalid_scope", "unknown scope mode " + mode);
+    }
+    return {
+        mode: mode,
+        ranges: ranges,
+        tickRanges: tickRanges,
+        trackIds: trackIds,
+        selectedClipIds: selectedClipIds
+    };
+}
+
+function svfClipGainDb(clip, qeTrack, clipIndex) {
+    var gainDb = 0;
+    try {
+        if (qeTrack && typeof qeTrack.getItemAt === "function") {
+            var qeClip = qeTrack.getItemAt(clipIndex);
+            if (qeClip && typeof qeClip.staticClipGain === "number") gainDb = qeClip.staticClipGain;
+        }
+        for (var gi = 0; gi < clip.components.numItems; gi++) {
+            var component = clip.components[gi];
+            if (String(component.displayName) !== "Volume") continue;
+            for (var gp = 0; gp < component.properties.numItems; gp++) {
+                var property = component.properties[gp];
+                if (String(property.displayName) !== "Level") continue;
+                var level = Number(property.getValue());
+                if (level > 0) {
+                    gainDb = (20 * Math.log(level / 0.17782793939114)) / Math.LN10;
+                } else {
+                    gainDb = -120;
+                }
+            }
+        }
+    } catch (ignoredGain) {}
+    return Math.round(gainDb * 1000000) / 1000000;
+}
+
+function svfAudioMap(payload) {
+    var seq = svfActiveSequence();
+    var trackIds = payload.trackIds || [];
+    var clips = [];
+    app.enableQE();
+    var qeSeq = null;
+    try {
+        qeSeq = qe.project.getActiveSequence();
+    } catch (ignoredQe) {}
+    for (var ti = 0; ti < trackIds.length; ti++) {
+        var match = /^A([0-9]+)$/.exec(String(trackIds[ti]));
+        if (!match) continue;
+        var trackIndex = Number(match[1]) - 1;
+        var track = svfTrackByRef(seq, "audio", trackIndex);
+        var qeTrack = null;
+        try {
+            qeTrack = qeSeq ? qeSeq.getAudioTrackAt(trackIndex) : null;
+        } catch (ignoredTrack) {}
+        for (var c = 0; c < track.clips.numItems; c++) {
+            var clip = track.clips[c];
+            var item = svfProjectItemInfo(clip.projectItem);
+            var speed = 1;
+            try {
+                speed = Number(clip.getSpeed());
+            } catch (ignoredSpeed) {}
+            var timeRemapping = false;
+            try {
+                for (var ci = 0; ci < clip.components.numItems; ci++) {
+                    var component = clip.components[ci];
+                    var matchName = String(component.matchName || "").toLowerCase();
+                    var displayName = String(component.displayName || "").toLowerCase();
+                    if (matchName.indexOf("time remap") >= 0 || displayName.indexOf("time remap") >= 0) {
+                        timeRemapping = true;
+                    }
+                }
+            } catch (ignoredRemap) {}
+            var hostRender = item.nested || !item.exists || timeRemapping || Math.abs(speed - 1) > 0.001;
+            var startTicks = svfClipStartTicks(clip);
+            clips.push({
+                id: "A" + (trackIndex + 1) + "-" + c + "-" + startTicks,
+                path: item.exists ? item.path : "",
+                srcInMs: svfMs(clip.inPoint.seconds),
+                srcOutMs: svfMs(clip.outPoint.seconds),
+                timelineStartMs: svfMs(clip.start.seconds),
+                speed: speed,
+                enabled: !clip.disabled,
+                gainDb: svfClipGainDb(clip, qeTrack, c),
+                hostRender: hostRender
+            });
+        }
+    }
+    var end = Number(seq.end.seconds);
+    if (!(end > 0)) end = svfMaxSequenceEndSeconds(seq);
+    return { durationMs: Math.round(end * 1000), clips: clips };
+}
+
+function svfAudioRender(payload) {
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var started = new Date().getTime();
+    var preset = String(SVF_WAV_PRESET || "");
+    if (!preset || !new File(preset).exists) {
+        svfErr("render_preset_missing", "Premiere Wave48mono16.epr render preset was not found");
+    }
+    var startSeconds = Number(payload.start) / SVF_TPS;
+    var endSeconds = Number(payload.end) / SVF_TPS;
+    var outputPath = String(payload.outputPath || "");
+    if (!outputPath) svfErr("render_path_missing", "no output path was given for the host render");
+    var outFile = new File(outputPath);
+    if (outFile.exists) outFile.remove();
+    var oldIn = null;
+    var oldOut = null;
+    try {
+        oldIn = seq.getInPoint();
+        oldOut = seq.getOutPoint();
+    } catch (ignoredPoints) {}
+    var resultText = "";
+    try {
+        seq.setInPoint(startSeconds);
+        seq.setOutPoint(endSeconds);
+        resultText = String(seq.exportAsMediaDirect(outputPath, preset, 1));
+    } finally {
+        try {
+            if (oldIn !== null && oldOut !== null) {
+                seq.setInPoint(Number(oldIn));
+                seq.setOutPoint(Number(oldOut));
+            }
+        } catch (ignoredRestore) {}
+    }
+    if (!outFile.exists || outFile.length <= 0) {
+        svfErr("host_render_failed", "host render did not write the WAV: " + resultText);
+    }
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        applied: 1,
+        counts: {},
+        path: outputPath,
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
+function svfBackupCreate(payload) {
+    var seq = svfActiveSequence();
+    var started = new Date().getTime();
+    var sourceId = String(seq.sequenceID);
+    var sourceName = String(seq.name);
+    var stamp = new Date();
+    var stampText =
+        stamp.getFullYear() +
+        svfPad(stamp.getMonth() + 1) +
+        svfPad(stamp.getDate()) +
+        "-" +
+        svfPad(stamp.getHours()) +
+        svfPad(stamp.getMinutes()) +
+        svfPad(stamp.getSeconds()) +
+        "-" +
+        String(stamp.getTime() % 100000);
+    var backupName = sourceName + " SvaraFlow backup " + stampText;
+    var suffix = 1;
+    while (svfFindSequenceByName(backupName)) {
+        suffix += 1;
+        backupName = sourceName + " SvaraFlow backup " + stampText + "-" + suffix;
+    }
+    var before = {};
+    var i;
+    for (i = 0; i < app.project.sequences.numSequences; i++) {
+        before[String(app.project.sequences[i].sequenceID)] = true;
+    }
+    var cloneStarted = new Date().getTime();
+    seq.clone();
+    var copy = null;
+    for (i = 0; i < app.project.sequences.numSequences; i++) {
+        var candidate = app.project.sequences[i];
+        if (!before[String(candidate.sequenceID)]) {
+            copy = candidate;
+            break;
+        }
+    }
+    if (!copy) svfErr("backup_clone_failed", "sequence clone did not create a new sequence");
+    var cloneMs = new Date().getTime() - cloneStarted;
+    var moveStarted = new Date().getTime();
+    var saveMs = 0;
+    var moved = false;
+    try {
+        copy.name = backupName;
+        var root = app.project.rootItem;
+        var svara = null;
+        for (i = 0; i < root.children.numItems; i++) {
+            if (String(root.children[i].name) === "SvaraFlow") {
+                svara = root.children[i];
+                break;
+            }
+        }
+        if (!svara) svara = root.createBin("SvaraFlow");
+        var backups = null;
+        for (i = 0; i < svara.children.numItems; i++) {
+            if (String(svara.children[i].name) === "Backups") {
+                backups = svara.children[i];
+                break;
+            }
+        }
+        if (!backups) backups = svara.createBin("Backups");
+        moved = copy.projectItem.moveBin(backups);
+        if (moved === false) svfErr("backup_move_failed", "backup sequence could not be moved into SvaraFlow/Backups");
+        app.project.openSequence(sourceId);
+        var active = app.project.activeSequence;
+        if (!active || String(active.sequenceID) !== sourceId) {
+            svfErr("active_sequence_mismatch", "source sequence was not restored as active after backup");
+        }
+        var moveMs = new Date().getTime() - moveStarted;
+        if (app.project.path) {
+            var saveStarted = new Date().getTime();
+            app.project.save();
+            saveMs = new Date().getTime() - saveStarted;
+        }
+        return {
+            backupId: backupName,
+            sequenceName: sourceName,
+            cloneMs: cloneMs,
+            moveMs: moveMs,
+            saveMs: saveMs,
+            elapsedMs: new Date().getTime() - started
+        };
+    } catch (backupError) {
+        try {
+            if (copy) {
+                copy.projectItem.deleteBin();
+            }
+        } catch (ignoredCleanup) {}
+        throw backupError;
+    }
+}
+
+function svfStateMatches(sequence, expectedBefore) {
+    for (var i = 0; i < expectedBefore.length; i++) {
+        var expected = expectedBefore[i];
+        var track = expected.track || {};
+        var actual = svfTrackState(sequence, track.kind, track.index);
+        if (actual.clipCount !== Number(expected.clipCount)) {
+            svfErr("state_mismatch", "clip count changed on " + track.kind + " " + track.index + ": expected " + expected.clipCount + ", found " + actual.clipCount);
+        }
+        var expectedFirst = expected.firstStart === null || expected.firstStart === undefined ? null : String(expected.firstStart);
+        var expectedLast = expected.lastEnd === null || expected.lastEnd === undefined ? null : String(expected.lastEnd);
+        if (expectedFirst !== actual.firstStart || expectedLast !== actual.lastEnd) {
+            svfErr("state_mismatch", "clip bounds changed on " + track.kind + " " + track.index + ": expected " + expectedFirst + ".." + expectedLast + ", found " + actual.firstStart + ".." + actual.lastEnd);
+        }
+    }
+}
+
+function svfFindClipByTicks(track, wantStart, wantEnd, wantIn, requireIn) {
+    var best = null;
+    var bestDist = null;
+    for (var i = 0; i < track.clips.numItems; i++) {
+        var clip = track.clips[i];
+        var start = Number(svfClipStartTicks(clip));
+        var end = Number(svfClipEndTicks(clip));
+        if (Math.abs(start - wantStart) > 1 || Math.abs(end - wantEnd) > 1) continue;
+        if (requireIn) {
+            var inPoint = Number(svfClipInTicks(clip));
+            if (Math.abs(inPoint - wantIn) > 1) continue;
+        }
+        var dist = Math.abs(start - wantStart) + Math.abs(end - wantEnd);
+        if (best === null || dist < bestDist) {
+            best = clip;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
+function svfCutBatch(payload) {
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var started = new Date().getTime();
+    var tpf = svfSequenceTicksPerFrame(seq);
+    if (payload.expectedBefore) svfStateMatches(seq, payload.expectedBefore);
+    app.enableQE();
+    var qeSeq = qe.project.getActiveSequence();
+    if (!qeSeq) svfErr("qe_unavailable", "QE active sequence is unavailable");
+    if (String(qeSeq.name) !== String(seq.name)) {
+        svfErr("active_sequence_mismatch", "QE active sequence does not match " + seq.name);
+    }
+    var counts = { razors: 0, removes: 0, moves: 0, transitionsRemoved: 0, transitionsAdded: 0, markersMoved: 0, markersDeleted: 0, cleared: 0, cloned: 0, read: 0 };
+    var operations = payload.operations || [];
+    for (var i = 0; i < operations.length; i++) {
+        var op = operations[i];
+        var kind = op.track.kind;
+        var index = Number(op.track.index);
+        if (op.op === "razor") {
+            var qeTrack = kind === "video" ? qeSeq.getVideoTrackAt(index) : qeSeq.getAudioTrackAt(index);
+            if (!qeTrack || typeof qeTrack.razor !== "function") svfErr("qe_razor_missing", "QE razor is unavailable on " + kind + " " + index);
+            var timecode = svfTimecodeFromTicks(Number(op.at), tpf);
+            qeTrack.razor(timecode, false, false);
+            counts.razors += 1;
+        } else if (op.op === "remove") {
+            var track = svfTrackByRef(seq, kind, index);
+            var clip = svfFindClipByTicks(track, Number(op.start), Number(op.end), 0, false);
+            if (!clip) svfErr("remove_piece_missing", "remove piece not found on " + kind + " " + index + " [" + op.start + ", " + op.end + ")");
+            clip.remove(false, false);
+            counts.removes += 1;
+        } else if (op.op === "move") {
+            var moveTrack = svfTrackByRef(seq, kind, index);
+            var moveClip = svfFindClipByTicks(moveTrack, Number(op.fromStart), Number(op.fromEnd), Number(op.fromInPoint), true);
+            if (!moveClip) svfErr("move_piece_missing", "move piece not found on " + kind + " " + index + " [" + op.fromStart + ", " + op.fromEnd + ")");
+            var moveOk = moveClip.move(String(op.delta));
+            if (moveOk === false) svfErr("move_failed", "TrackItem.move returned false on " + kind + " " + index);
+            counts.moves += 1;
+        } else {
+            svfErr("unknown_operation", "unknown cut operation " + String(op.op));
+        }
+    }
+    if (payload.lastBatch) {
+        if (app.project.path) app.project.save();
+    }
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        applied: counts.razors + counts.removes + counts.moves,
+        counts: counts,
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
+function svfClipToInfo(trackKind, trackIndex, clip) {
+    var item = svfProjectItemInfo(clip.projectItem);
+    var speed = 1;
+    try {
+        speed = Number(clip.getSpeed());
+    } catch (ignoredSpeed) {}
+    return {
+        track: { kind: trackKind, index: trackIndex },
+        name: String(clip.name),
+        start: svfClipStartTicks(clip),
+        end: svfClipEndTicks(clip),
+        inPoint: svfClipInTicks(clip),
+        outPoint: svfClipOutTicks(clip),
+        speed: String(speed),
+        enabled: !clip.disabled,
+        projectItem: item.name || null
+    };
+}
+
+function svfReadTransitions(sequence) {
+    var rows = [];
+    var t;
+    var i;
+    for (t = 0; t < sequence.videoTracks.numTracks; t++) {
+        var vtrack = sequence.videoTracks[t];
+        for (i = 0; i < vtrack.transitions.numItems; i++) {
+            var vt = vtrack.transitions[i];
+            rows.push({
+                track: { kind: "video", index: t },
+                name: String(vt.name),
+                start: String(svfTicksNumber(vt.start.seconds)),
+                end: String(svfTicksNumber(vt.end.seconds))
+            });
+        }
+    }
+    for (t = 0; t < sequence.audioTracks.numTracks; t++) {
+        var atrack = sequence.audioTracks[t];
+        for (i = 0; i < atrack.transitions.numItems; i++) {
+            var at = atrack.transitions[i];
+            rows.push({
+                track: { kind: "audio", index: t },
+                name: String(at.name),
+                start: String(svfTicksNumber(at.start.seconds)),
+                end: String(svfTicksNumber(at.end.seconds))
+            });
+        }
+    }
+    return rows;
+}
+
+function svfReadMarkers(sequence) {
+    var rows = [];
+    var marker = null;
+    try {
+        marker = sequence.markers.getFirstMarker();
+    } catch (ignoredFirst) {}
+    var guard = 0;
+    while (marker && guard < 10000) {
+        rows.push({
+            name: String(marker.name),
+            comments: String(marker.comments),
+            start: String(svfTicksNumber(marker.start.seconds))
+        });
+        guard += 1;
+        try {
+            marker = sequence.markers.getNextMarker(marker);
+        } catch (ignoredNext) {
+            marker = null;
+        }
+    }
+    return rows;
+}
+
+function svfRestorePrepare(payload) {
+    var started = new Date().getTime();
+    var working = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var backupName = String(payload.backupName || "");
+    var backup = svfFindSequenceByName(backupName);
+    if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing");
+    var tracks = payload.tracks || [];
+    var clips = [];
+    var cleared = 0;
+    for (var i = 0; i < tracks.length; i++) {
+        var ref = tracks[i];
+        var workingTrack = svfTrackByRef(working, ref.kind, ref.index);
+        var backupTrack = svfTrackByRef(backup, ref.kind, ref.index);
+        var c;
+        for (c = 0; c < backupTrack.clips.numItems; c++) {
+            clips.push(svfClipToInfo(ref.kind, ref.index, backupTrack.clips[c]));
+        }
+        if (svfIsLocked(workingTrack)) continue;
+        var guard = 0;
+        while (workingTrack.clips.numItems > 0 && guard < 100000) {
+            var before = workingTrack.clips.numItems;
+            try {
+                workingTrack.clips[0].remove(false, false);
+            } catch (ignoredRemove) {
+                break;
+            }
+            guard += 1;
+            if (workingTrack.clips.numItems >= before) break;
+            cleared += 1;
+        }
+        if (workingTrack.clips.numItems > 0) {
+            svfErr("clear_failed", "could not clear " + ref.kind + " " + ref.index + " on the working sequence");
+        }
+    }
+    var transitions = [];
+    var markers = [];
+    if (payload.lastBatch) {
+        transitions = svfReadTransitions(backup);
+        markers = svfReadMarkers(backup);
+    }
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        applied: cleared,
+        counts: { cleared: cleared },
+        clips: clips,
+        transitions: transitions,
+        markers: markers,
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
+function svfRemoveTransitionItem(track, index) {
+    var transition = null;
+    try {
+        transition = track.transitions[index];
+    } catch (ignoredIndex) {}
+    if (!transition) return false;
+    try {
+        if (typeof transition.remove === "function") {
+            transition.remove(false, false);
+            return true;
+        }
+    } catch (ignoredRemoveA) {
+        try {
+            transition.remove(false);
+            return true;
+        } catch (ignoredRemoveB) {
+            try {
+                transition.remove();
+                return true;
+            } catch (ignoredRemoveC) {}
+        }
+    }
+    return false;
+}
+
+function svfTransitionsApply(payload) {
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var started = new Date().getTime();
+    var tpf = svfSequenceTicksPerFrame(seq);
+    var nominalFps = svfTimebaseFps(tpf);
+    var counts = { razors: 0, removes: 0, moves: 0, transitionsRemoved: 0, transitionsAdded: 0, markersMoved: 0, markersDeleted: 0, cleared: 0, cloned: 0, read: 0 };
+    var removeList = payload.remove || [];
+    for (var r = 0; r < removeList.length; r++) {
+        var want = removeList[r];
+        var kind = want.track.kind;
+        var index = Number(want.track.index);
+        var track = svfTrackByRef(seq, kind, index);
+        var wantStart = Number(want.start);
+        var wantEnd = Number(want.end);
+        var found = false;
+        for (var ti = track.transitions.numItems - 1; ti >= 0; ti--) {
+            var transition = track.transitions[ti];
+            if (String(transition.name) !== String(want.name)) continue;
+            var start = Number(svfTicksNumber(transition.start.seconds));
+            var end = Number(svfTicksNumber(transition.end.seconds));
+            if (Math.abs(start - wantStart) > 1 || Math.abs(end - wantEnd) > 1) continue;
+            if (!svfRemoveTransitionItem(track, ti)) {
+                svfErr("transition_remove_failed", "could not remove " + want.name + " on " + kind + " " + index);
+            }
+            counts.transitionsRemoved += 1;
+            found = true;
+            break;
+        }
+        if (!found) {
+            // A transition inside a removed range may already have been removed
+            // with the clip content; removal is idempotent.
+        }
+    }
+    var addList = payload.add || [];
+    if (addList.length > 0) {
+        app.enableQE();
+        var qeSeq = qe.project.getActiveSequence();
+        if (!qeSeq) svfErr("qe_unavailable", "QE active sequence is unavailable");
+        for (var ai = 0; ai < addList.length; ai++) {
+            var add = addList[ai];
+            var addKind = add.track.kind;
+            var addIndex = Number(add.track.index);
+            var handle = addKind === "audio" ? qe.project.getAudioTransitionByName(String(add.name)) : qe.project.getVideoTransitionByName(String(add.name));
+            if (!handle) svfErr("transition_handle_missing", "transition handle " + add.name + " is missing");
+            var seqTrack = svfTrackByRef(seq, addKind, addIndex);
+            var targetStart = Number(add.targetStart);
+            var starts = [];
+            for (var c = 0; c < seqTrack.clips.numItems; c++) {
+                starts.push(Number(svfClipStartTicks(seqTrack.clips[c])));
+            }
+            starts.sort(function (a, b) { return a - b; });
+            var bestIndex = -1;
+            var bestDist = null;
+            for (var si = 0; si < starts.length; si++) {
+                var dist = Math.abs(starts[si] - targetStart);
+                if (bestDist === null || dist < bestDist) {
+                    bestDist = dist;
+                    bestIndex = si;
+                }
+            }
+            if (bestIndex < 0 || bestDist > Number(tpf) * 2) {
+                svfErr("transition_target_missing", "no clip starts at the mapped transition boundary " + add.targetStart);
+            }
+            var qeTrack = addKind === "video" ? qeSeq.getVideoTrackAt(addIndex) : qeSeq.getAudioTrackAt(addIndex);
+            if (!qeTrack) svfErr("track_missing", "QE track " + addKind + " " + addIndex + " is missing");
+            var item = qeTrack.getItemAt(bestIndex);
+            if (!item) svfErr("transition_target_missing", "QE track item " + bestIndex + " is missing");
+            var durationFrames = Math.round((Number(add.end) - Number(add.start)) / Number(tpf));
+            var durationTc = svfTimecodeFromFrames(durationFrames, nominalFps);
+            var ok = item.addTransition(handle, true, durationTc, "00:00:00:00", 0.5, true, true);
+            if (!ok) svfErr("transition_add_failed", "addTransition returned false for " + add.name);
+            counts.transitionsAdded += 1;
+        }
+    }
+    var readback = svfReadTransitions(seq);
+    counts.read = readback.length;
+    if (app.project.path) app.project.save();
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        applied: counts.transitionsRemoved + counts.transitionsAdded,
+        counts: counts,
+        elapsedMs: new Date().getTime() - started,
+        transitions: readback
+    };
+}

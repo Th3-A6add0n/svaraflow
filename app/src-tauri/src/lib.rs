@@ -40,6 +40,37 @@ fn dev_installer() -> Option<Arc<core_host::MockInstaller>> {
     None
 }
 
+/// Release builds use the real per-user CEP installer on Windows and macOS.
+#[cfg(not(debug_assertions))]
+fn release_installer(app: &tauri::App) -> Option<Arc<dyn core_host::HostInstaller>> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        let resource_dir = app.path().resource_dir().ok();
+        let candidates = [
+            resource_dir
+                .as_ref()
+                .map(|dir| dir.join("bridges").join("premiere-cep")),
+            resource_dir
+                .as_ref()
+                .map(|dir| dir.join("_up_").join("bridges").join("premiere-cep")),
+            Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bridges/premiere-cep")),
+        ];
+        let source = candidates
+            .into_iter()
+            .flatten()
+            .find(|path| path.is_dir())
+            .unwrap_or_else(|| {
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../bridges/premiere-cep")
+            });
+        Some(Arc::new(core_host::SystemInstaller::new(source)))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = app;
+        None
+    }
+}
+
 /// The demo host answers only when `SVARAFLOW_DEMO_AUDIO` points at a file and
 /// the build is a development build.
 #[cfg(debug_assertions)]
@@ -56,6 +87,12 @@ fn dev_demo() -> Option<Arc<demo::DemoHost>> {
 /// Starts the Tauri application.
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .setup(|app| {
             let config_dir = app.path().app_config_dir()?;
             let data_dir = app.path().app_data_dir()?;
@@ -88,10 +125,15 @@ pub fn run() {
                 dev_data.as_deref(),
             );
             let model_catalog = models::catalog()?;
+            #[cfg(debug_assertions)]
+            let installer: Option<Arc<dyn core_host::HostInstaller>> =
+                dev_installer().map(|mock| mock as Arc<dyn core_host::HostInstaller>);
+            #[cfg(not(debug_assertions))]
+            let installer: Option<Arc<dyn core_host::HostInstaller>> = release_installer(app);
             app.manage(AppState {
                 settings_path: config_dir.join("settings.json"),
                 bridge,
-                installer: dev_installer(),
+                installer,
                 pcm_cache: Arc::new(Mutex::new(HashMap::new())),
                 mix_cache: Arc::new(Mutex::new(HashMap::new())),
                 models: models::ModelState::new(models_dir, model_catalog),
@@ -143,6 +185,7 @@ pub fn run() {
             host::detect_hosts,
             host::host_setup_info,
             host::install_premiere_bridge,
+            host::uninstall_premiere_bridge,
             host::check_resolve_scripting,
             host::host_connection,
             host::sequence_get,

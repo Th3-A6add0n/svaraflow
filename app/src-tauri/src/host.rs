@@ -9,8 +9,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use core_host::HostInstaller;
-
 use crate::commands::{AppError, AppState};
 use crate::demo::{DemoHost, RunRecord};
 
@@ -22,6 +20,9 @@ pub struct HostConnection {
     pub connected: bool,
     /// Detected host when connected.
     pub host: Option<core_host::DetectedHost>,
+    /// Host capabilities reported at `hello` (QE and host render).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<core_host::HostCapabilities>,
 }
 
 fn hosts_config() -> core_host::HostsConfig {
@@ -78,7 +79,7 @@ pub fn detect_hosts(state: State<'_, AppState>) -> Result<Vec<core_host::Detecte
             continue;
         };
         let setup_missing = if host.id == "premiere" {
-            !installer.premiere_installed()
+            !installer.premiere_bridge_installed()
         } else {
             !installer.resolve_scripting_checked()
         };
@@ -107,6 +108,19 @@ pub fn install_premiere_bridge(state: State<'_, AppState>) -> Result<(), AppErro
     installer.install_premiere_bridge().map_err(bridge_error)
 }
 
+/// Remove the Premiere bridge extension for the current user without touching
+/// registry flags.
+#[tauri::command]
+pub fn uninstall_premiere_bridge(state: State<'_, AppState>) -> Result<(), AppError> {
+    let installer = state.installer.as_ref().ok_or_else(|| {
+        AppError::new(
+            "host_setup_unavailable",
+            "the host installer is not available in this build",
+        )
+    })?;
+    installer.uninstall_premiere_bridge().map_err(bridge_error)
+}
+
 /// Check Resolve external scripting (mock in development).
 #[tauri::command]
 pub fn check_resolve_scripting(state: State<'_, AppState>) -> Result<bool, AppError> {
@@ -131,12 +145,18 @@ pub async fn host_connection(state: State<'_, AppState>) -> Result<HostConnectio
             return Ok(HostConnection {
                 connected: true,
                 host: Some(demo.connection()),
+                capabilities: None,
             });
         }
         return Ok(HostConnection {
             connected: false,
             host: None,
+            capabilities: None,
         });
+    };
+    let capabilities = match &state.bridge {
+        Some(server) => server.connected_capabilities().await,
+        None => None,
     };
     let config = hosts_config();
     let id = host_id_for_name(&identity.host).unwrap_or("premiere");
@@ -155,6 +175,7 @@ pub async fn host_connection(state: State<'_, AppState>) -> Result<HostConnectio
             status,
             note: rule.map(|rule| rule.note.clone()).unwrap_or_default(),
         }),
+        capabilities,
     })
 }
 

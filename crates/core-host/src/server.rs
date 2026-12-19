@@ -59,6 +59,9 @@ struct Inner {
     events: broadcast::Sender<Envelope>,
     shutdown: Notify,
     request_timeout: StdMutex<Duration>,
+    rejected_unauthorized: AtomicU64,
+    rejected_unauthorized_cep: AtomicU64,
+    rejected_unauthorized_uxp: AtomicU64,
 }
 
 /// A running bridge server.
@@ -104,6 +107,9 @@ impl BridgeServer {
             events: broadcast::channel(EVENT_BUFFER).0,
             shutdown: Notify::new(),
             request_timeout: StdMutex::new(REQUEST_TIMEOUT),
+            rejected_unauthorized: AtomicU64::new(0),
+            rejected_unauthorized_cep: AtomicU64::new(0),
+            rejected_unauthorized_uxp: AtomicU64::new(0),
         });
 
         let accept_inner = Arc::clone(&inner);
@@ -198,6 +204,45 @@ impl BridgeServer {
             .get(&BridgeComponent::Cep)
             .or_else(|| connected.get(&BridgeComponent::Uxp))
             .cloned()
+    }
+
+    /// Identity reported by one connected component.
+    pub async fn connected_info(&self, component: BridgeComponent) -> Option<HelloInfo> {
+        self.inner.connected.lock().await.get(&component).cloned()
+    }
+
+    /// Capability report from the connected session (CEP preferred, then UXP).
+    pub async fn connected_capabilities(&self) -> Option<crate::protocol::HostCapabilities> {
+        self.connected_host()
+            .await
+            .and_then(|info| info.capabilities)
+    }
+
+    /// Number of real handshakes refused because the token was wrong.
+    pub fn rejected_unauthorized(&self) -> u64 {
+        self.inner.rejected_unauthorized.load(Ordering::Relaxed)
+    }
+
+    /// Number of wrong-token handshakes refused for one component.
+    pub fn rejected_unauthorized_for(&self, component: BridgeComponent) -> u64 {
+        match component {
+            BridgeComponent::Cep => self.inner.rejected_unauthorized_cep.load(Ordering::Relaxed),
+            BridgeComponent::Uxp => self.inner.rejected_unauthorized_uxp.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Close every connected bridge client (used to exercise reconnect and
+    /// wrong-token refusal with the real host clients).
+    pub async fn disconnect_clients(&self) {
+        let drained: Vec<Client> = {
+            let mut clients = self.inner.clients.lock().await;
+            clients.drain().map(|(_, client)| client).collect()
+        };
+        for client in drained {
+            let _ = client.outbound.send(WsMessage::Close(None));
+        }
+        self.inner.connected.lock().await.clear();
+        self.inner.pending.lock().await.clear();
     }
 
     /// Subscribe to one-way progress and error events.
@@ -469,6 +514,20 @@ async fn handle_connection(inner: Arc<Inner>, stream: TcpStream, token: &str) ->
         .map(|presented| constant_time_eq(presented, token))
         .unwrap_or_else(|| constant_time_eq("", token));
     if !token_matches {
+        inner.rejected_unauthorized.fetch_add(1, Ordering::Relaxed);
+        match envelope.payload.get("component").and_then(Value::as_str) {
+            Some("cep") => {
+                inner
+                    .rejected_unauthorized_cep
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            Some("uxp") => {
+                inner
+                    .rejected_unauthorized_uxp
+                    .fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
         send_error_and_close(
             socket,
             Envelope::error(id, "unauthorized", "the session token is missing or wrong"),

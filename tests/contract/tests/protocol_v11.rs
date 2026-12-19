@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 
 use core_host::{
     AudioRenderRequest, BatchCounts, BatchReport, BridgeComponent, BridgeServer, ClipsReadRequest,
-    ClipsReadResponse, CutBatchRequest, CutOperation, Envelope, ErrorPayload, MarkersApplyRequest,
-    RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, Tick, TickRange,
-    TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd,
-    TransitionsApplyRequest, AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY,
-    RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, TRANSITIONS_APPLY,
+    ClipsReadResponse, CutBatchRequest, CutOperation, Envelope, ErrorPayload, HostCapabilities,
+    MarkersApplyRequest, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, Tick,
+    TickRange, TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo,
+    TransitionReAdd, TransitionsApplyRequest, AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR, HELLO,
+    MARKERS_APPLY, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, TRANSITIONS_APPLY,
 };
 use serde_json::{json, Value};
 use support::{decode, sequence, MockHost};
@@ -212,6 +212,11 @@ async fn invalid_or_missing_component_and_wrong_tokens_are_refused() {
             .await;
         assert_eq!(expect_error(&mut wrong).await.code, "unauthorized");
     }
+    let state = server.connected_components().await;
+    assert_ne!(server.rejected_unauthorized(), 0);
+    assert!(server.rejected_unauthorized_for(BridgeComponent::Cep) >= 1);
+    assert!(server.rejected_unauthorized_for(BridgeComponent::Uxp) >= 1);
+    assert!(state.is_empty());
     assert!(!server.is_connected().await);
 }
 
@@ -648,6 +653,82 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
         decode::<core_host::AudioRenderResponse>(&response).path,
         "out.wav"
     );
+}
+
+#[test]
+fn hello_capabilities_round_trip_optional() {
+    use core_host::HostCapabilities;
+    let caps = HostCapabilities {
+        qe: true,
+        razor: true,
+        add_transition: true,
+        host_render: true,
+    };
+    let hello = core_host::Hello {
+        token: "t".to_string(),
+        host: "Premiere Pro".to_string(),
+        host_version: "26.5.2".to_string(),
+        bridge_version: "0.1.0".to_string(),
+        component: Some(BridgeComponent::Cep),
+        capabilities: Some(caps),
+    };
+    let value = serde_json::to_value(&hello).expect("hello");
+    assert_eq!(value["capabilities"]["qe"], true);
+    assert_eq!(value["capabilities"]["hostRender"], true);
+    let decoded: core_host::Hello = serde_json::from_value(value).expect("decode");
+    assert_eq!(decoded.capabilities, Some(caps));
+    // A legacy hello without capabilities still decodes.
+    let legacy: core_host::Hello = serde_json::from_value(json!({
+        "token": "t", "host": "Old", "hostVersion": "1", "bridgeVersion": "1"
+    }))
+    .expect("legacy");
+    assert!(legacy.capabilities.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cep_capabilities_are_reported_and_uxp_does_not_override_them() {
+    let (_dir, server) = start().await;
+    let port = server.local_addr().port();
+    let token = server.token().to_string();
+    let caps = HostCapabilities {
+        qe: true,
+        razor: true,
+        add_transition: false,
+        host_render: true,
+    };
+    let mut cep = MockHost::connect(port).await;
+    cep.send(&Envelope::request(
+        "hello-cep",
+        HELLO,
+        json!({
+            "token": token,
+            "host": "Premiere Pro",
+            "hostVersion": "26.5.2",
+            "bridgeVersion": "0.1.0",
+            "component": "cep",
+            "capabilities": caps
+        }),
+    ))
+    .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    assert_eq!(
+        server
+            .connected_info(BridgeComponent::Cep)
+            .await
+            .and_then(|info| info.capabilities),
+        Some(caps)
+    );
+
+    // A later UXP hello has no capabilities and must not hide CEP's report.
+    let mut uxp = MockHost::connect(port).await;
+    uxp.handshake_as(port, &token, "uxp").await;
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+    assert_eq!(server.connected_capabilities().await, Some(caps));
+    let uxp_info = server
+        .connected_info(BridgeComponent::Uxp)
+        .await
+        .expect("uxp info");
+    assert!(uxp_info.capabilities.is_none());
 }
 
 #[test]
