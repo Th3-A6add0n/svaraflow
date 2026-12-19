@@ -9,9 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Protocol version implemented by this crate.
-pub const PROTOCOL_VERSION: &str = "1.0";
+pub const PROTOCOL_VERSION: &str = "1.1";
 /// Major version accepted by this build.
 pub const PROTOCOL_MAJOR: u32 = 1;
+
+/// Ticks per second in the host timeline (Premiere `254,016,000,000`).
+pub const TICKS_PER_SECOND: u64 = 254_016_000_000;
+/// Ticks per millisecond (exact: `254,016,000`).
+pub const TICKS_PER_MS: u64 = TICKS_PER_SECOND / 1000;
 
 /// `bridge -> app`: host identity and authentication.
 pub const HELLO: &str = "hello";
@@ -23,10 +28,24 @@ pub const SCOPE_GET: &str = "scope.get";
 pub const AUDIO_MAP: &str = "audio.map";
 /// `app -> bridge`: clone the sequence into the backups bin.
 pub const BACKUP_CREATE: &str = "backup.create";
-/// `app -> bridge`: remove ranges in place, in batches.
+/// `app -> bridge`: remove ranges in place, in batches (legacy v1.0).
 pub const CUT_APPLY: &str = "cut.apply";
-/// `app -> bridge`: restore a backup.
+/// `app -> bridge`: one bounded batch of QE razor, remove and move operations (CEP).
+pub const CUT_BATCH: &str = "cut.batch";
+/// `app -> bridge`: restore a backup (legacy v1.0).
 pub const RESTORE: &str = "restore";
+/// `app -> bridge`: clear working tracks and read backup state before restore (CEP).
+pub const RESTORE_PREPARE: &str = "restore.prepare";
+/// `app -> bridge`: clone backup items back into the working sequence (UXP).
+pub const RESTORE_BATCH: &str = "restore.batch";
+/// `app -> bridge`: remove misplaced transitions and re-add mapped ones with QE (CEP).
+pub const TRANSITIONS_APPLY: &str = "transitions.apply";
+/// `app -> bridge`: move or delete sequence markers in batches (UXP).
+pub const MARKERS_APPLY: &str = "markers.apply";
+/// `app -> bridge`: read clips, markers and transitions back (UXP).
+pub const CLIPS_READ: &str = "clips.read";
+/// `app -> bridge`: render the sequence audio to a WAV file for the host-render fallback (CEP).
+pub const AUDIO_RENDER: &str = "audio.render";
 /// `app -> bridge`: build the caption sequence.
 pub const CAPTIONS_APPLY: &str = "captions.apply";
 /// `bridge -> app`: one-way progress.
@@ -34,7 +53,7 @@ pub const PROGRESS: &str = "progress";
 /// `bridge -> app`: a structured failure.
 pub const ERROR: &str = "error";
 
-/// Every message type in protocol v1.
+/// Every message type in protocol v1.1.
 pub const MESSAGE_TYPES: &[&str] = &[
     HELLO,
     SEQUENCE_GET,
@@ -42,7 +61,14 @@ pub const MESSAGE_TYPES: &[&str] = &[
     AUDIO_MAP,
     BACKUP_CREATE,
     CUT_APPLY,
+    CUT_BATCH,
     RESTORE,
+    RESTORE_PREPARE,
+    RESTORE_BATCH,
+    TRANSITIONS_APPLY,
+    MARKERS_APPLY,
+    CLIPS_READ,
+    AUDIO_RENDER,
     CAPTIONS_APPLY,
     PROGRESS,
     ERROR,
@@ -157,6 +183,72 @@ pub struct ErrorPayload {
     pub message: String,
 }
 
+/// Which host-side bridge component sent a `hello`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum BridgeComponent {
+    /// CEP panel with ExtendScript (cut, backup, restore orchestration, transitions).
+    Cep,
+    /// UXP companion plugin (restore clones, reads, bin moves, markers).
+    Uxp,
+}
+
+/// A host timeline time in ticks of 1/254,016,000,000 second.
+///
+/// On the wire a tick is always a decimal integer string so no locale or
+/// floating-point formatting can change it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Tick(pub u64);
+
+impl Tick {
+    /// Zero ticks.
+    pub const ZERO: Tick = Tick(0);
+
+    /// Convert milliseconds to ticks (exact, no float).
+    pub fn from_ms(ms: u64) -> Self {
+        Tick(ms.saturating_mul(TICKS_PER_MS))
+    }
+
+    /// Raw tick count.
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Tick {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+impl Serialize for Tick {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for Tick {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct TickVisitor;
+        impl serde::de::Visitor<'_> for TickVisitor {
+            type Value = Tick;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a decimal integer tick string")
+            }
+            fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<Tick, E> {
+                if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(E::custom(format!("invalid tick string {value:?}")));
+                }
+                value
+                    .parse::<u64>()
+                    .map(Tick)
+                    .map_err(|error| E::custom(format!("invalid tick string {value:?}: {error}")))
+            }
+        }
+        deserializer.deserialize_str(TickVisitor)
+    }
+}
+
 /// The `hello` payload sent by the host bridge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -171,6 +263,10 @@ pub struct Hello {
     pub host_version: String,
     /// Bridge version.
     pub bridge_version: String,
+    /// Bridge component role. Protocol 1.1 requires `cep` or `uxp`; protocol
+    /// 1.0 clients omit it and are treated as a single legacy CEP client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<BridgeComponent>,
 }
 
 /// The host identity kept after authentication.
@@ -220,6 +316,18 @@ pub struct AudioTrack {
     pub kind: Option<String>,
 }
 
+/// One video track in the active sequence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoTrack {
+    /// Stable track id (`V1`, `V2`, ...).
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Whether the host has locked the track.
+    pub locked: bool,
+}
+
 /// Active sequence metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,6 +344,12 @@ pub struct SequenceInfo {
     pub height: u32,
     /// Audio tracks in host order.
     pub tracks: Vec<AudioTrack>,
+    /// Video tracks in host order (protocol 1.1 host read).
+    #[serde(default)]
+    pub video_tracks: Vec<VideoTrack>,
+    /// Ticks per frame read from the sequence (`sequence.timebase`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticks_per_frame: Option<Tick>,
 }
 
 /// How the user scoped the run.
@@ -385,4 +499,508 @@ pub struct HostError {
     pub code: String,
     /// Human-readable message.
     pub message: String,
+}
+
+/// Video or audio track family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackKind {
+    /// A video track.
+    Video,
+    /// An audio track.
+    Audio,
+}
+
+/// A track reference by kind and zero-based index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackRef {
+    /// Track family.
+    pub kind: TrackKind,
+    /// Zero-based track index.
+    pub index: u32,
+}
+
+/// Per-track cut mode (author decision H-165).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackMode {
+    /// Audio analysis source; cut at the analysed ranges.
+    Analyse,
+    /// Not analysed; cut at the same ranges so the track stays in sync.
+    Follow,
+    /// Never cut or moved.
+    Untouched,
+}
+
+/// One track's planner configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackConfig {
+    /// Track reference.
+    pub track: TrackRef,
+    /// Display name.
+    pub name: String,
+    /// Locked tracks are forced untouched by the planner.
+    pub locked: bool,
+    /// Requested mode.
+    pub mode: TrackMode,
+}
+
+/// One clip as read from the host, in ticks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipInfo {
+    /// Track holding the clip.
+    pub track: TrackRef,
+    /// Clip name.
+    pub name: String,
+    /// Timeline start tick.
+    pub start: Tick,
+    /// Timeline end tick.
+    pub end: Tick,
+    /// Source in-point tick.
+    pub in_point: Tick,
+    /// Source out-point tick.
+    pub out_point: Tick,
+    /// Playback speed as a decimal string (no float on the wire).
+    pub speed: String,
+    /// Whether the clip is enabled.
+    pub enabled: bool,
+    /// Optional project item name used to check nested/title references.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_item: Option<String>,
+}
+
+/// A transition attached to a track edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionInfo {
+    /// Track holding the transition.
+    pub track: TrackRef,
+    /// Transition display name as the host reports it.
+    pub name: String,
+    /// Transition start tick.
+    pub start: Tick,
+    /// Transition end tick.
+    pub end: Tick,
+}
+
+/// A sequence marker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkerInfo {
+    /// Marker name.
+    pub name: String,
+    /// Marker comments.
+    pub comments: String,
+    /// Marker start tick.
+    pub start: Tick,
+}
+
+/// A half-open tick interval `[start, end)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TickRange {
+    /// Inclusive start tick.
+    pub start: Tick,
+    /// Exclusive end tick.
+    pub end: Tick,
+}
+
+/// One host operation in a `cut.batch` message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase")]
+pub enum CutOperation {
+    /// Split track items at `at` with QE razor (no ripple).
+    Razor {
+        /// Target track.
+        track: TrackRef,
+        /// Razor tick.
+        at: Tick,
+    },
+    /// Remove the clip piece spanning `[start, end)` on the track.
+    Remove {
+        /// Target track.
+        track: TrackRef,
+        /// Piece start tick.
+        start: Tick,
+        /// Piece end tick.
+        end: Tick,
+    },
+    /// Move the clip whose start/end match by `delta` ticks.
+    Move {
+        /// Target track.
+        track: TrackRef,
+        /// Piece start before the move.
+        #[serde(rename = "fromStart")]
+        from_start: Tick,
+        /// Piece end before the move.
+        #[serde(rename = "fromEnd")]
+        from_end: Tick,
+        /// Source in-point before the move (extra identity check).
+        #[serde(rename = "fromInPoint")]
+        from_in_point: Tick,
+        /// Signed tick delta (can be 0 and is usually negative).
+        #[serde(rename = "delta", with = "signed_tick_string")]
+        delta: i64,
+    },
+}
+
+/// Signed tick serialization as a decimal string (no float).
+mod signed_tick_string {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(value: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&value.to_string())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty()
+            || !text
+                .strip_prefix('-')
+                .unwrap_or(&text)
+                .bytes()
+                .all(|byte| byte.is_ascii_digit())
+        {
+            return Err(serde::de::Error::custom(format!(
+                "invalid signed tick string {text:?}"
+            )));
+        }
+        text.parse::<i64>().map_err(|error| {
+            serde::de::Error::custom(format!("invalid tick delta {text:?}: {error}"))
+        })
+    }
+}
+
+/// Expected host state of one track before a batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackExpectation {
+    /// Track being checked.
+    pub track: TrackRef,
+    /// Number of clips expected on the track.
+    pub clip_count: u32,
+    /// Start tick of the earliest clip, when the track is not empty.
+    #[serde(default)]
+    pub first_start: Option<Tick>,
+    /// End tick of the latest clip, when the track is not empty.
+    #[serde(default)]
+    pub last_end: Option<Tick>,
+}
+
+/// One bounded `cut.batch` request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutBatchRequest {
+    /// Request id shared by all batches of one plan.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Total number of batches in the plan.
+    pub batch_count: u32,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Operations executed in order by the host executor.
+    pub operations: Vec<CutOperation>,
+    /// Clip state the host checks before applying the operations.
+    pub expected_before: Vec<TrackExpectation>,
+    /// True for the final batch of the plan.
+    pub last_batch: bool,
+}
+
+/// Numeric counters reported by batched host calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCounts {
+    /// Razor operations applied.
+    #[serde(default)]
+    pub razors: u64,
+    /// Clip pieces removed.
+    #[serde(default)]
+    pub removes: u64,
+    /// Clip moves applied.
+    #[serde(default)]
+    pub moves: u64,
+    /// Transitions removed.
+    #[serde(default)]
+    pub transitions_removed: u64,
+    /// Transitions re-added with QE.
+    #[serde(default)]
+    pub transitions_added: u64,
+    /// Sequence markers moved.
+    #[serde(default)]
+    pub markers_moved: u64,
+    /// Sequence markers deleted.
+    #[serde(default)]
+    pub markers_deleted: u64,
+    /// Working tracks cleared.
+    #[serde(default)]
+    pub cleared: u64,
+    /// Backup clips cloned back.
+    #[serde(default)]
+    pub cloned: u64,
+    /// Clips read back.
+    #[serde(default)]
+    pub read: u64,
+}
+
+/// Result of one batched host call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchReport {
+    /// Request id of the batch.
+    pub request_id: String,
+    /// Batch index answered.
+    pub batch_index: u32,
+    /// Number of operations or items applied.
+    pub applied: u64,
+    /// Detailed counters.
+    #[serde(default)]
+    pub counts: BatchCounts,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
+    /// Transitions read back after `transitions.apply` when the host supplies them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<TransitionInfo>,
+}
+
+/// `restore.prepare` request (CEP clears working tracks and reads the backup).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePrepareRequest {
+    /// Request id shared by the restore batches.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Sequence id of the working sequence.
+    pub sequence_id: String,
+    /// Name of the working sequence.
+    pub sequence_name: String,
+    /// Name of the backup sequence in `SvaraFlow/Backups`.
+    pub backup_name: String,
+    /// Tracks whose clips are read from the backup and cleared on the working sequence.
+    pub tracks: Vec<TrackRef>,
+    /// True for the final prepare batch.
+    #[serde(default)]
+    pub last_batch: bool,
+}
+
+/// `restore.prepare` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePrepareResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Batch index answered.
+    pub batch_index: u32,
+    /// Clips cleared from the working tracks.
+    pub applied: u64,
+    /// Detailed counters.
+    #[serde(default)]
+    pub counts: BatchCounts,
+    /// Backup clips of the requested tracks.
+    #[serde(default)]
+    pub clips: Vec<ClipInfo>,
+    /// Backup transitions (sent on the final batch).
+    #[serde(default)]
+    pub transitions: Vec<TransitionInfo>,
+    /// Backup sequence markers (sent on the final batch).
+    #[serde(default)]
+    pub markers: Vec<MarkerInfo>,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// `restore.batch` request (UXP clones backup items back).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBatchRequest {
+    /// Request id shared by the restore batches.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Total restore batches.
+    pub batch_count: u32,
+    /// Working sequence id (must stay unchanged).
+    pub sequence_id: String,
+    /// Working sequence name.
+    pub working_name: String,
+    /// Backup sequence name in `SvaraFlow/Backups`.
+    pub backup_name: String,
+    /// Tracks cloned in this batch.
+    pub tracks: Vec<TrackRef>,
+    /// Locked tracks that must not be modified.
+    #[serde(default)]
+    pub locked: Vec<TrackRef>,
+    /// True for the final batch.
+    pub last_batch: bool,
+}
+
+/// A mapped transition to re-add with QE.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionReAdd {
+    /// Track holding the transition.
+    pub track: TrackRef,
+    /// Transition name.
+    pub name: String,
+    /// Mapped start tick.
+    pub start: Tick,
+    /// Mapped end tick.
+    pub end: Tick,
+    /// Tick where the target clip starts (QE addTransition attaches at its head).
+    pub target_start: Tick,
+}
+
+/// `transitions.apply` request (CEP QE).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionsApplyRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Misplaced or dropped transitions to remove.
+    #[serde(default)]
+    pub remove: Vec<TransitionInfo>,
+    /// Mapped transitions to add.
+    #[serde(default)]
+    pub add: Vec<TransitionReAdd>,
+}
+
+/// A sequence marker move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkerMove {
+    /// Marker name.
+    pub name: String,
+    /// Marker comments.
+    pub comments: String,
+    /// Original start tick.
+    pub from: Tick,
+    /// Mapped start tick.
+    pub to: Tick,
+}
+
+/// A sequence marker delete (its source time was removed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkerDelete {
+    /// Marker name.
+    pub name: String,
+    /// Marker comments.
+    pub comments: String,
+    /// Original start tick.
+    pub from: Tick,
+}
+
+/// `markers.apply` request (UXP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkersApplyRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Marker moves.
+    #[serde(default)]
+    pub moves: Vec<MarkerMove>,
+    /// Marker deletes.
+    #[serde(default)]
+    pub deletes: Vec<MarkerDelete>,
+    /// True for the final marker batch.
+    #[serde(default)]
+    pub last_batch: bool,
+}
+
+/// `clips.read` request (UXP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipsReadRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Zero-based batch index: which group of tracks is read.
+    pub batch_index: u32,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Tracks to read.
+    pub tracks: Vec<TrackRef>,
+}
+
+/// `clips.read` response (UXP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipsReadResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Batch index answered.
+    pub batch_index: u32,
+    /// Clips read from the requested tracks.
+    pub clips: Vec<ClipInfo>,
+    /// Sequence markers read.
+    #[serde(default)]
+    pub markers: Vec<MarkerInfo>,
+    /// Transitions read when the host exposes them.
+    #[serde(default)]
+    pub transitions: Vec<TransitionInfo>,
+    /// Number of clips read.
+    pub applied: u64,
+    /// Detailed counters.
+    #[serde(default)]
+    pub counts: BatchCounts,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// `audio.render` request (CEP host-render fallback).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioRenderRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Range start tick.
+    pub start: Tick,
+    /// Range end tick.
+    pub end: Tick,
+    /// Absolute path where the host writes the WAV file.
+    pub output_path: String,
+}
+
+/// `audio.render` response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioRenderResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Batch index answered.
+    pub batch_index: u32,
+    /// Number of files written (1 on success).
+    pub applied: u64,
+    /// Detailed counters.
+    #[serde(default)]
+    pub counts: BatchCounts,
+    /// Path of the rendered WAV file.
+    pub path: String,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
 }

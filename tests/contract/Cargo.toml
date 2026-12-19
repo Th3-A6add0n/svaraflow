@@ -6,6 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+async-trait = "0.1"
+core-audio = { path = "../../crates/core-audio", features = ["testing"] }
 core-host = { path = "../../crates/core-host" }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

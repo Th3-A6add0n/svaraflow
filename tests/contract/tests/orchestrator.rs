@@ -1,0 +1,914 @@
+//! Run orchestration tests with an in-memory host adapter and generated WAV.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use core_host::{
+    execute_silence_run, ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse,
+    AudioTrack, BackupInfo, BatchCounts, BatchReport, CancelToken, CaptionPlan, ClipsReadRequest,
+    ClipsReadResponse, CutBatchRequest, CutOperation, Error, HostAdapter, MarkerDelete, MarkerInfo,
+    MarkerMove, MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler,
+    NoopCallbacks, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
+    RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection,
+    SequenceInfo, Tick, TickRange, TrackModeChoice, TransitionInfo, TransitionsApplyRequest,
+    VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
+};
+
+fn frames(count: u64) -> Tick {
+    Tick(count * (TICKS_PER_SECOND / 25))
+}
+
+fn three_seconds() -> Tick {
+    Tick(3 * TICKS_PER_SECOND)
+}
+
+fn write_audio(path: &PathBuf, silent_middle: bool) {
+    let rate = 16_000_u32;
+    let mut samples = Vec::with_capacity(rate as usize * 3);
+    for index in 0..rate as usize * 3 {
+        let in_middle = index >= rate as usize && index < rate as usize * 2;
+        if silent_middle && in_middle {
+            samples.push(0.0_f32);
+        } else {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * index as f32 / rate as f32;
+            samples.push(0.25 * phase.sin());
+        }
+    }
+    core_audio::testing::write_wav(
+        path,
+        rate,
+        1,
+        &samples,
+        core_audio::testing::WavFormat::Pcm16,
+    )
+    .expect("write wav");
+}
+
+fn settings() -> core_audio::SilenceSettings {
+    core_audio::SilenceSettings {
+        threshold_db: -40.0,
+        auto: false,
+        remove_longer_than_ms: 300,
+        keep_talks_longer_than_ms: 100,
+        margin_before_ms: 0,
+        margin_after_ms: 0,
+        mode: core_audio::SilenceMode::Remove,
+    }
+}
+
+struct FakeState {
+    clips: Vec<core_host::ClipInfo>,
+    markers: Vec<MarkerInfo>,
+    transitions: Vec<TransitionInfo>,
+    cut_calls: Vec<CutBatchRequest>,
+    backup_calls: u32,
+    render_calls: u32,
+}
+
+struct FakeHost {
+    sequence: SequenceInfo,
+    scope: ScopeSelection,
+    audio_map: AudioMap,
+    state: Mutex<FakeState>,
+    fail_backup: AtomicBool,
+    timeout_batch: Mutex<Option<u32>>,
+    corrupt_after_cut: AtomicBool,
+    render_silent_middle: AtomicBool,
+    render_error: AtomicBool,
+}
+
+fn clip_on(track: core_host::TrackRef, name: &str, end: Tick) -> core_host::ClipInfo {
+    core_host::ClipInfo {
+        track,
+        name: name.to_string(),
+        start: Tick(0),
+        end,
+        in_point: Tick(0),
+        out_point: end,
+        speed: "1".to_string(),
+        enabled: true,
+        project_item: Some(name.to_string()),
+    }
+}
+
+fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost {
+    let video = core_host::TrackRef {
+        kind: core_host::TrackKind::Video,
+        index: 0,
+    };
+    let a1 = core_host::TrackRef {
+        kind: core_host::TrackKind::Audio,
+        index: 0,
+    };
+    let a2 = core_host::TrackRef {
+        kind: core_host::TrackKind::Audio,
+        index: 1,
+    };
+    let sequence = SequenceInfo {
+        id: "seq-1".to_string(),
+        name: "Test sequence".to_string(),
+        fps: 25.0,
+        width: 1920,
+        height: 1080,
+        tracks: vec![
+            AudioTrack {
+                id: "A1".to_string(),
+                name: "Dialogue".to_string(),
+                locked: false,
+                kind: None,
+            },
+            AudioTrack {
+                id: "A2".to_string(),
+                name: "Music".to_string(),
+                locked: false,
+                kind: None,
+            },
+        ],
+        video_tracks: vec![VideoTrack {
+            id: "V1".to_string(),
+            name: "Main".to_string(),
+            locked: false,
+        }],
+        ticks_per_frame: Some(frames(1)),
+    };
+    let scope = ScopeSelection {
+        mode: ScopeMode::Entire,
+        ranges: vec![core_host::Range {
+            start_ms: 0,
+            end_ms: 3000,
+        }],
+        track_ids: vec!["A1".to_string()],
+        selected_clip_ids: Vec::new(),
+    };
+    let _ = wav_path;
+    let audio_map = AudioMap {
+        duration_ms: 3000,
+        clips: vec![core_host::ClipSpec {
+            id: "clip-1".to_string(),
+            path: map_path.to_string(),
+            src_in_ms: 0,
+            src_out_ms: 3000,
+            timeline_start_ms: 0,
+            speed: 1.0,
+            enabled: true,
+            gain_db: 0.0,
+        }],
+    };
+    let mut markers = Vec::new();
+    let mut transitions = Vec::new();
+    if with_marks {
+        transitions.push(TransitionInfo {
+            track: video,
+            name: "Cross Dissolve".to_string(),
+            start: frames(60),
+            end: frames(65),
+        });
+        markers.push(MarkerInfo {
+            name: "Mid".to_string(),
+            comments: "moves".to_string(),
+            start: frames(70),
+        });
+        markers.push(MarkerInfo {
+            name: "Inside".to_string(),
+            comments: "deleted".to_string(),
+            start: frames(35),
+        });
+    }
+    FakeHost {
+        sequence,
+        scope,
+        audio_map,
+        state: Mutex::new(FakeState {
+            clips: vec![
+                clip_on(video, "v1", three_seconds()),
+                clip_on(a1, "a1", three_seconds()),
+                clip_on(a2, "a2", three_seconds()),
+            ],
+            markers,
+            transitions,
+            cut_calls: Vec::new(),
+            backup_calls: 0,
+            render_calls: 0,
+        }),
+        fail_backup: AtomicBool::new(false),
+        timeout_batch: Mutex::new(None),
+        corrupt_after_cut: AtomicBool::new(false),
+        render_silent_middle: AtomicBool::new(true),
+        render_error: AtomicBool::new(false),
+    }
+}
+
+fn apply_fake_operation(clips: &mut Vec<core_host::ClipInfo>, operation: &CutOperation) {
+    match operation {
+        CutOperation::Razor { track, at } => {
+            let Some(index) = clips
+                .iter()
+                .position(|clip| clip.track == *track && clip.start < *at && *at < clip.end)
+            else {
+                return;
+            };
+            let clip = clips.remove(index);
+            let offset = at.0 - clip.start.0;
+            let left = core_host::ClipInfo {
+                track: clip.track,
+                name: clip.name.clone(),
+                start: clip.start,
+                end: *at,
+                in_point: clip.in_point,
+                out_point: Tick(clip.in_point.0 + offset),
+                speed: clip.speed.clone(),
+                enabled: clip.enabled,
+                project_item: clip.project_item.clone(),
+            };
+            let right = core_host::ClipInfo {
+                track: clip.track,
+                name: clip.name,
+                start: *at,
+                end: clip.end,
+                in_point: left.out_point,
+                out_point: clip.out_point,
+                speed: clip.speed,
+                enabled: clip.enabled,
+                project_item: clip.project_item,
+            };
+            clips.push(left);
+            clips.push(right);
+        }
+        CutOperation::Remove { track, start, end } => {
+            if let Some(index) = clips
+                .iter()
+                .position(|clip| clip.track == *track && clip.start == *start && clip.end == *end)
+            {
+                clips.remove(index);
+            }
+        }
+        CutOperation::Move {
+            track,
+            from_start,
+            from_end,
+            from_in_point,
+            delta,
+        } => {
+            if let Some(clip) = clips.iter_mut().find(|clip| {
+                clip.track == *track
+                    && clip.start == *from_start
+                    && clip.end == *from_end
+                    && clip.in_point == *from_in_point
+            }) {
+                clip.start = Tick((clip.start.0 as i128 + *delta as i128) as u64);
+                clip.end = Tick((clip.end.0 as i128 + *delta as i128) as u64);
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl HostAdapter for FakeHost {
+    async fn hello(&self) -> core_host::Result<core_host::HelloInfo> {
+        Ok(core_host::HelloInfo {
+            host: "Mock Premiere".to_string(),
+            host_version: "26.5.2".to_string(),
+            bridge_version: "0.1.0".to_string(),
+        })
+    }
+
+    async fn sequence_get(&self) -> core_host::Result<SequenceInfo> {
+        Ok(self.sequence.clone())
+    }
+
+    async fn scope_get(&self, mode: ScopeMode) -> core_host::Result<ScopeSelection> {
+        let mut selection = self.scope.clone();
+        selection.mode = mode;
+        Ok(selection)
+    }
+
+    async fn audio_map(&self, _track_ids: &[String]) -> core_host::Result<AudioMap> {
+        Ok(self.audio_map.clone())
+    }
+
+    async fn backup_create(&self) -> core_host::Result<BackupInfo> {
+        let mut state = self.state.lock().unwrap();
+        state.backup_calls += 1;
+        if self.fail_backup.load(Ordering::SeqCst) {
+            return Err(Error::Host {
+                code: "backup_failed".to_string(),
+                message: "backup could not be created".to_string(),
+            });
+        }
+        Ok(BackupInfo {
+            backup_id: "backup-1".to_string(),
+            sequence_name: "Test sequence backup".to_string(),
+        })
+    }
+
+    async fn cut_apply(
+        &self,
+        _backup_id: &str,
+        _ranges: &[core_host::Range],
+    ) -> core_host::Result<ApplyReport> {
+        Err(Error::Protocol("legacy cut.apply is not used".to_string()))
+    }
+
+    async fn restore(&self, _backup_id: &str) -> core_host::Result<()> {
+        Ok(())
+    }
+
+    async fn captions_apply(&self, _plan: &CaptionPlan) -> core_host::Result<ApplyReport> {
+        Err(Error::Protocol("captions not used".to_string()))
+    }
+
+    async fn cut_batch(&self, request: &CutBatchRequest) -> core_host::Result<BatchReport> {
+        let mut state = self.state.lock().unwrap();
+        state.cut_calls.push(request.clone());
+        if *self.timeout_batch.lock().unwrap() == Some(request.batch_index) {
+            return Err(Error::Timeout);
+        }
+        let mut counts = BatchCounts::default();
+        for operation in &request.operations {
+            match operation {
+                CutOperation::Razor { .. } => counts.razors += 1,
+                CutOperation::Remove { .. } => counts.removes += 1,
+                CutOperation::Move { .. } => counts.moves += 1,
+            }
+            apply_fake_operation(&mut state.clips, operation);
+        }
+        if request.last_batch && self.corrupt_after_cut.load(Ordering::SeqCst) {
+            if let Some(first) = state.clips.first_mut() {
+                first.name = "corrupted".to_string();
+            }
+        }
+        Ok(BatchReport {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: request.operations.len() as u64,
+            counts,
+            elapsed_ms: 1,
+            transitions: Vec::new(),
+        })
+    }
+
+    async fn restore_prepare(
+        &self,
+        request: &RestorePrepareRequest,
+    ) -> core_host::Result<RestorePrepareResponse> {
+        Ok(RestorePrepareResponse {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: 0,
+            counts: BatchCounts::default(),
+            clips: Vec::new(),
+            transitions: Vec::new(),
+            markers: Vec::new(),
+            elapsed_ms: 1,
+        })
+    }
+
+    async fn restore_batch(&self, request: &RestoreBatchRequest) -> core_host::Result<BatchReport> {
+        Ok(BatchReport {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: 0,
+            counts: BatchCounts::default(),
+            elapsed_ms: 1,
+            transitions: Vec::new(),
+        })
+    }
+
+    async fn transitions_apply(
+        &self,
+        request: &TransitionsApplyRequest,
+    ) -> core_host::Result<BatchReport> {
+        let mut state = self.state.lock().unwrap();
+        for remove in &request.remove {
+            state.transitions.retain(|transition| {
+                !(transition.track == remove.track
+                    && transition.name == remove.name
+                    && transition.start == remove.start
+                    && transition.end == remove.end)
+            });
+        }
+        for add in &request.add {
+            state.transitions.push(TransitionInfo {
+                track: add.track,
+                name: add.name.clone(),
+                start: add.start,
+                end: add.end,
+            });
+        }
+        Ok(BatchReport {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: (request.remove.len() + request.add.len()) as u64,
+            counts: BatchCounts {
+                transitions_removed: request.remove.len() as u64,
+                transitions_added: request.add.len() as u64,
+                ..BatchCounts::default()
+            },
+            elapsed_ms: 1,
+            transitions: state.transitions.clone(),
+        })
+    }
+
+    async fn markers_apply(&self, request: &MarkersApplyRequest) -> core_host::Result<BatchReport> {
+        let mut state = self.state.lock().unwrap();
+        for delete in &request.deletes {
+            state.markers.retain(|marker| {
+                !(marker.name == delete.name
+                    && marker.comments == delete.comments
+                    && marker.start == delete.from)
+            });
+        }
+        for marker_move in &request.moves {
+            if let Some(marker) = state.markers.iter_mut().find(|marker| {
+                marker.name == marker_move.name
+                    && marker.comments == marker_move.comments
+                    && marker.start == marker_move.from
+            }) {
+                marker.start = marker_move.to;
+            }
+        }
+        Ok(BatchReport {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: (request.moves.len() + request.deletes.len()) as u64,
+            counts: BatchCounts {
+                markers_moved: request.moves.len() as u64,
+                markers_deleted: request.deletes.len() as u64,
+                ..BatchCounts::default()
+            },
+            elapsed_ms: 1,
+            transitions: Vec::new(),
+        })
+    }
+
+    async fn clips_read(&self, request: &ClipsReadRequest) -> core_host::Result<ClipsReadResponse> {
+        let state = self.state.lock().unwrap();
+        let clips = state
+            .clips
+            .iter()
+            .filter(|clip| request.tracks.contains(&clip.track))
+            .cloned()
+            .collect::<Vec<_>>();
+        Ok(ClipsReadResponse {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: clips.len() as u64,
+            counts: BatchCounts {
+                read: clips.len() as u64,
+                ..BatchCounts::default()
+            },
+            clips,
+            markers: state.markers.clone(),
+            transitions: state.transitions.clone(),
+            elapsed_ms: 1,
+        })
+    }
+
+    async fn audio_render(
+        &self,
+        request: &AudioRenderRequest,
+    ) -> core_host::Result<AudioRenderResponse> {
+        let mut state = self.state.lock().unwrap();
+        state.render_calls += 1;
+        if self.render_error.load(Ordering::SeqCst) {
+            return Err(Error::Host {
+                code: "render_failed".to_string(),
+                message: "host render failed".to_string(),
+            });
+        }
+        write_audio(
+            &PathBuf::from(&request.output_path),
+            self.render_silent_middle.load(Ordering::SeqCst),
+        );
+        Ok(AudioRenderResponse {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: 1,
+            counts: BatchCounts::default(),
+            path: request.output_path.clone(),
+            elapsed_ms: 1,
+        })
+    }
+}
+
+struct ScriptedSampler {
+    queue: Mutex<VecDeque<MemorySample>>,
+    last: MemorySample,
+}
+
+fn normal_sample() -> MemorySample {
+    MemorySample {
+        total_mb: 16_384.0,
+        available_mb: 12_000.0,
+        premiere_rss_mb: Some(3_000.0),
+    }
+}
+
+fn low_sample() -> MemorySample {
+    MemorySample {
+        total_mb: 16_384.0,
+        available_mb: 1_000.0,
+        premiere_rss_mb: Some(4_000.0),
+    }
+}
+
+impl ScriptedSampler {
+    fn new(samples: Vec<MemorySample>, last: MemorySample) -> Self {
+        Self {
+            queue: Mutex::new(samples.into()),
+            last,
+        }
+    }
+}
+
+impl MemorySampler for ScriptedSampler {
+    fn sample(&self) -> MemorySample {
+        self.queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| self.last.clone())
+    }
+}
+
+struct RecordingCallbacks {
+    progress: Mutex<Vec<RunProgress>>,
+    low_choice: MemoryChoice,
+    low_calls: AtomicU32,
+    cancel_on_progress: Mutex<Option<(CancelToken, u32)>>,
+}
+
+impl RecordingCallbacks {
+    fn new(choice: MemoryChoice) -> Self {
+        Self {
+            progress: Mutex::new(Vec::new()),
+            low_choice: choice,
+            low_calls: AtomicU32::new(0),
+            cancel_on_progress: Mutex::new(None),
+        }
+    }
+}
+
+#[async_trait]
+impl RunCallbacks for RecordingCallbacks {
+    async fn on_progress(&self, progress: RunProgress) {
+        if progress.stage == "cutting" {
+            if let Some((token, batch_index)) = self.cancel_on_progress.lock().unwrap().clone() {
+                if progress.batch_index == Some(batch_index) {
+                    token.cancel();
+                }
+            }
+        }
+        self.progress.lock().unwrap().push(progress);
+    }
+
+    async fn on_low_memory(&self, _prompt: MemoryPrompt) -> MemoryChoice {
+        self.low_calls.fetch_add(1, Ordering::SeqCst);
+        self.low_choice
+    }
+}
+
+fn request(work_dir: &std::path::Path) -> RunRequest {
+    RunRequest {
+        scope: ScopeMode::Entire,
+        track_modes: vec![
+            TrackModeChoice {
+                track_id: "A1".to_string(),
+                mode: core_host::TrackMode::Analyse,
+            },
+            TrackModeChoice {
+                track_id: "A2".to_string(),
+                mode: core_host::TrackMode::Untouched,
+            },
+            TrackModeChoice {
+                track_id: "V1".to_string(),
+                mode: core_host::TrackMode::Follow,
+            },
+        ],
+        settings: settings(),
+        batch_operation_limit: 2,
+        work_dir: work_dir.to_path_buf(),
+    }
+}
+
+fn runtime(callbacks: Arc<RecordingCallbacks>, sampler: ScriptedSampler) -> RunRuntime {
+    RunRuntime {
+        cancel: CancelToken::new(),
+        callbacks,
+        sampler: Arc::new(sampler),
+        mb_per_cut: 2.57,
+        mb_per_cut_source: "placeholder-m1".to_string(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn completed_run_does_all_phases_and_verifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), true);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(
+        callbacks.clone(),
+        ScriptedSampler::new(Vec::new(), normal_sample()),
+    );
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.backup_id.as_deref(), Some("backup-1"));
+    assert!(!report.restore_offered);
+    assert!(!report.ranges.is_empty());
+    assert!(report.saved_ms > 0);
+    assert_eq!(report.decode_source, "decode");
+    assert_eq!(report.batches_total, report.batches_applied);
+    assert!(report.batches_applied > 0);
+    let verification = report.verification.as_ref().expect("verification");
+    assert!(verification.passed);
+    assert_eq!(verification.difference_count, 0);
+    assert!(report.expected_clips > 0);
+    assert_eq!(report.markers_match, Some(true));
+    assert_eq!(report.transitions_match, Some(true));
+    assert!(report.transitions_report.is_some());
+    assert!(report.markers_report.is_some());
+    assert!(report.memory_samples.len() >= 2);
+    assert_eq!(report.mb_per_cut, 2.57);
+    assert_eq!(report.mb_per_cut_source, "placeholder-m1");
+    let phase_names: Vec<&str> = report.phases.iter().map(|p| p.phase.as_str()).collect();
+    for expected in [
+        "audioMapDecode",
+        "analysis",
+        "initialRead",
+        "backup",
+        "cut",
+        "transitions",
+        "markers",
+        "readBackVerify",
+        "report",
+    ] {
+        assert!(phase_names.contains(&expected), "missing phase {expected}");
+    }
+    let stages: Vec<String> = callbacks
+        .progress
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|p| p.stage.clone())
+        .collect();
+    for expected in ["analysing", "backing_up", "cutting", "done"] {
+        assert!(
+            stages.iter().any(|s| s == expected),
+            "missing stage {expected}"
+        );
+    }
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.backup_calls, 1);
+    assert_eq!(state.cut_calls.len(), report.batches_total as usize);
+    assert!(state
+        .cut_calls
+        .iter()
+        .all(|call| !call.operations.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn host_render_fallback_runs_when_decode_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = build_host(
+        &dir.path().join("unused.wav"),
+        "missing/fixture-audio.wav",
+        false,
+    );
+    let _ = &host;
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.decode_source, "hostRender");
+    assert!(report.saved_ms > 0);
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.render_calls, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn backup_failure_blocks_the_run_before_any_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.fail_backup.store(true, Ordering::SeqCst);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Failed);
+    assert_eq!(report.error_code.as_deref(), Some("backup_failed"));
+    assert!(!report.restore_offered);
+    assert!(report.verification.is_none());
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.backup_calls, 1);
+    assert!(state.cut_calls.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timeout_mid_run_stops_at_batch_boundary_and_offers_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    *host.timeout_batch.lock().unwrap() = Some(1);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::TimedOut);
+    assert_eq!(report.error_code.as_deref(), Some("host_timeout"));
+    assert_eq!(report.batches_applied, 1);
+    assert!(report.batches_total > 1);
+    assert!(report.restore_offered);
+    let state = host.state.lock().unwrap();
+    assert_eq!(
+        state.cut_calls.len(),
+        2,
+        "no batch is sent after the timeout"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_between_batches_stops_before_the_next_batch() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(
+        callbacks.clone(),
+        ScriptedSampler::new(Vec::new(), normal_sample()),
+    );
+    *callbacks.cancel_on_progress.lock().unwrap() = Some((run_time.cancel.clone(), 0));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Cancelled);
+    assert_eq!(report.error_code.as_deref(), Some("cancelled"));
+    assert_eq!(report.batches_applied, 1);
+    assert!(report.restore_offered);
+    {
+        let state = host.state.lock().unwrap();
+        assert_eq!(state.cut_calls.len(), 1);
+        assert_eq!(state.backup_calls, 1);
+    }
+
+    // Cancelling before the first batch stops without offering restore (no edit ran).
+    let host2 = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks2 = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time2 = runtime(
+        callbacks2,
+        ScriptedSampler::new(Vec::new(), normal_sample()),
+    );
+    run_time2.cancel.cancel();
+    let report2 = execute_silence_run(&host2, &request(dir.path()), &run_time2)
+        .await
+        .expect("run");
+    assert_eq!(report2.status, RunStatus::Cancelled);
+    assert_eq!(report2.batches_applied, 0);
+    assert!(!report2.restore_offered);
+    assert!(host2.state.lock().unwrap().cut_calls.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn low_memory_between_batches_stops_or_continues_on_user_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+
+    // Choice StopAndRestore: initial normal, then low after batch 0 -> stops before batch 1.
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(
+        callbacks.clone(),
+        ScriptedSampler::new(vec![normal_sample(), low_sample()], low_sample()),
+    );
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::MemoryStopped);
+    assert_eq!(report.error_code.as_deref(), Some("low_memory"));
+    assert_eq!(report.batches_applied, 1);
+    assert!(report.restore_offered);
+    assert_eq!(report.memory_prompts, 1);
+    assert_eq!(callbacks.low_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(host.state.lock().unwrap().cut_calls.len(), 1);
+
+    // Choice Continue: low after batch 0 prompts once, then normal RAM allows completion.
+    let host2 = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks2 = Arc::new(RecordingCallbacks::new(MemoryChoice::Continue));
+    let run_time2 = runtime(
+        callbacks2.clone(),
+        ScriptedSampler::new(
+            vec![normal_sample(), low_sample(), normal_sample()],
+            normal_sample(),
+        ),
+    );
+    let report2 = execute_silence_run(&host2, &request(dir.path()), &run_time2)
+        .await
+        .expect("run");
+    assert_eq!(report2.status, RunStatus::Completed, "report: {report2:?}");
+    assert_eq!(report2.memory_prompts, 1);
+    assert_eq!(callbacks2.low_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(report2.batches_applied, report2.batches_total);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verification_mismatch_fails_and_offers_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.corrupt_after_cut.store(true, Ordering::SeqCst);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Failed);
+    assert_eq!(report.error_code.as_deref(), Some("verification_failed"));
+    assert!(report.restore_offered);
+    let verification = report.verification.as_ref().expect("verification");
+    assert!(!verification.passed);
+    assert!(verification.difference_count >= 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_removable_ranges_returns_no_changes_without_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_audio(&wav, false); // continuous tone: no silence
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::NoChanges);
+    assert!(report.ranges.is_empty());
+    assert!(report.backup_id.is_none());
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.backup_calls, 0);
+    assert!(state.cut_calls.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_request_or_empty_scope_returns_error_before_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+
+    let mut bad_modes = request(dir.path());
+    bad_modes.track_modes.clear();
+    let error = execute_silence_run(&host, &bad_modes, &run_time)
+        .await
+        .expect_err("no analyse track must fail");
+    assert!(matches!(error, Error::Plan(_)));
+    assert_eq!(host.state.lock().unwrap().backup_calls, 0);
+
+    let mut empty_scope = request(dir.path());
+    empty_scope.scope = ScopeMode::InOut;
+    let mut host2 = build_host(&wav, &wav.to_string_lossy(), false);
+    host2.scope.ranges.clear();
+    let error2 = execute_silence_run(&host2, &empty_scope, &run_time)
+        .await
+        .expect_err("empty scope must fail");
+    assert!(matches!(error2, Error::Host { ref code, .. } if code == "empty_scope"));
+    assert_eq!(host2.state.lock().unwrap().backup_calls, 0);
+    let _ = (
+        NoopCallbacks,
+        frames(1),
+        Tick::from_ms(1),
+        TickRange {
+            start: Tick(0),
+            end: Tick(1),
+        },
+        MarkerMove {
+            name: String::new(),
+            comments: String::new(),
+            from: Tick(0),
+            to: Tick(0),
+        },
+        MarkerDelete {
+            name: String::new(),
+            comments: String::new(),
+            from: Tick(0),
+        },
+        TICKS_PER_MS,
+    );
+}

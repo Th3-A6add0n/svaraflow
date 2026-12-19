@@ -258,7 +258,7 @@ async fn wrong_and_missing_tokens_are_refused() {
     host.send(&Envelope::request(
         "two",
         HELLO,
-        json!({ "host": "Mock", "hostVersion": "1", "bridgeVersion": "1" }),
+        json!({ "host": "Mock", "hostVersion": "1", "bridgeVersion": "1", "component": "cep" }),
     ))
     .await;
     assert_eq!(expect_error(&mut host).await.code, "unauthorized");
@@ -369,7 +369,7 @@ async fn bridge_file_has_port_token_and_restrictive_permissions() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn protocol_metadata_is_v1() {
-    assert_eq!(core_host::protocol_version(), "1.0");
+    assert_eq!(core_host::protocol_version(), "1.1");
     assert_eq!(core_host::protocol_major(), 1);
     assert!(core_host::MESSAGE_TYPES.contains(&SEQUENCE_GET));
     assert_eq!(core_host::version_major("26.5.2"), Some(26));
