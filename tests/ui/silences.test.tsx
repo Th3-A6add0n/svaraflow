@@ -78,6 +78,36 @@ describe('Silences flow', () => {
     expect(localStorage.getItem('svaraflow.pending-restore')).toBeNull();
   });
 
+  it('offers restore on the home screen on the next app start after a crash', async () => {
+    const pending: RunRecord = {
+      id: 'journal-home',
+      kind: 'silence',
+      sequenceName: 'Podcast episode 12',
+      backupId: 'backup-journal-home',
+      at: '2026-12-20T00:00:00Z',
+      restoreAvailable: true,
+    };
+    localStorage.setItem('svaraflow.pending-restore', JSON.stringify(pending));
+    localStorage.setItem('svaraflow.settings', JSON.stringify(completedSettings));
+    class HomeJournalBridge extends MockBridge {
+      restored: string[] = [];
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new HomeJournalBridge({ instant: true });
+    setBridge(bridge);
+    const user = userEvent.setup();
+    render(<App />);
+    await screen.findByRole('heading', { name: 'What are we fixing today?' });
+    expect(await screen.findByText('A run was interrupted')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Restore now' }));
+    expect(await screen.findByText(/Restored Podcast episode 12/)).toBeInTheDocument();
+    expect(bridge.restored).toEqual(['backup-journal-home']);
+    expect(localStorage.getItem('svaraflow.pending-restore')).toBeNull();
+  });
+
   it('requires a scope before validating sections', async () => {
     const user = await openSilences();
     const validate = screen.getByRole('button', { name: 'Validate sections' });

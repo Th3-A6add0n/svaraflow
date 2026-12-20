@@ -2,6 +2,7 @@ import { AudioLines, Captions, Settings2 } from 'lucide-react';
 
 import { useApp } from '../app-context';
 import { Logo } from '../Brand';
+import { RunJournalBanner } from '../RunJournalBanner';
 import { Banner, Button } from '../ui';
 import { COPY, stateCopy } from '../strings';
 
@@ -19,6 +20,8 @@ export function Home() {
             {sequence?.name ? `“${sequence.name}”` : COPY.home.yourTimeline} {COPY.home.inPremiereProOrDaVinciResolve}</p>
         </div>
       </section>
+
+      <RunJournalBanner />
 
       {!hostConnection.connected ? (
         <Banner

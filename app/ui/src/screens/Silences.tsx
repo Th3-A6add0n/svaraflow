@@ -14,6 +14,7 @@ import {
 
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
+import { RunJournalBanner } from '../RunJournalBanner';
 import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
@@ -101,15 +102,10 @@ function SectionsStep() {
   const [checking, setChecking] = useState(false);
   const [scopeIssue, setScopeIssue] = useState<'emptyScope' | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
-  const [pendingJournal, setPendingJournal] = useState<RunRecord | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
 
   useEffect(() => {
     void bridge().runHistory().then(setRuns);
-    void bridge()
-      .pendingRestore()
-      .then(setPendingJournal)
-      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -186,7 +182,6 @@ function SectionsStep() {
     setRestoring(run.id);
     try {
       await bridge().restore(run.backupId);
-      setPendingJournal(null);
       setRuns(await bridge().runHistory());
       notify(`${COPY.silences.restoredSequence}${run.sequenceName}.`, 'success');
     } catch (error) {
@@ -208,36 +203,11 @@ function SectionsStep() {
         </div>
       </header>
 
-      {pendingJournal ? (
-        <Banner
-          kind="warning"
-          title={COPY.silences.restoreFromJournalTitle}
-          action={
-            <>
-              <Button
-                variant="secondary"
-                loading={restoring === pendingJournal.id}
-                onClick={() => void restore(pendingJournal)}
-              >
-                {COPY.silences.restoreNow}
-              </Button>
-              <Button
-                variant="ghost"
-                onClick={() => {
-                  void bridge()
-                    .dismissPendingRestore()
-                    .then(() => setPendingJournal(null))
-                    .catch(() => undefined);
-                }}
-              >
-                {COPY.silences.dismissJournal}
-              </Button>
-            </>
-          }
-        >
-          {`${COPY.silences.restoreFromJournalBody} ${pendingJournal.sequenceName}`}
-        </Banner>
-      ) : null}
+      <RunJournalBanner
+        onRestored={() => {
+          void bridge().runHistory().then(setRuns);
+        }}
+      />
 
       {!hostConnection.connected ? (
         <Banner
