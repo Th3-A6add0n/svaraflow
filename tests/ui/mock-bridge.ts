@@ -11,6 +11,7 @@ import packCatalog from '../../assets/packs.json';
 import type {
   Bridge,
   PackDownloadHandlers,
+  SilenceRunHandlers,
   TranscribeHandlers,
   TranscribeOutcome,
   TranscribeRequest,
@@ -27,15 +28,18 @@ import type {
   FlowSettings,
   HostConnection,
   InstalledPack,
+  MemoryCheck,
   PackManifest,
   PresetBundle,
   PresetDocuments,
   ProgressInfo,
   Range,
   RunRecord,
+  RunReport,
   ScopeMode,
   ScopeSelection,
   SequenceInfo,
+  SequenceUsage,
   Settings,
   SettingsLoad,
   SilenceResult,
@@ -655,6 +659,7 @@ export class MockBridge implements Bridge {
   private readonly instant: boolean;
   private readonly cancelled = new Set<string>();
   private readonly cancelledJobs = new Set<string>();
+  private readonly cancelledRunJobs = new Set<string>();
   private readonly editors = new Map<string, MockEditorSession>();
   private editorSeq = 0;
   private questionAsked = false;
@@ -794,6 +799,151 @@ export class MockBridge implements Bridge {
     };
   }
 
+  async sequenceUsage(): Promise<SequenceUsage> {
+    const stored = readJson<Partial<SequenceUsage>>('svaraflow.mock-usage', {});
+    return {
+      containingCount: stored.containingCount ?? 0,
+      scannedCount: stored.scannedCount ?? 0,
+      capped: stored.capped ?? false,
+      elapsedMs: stored.elapsedMs ?? 1,
+    };
+  }
+
+  async silenceMemoryCheck(cuts: number): Promise<MemoryCheck> {
+    if (mockFlag('memory-warning')) {
+      return {
+        warningNeeded: true,
+        premiereRssMb: 12_288,
+        projectedGrowthMb: Math.max(2_572, cuts * 2.57),
+        totalMb: 16_384,
+        availableMb: 2_048,
+      };
+    }
+    return {
+      warningNeeded: false,
+      premiereRssMb: 2_048,
+      projectedGrowthMb: cuts * 2.57,
+      totalMb: 16_384,
+      availableMb: 8_192,
+    };
+  }
+
+  protected runReport(
+    status: RunReport['status'],
+    overrides: Partial<RunReport> = {},
+  ): RunReport {
+    return {
+      runId: `run-${Date.now()}`,
+      status,
+      sequenceId: 'mock-sequence',
+      sequenceName: 'Podcast episode 12',
+      restoreOffered: false,
+      ranges: [],
+      savedMs: 0,
+      detectedDb: -40,
+      thresholdFallback: false,
+      decodeSource: 'decode',
+      operations: 0,
+      batchesTotal: 0,
+      batchesApplied: 0,
+      batchReports: [],
+      expectedClips: 0,
+      phases: [{ phase: 'report', elapsedMs: 900 }],
+      memorySamples: [],
+      memoryPrompts: 0,
+      mbPerCut: 2.57,
+      mbPerCutSource: 'placeholder-m1',
+      wallMs: 900,
+      ...overrides,
+    };
+  }
+
+  private waitRunStep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async silenceRun(
+    jobId: string,
+    request: { settings: SilenceSettings },
+    handlers: SilenceRunHandlers,
+  ): Promise<RunReport> {
+    if (mockFlag('backup-failed')) {
+      throw Object.assign(new Error('backup failed'), { code: 'backup_failed' });
+    }
+    if (mockFlag('disk-low')) {
+      throw Object.assign(new Error('disk full'), { code: 'disk_full' });
+    }
+    const step = this.instant ? 20 : 90;
+    handlers.onProgress({ jobId, stage: 'analysing', percent: 10 });
+    await this.waitRunStep(step);
+    if (this.cancelledRunJobs.has(jobId)) {
+      return this.runReport('cancelled');
+    }
+    handlers.onProgress({ jobId, stage: 'backing_up', percent: 48 });
+    await this.waitRunStep(step);
+    const backupId = `backup-${Date.now()}`;
+    handlers.onProgress({ jobId, stage: 'backed_up', percent: 49, backupId });
+    await this.waitRunStep(step);
+    if (this.cancelledRunJobs.has(jobId)) {
+      return this.runReport('cancelled');
+    }
+    if (mockFlag('bridge-lost')) {
+      handlers.onProgress({ jobId, stage: 'cutting', percent: 55, backupId });
+      await this.waitRunStep(step);
+      throw Object.assign(new Error('bridge lost'), { code: 'host_disconnected' });
+    }
+    const result = mockAnalyze(request.settings);
+    handlers.onProgress({ jobId, stage: 'cutting', percent: 55, backupId });
+    await this.waitRunStep(step);
+    if (this.cancelledRunJobs.has(jobId)) {
+      return this.runReport('cancelled', {
+        backupId,
+        restoreOffered: true,
+        batchesApplied: 1,
+      });
+    }
+    handlers.onProgress({ jobId, stage: 'transitions', percent: 88, backupId });
+    await this.waitRunStep(step);
+    handlers.onProgress({ jobId, stage: 'markers', percent: 92, backupId });
+    handlers.onProgress({ jobId, stage: 'readBackVerify', percent: 96, backupId });
+    handlers.onProgress({ jobId, stage: 'done', percent: 100, backupId });
+    const runs = readJson<RunRecord[]>('svaraflow.runs', []);
+    runs.unshift({
+      id: `run-${Date.now()}`,
+      kind: 'silence',
+      sequenceName: 'Podcast episode 12',
+      backupId,
+      at: nowIso(),
+      savedMs: result.savedMs,
+      restoreAvailable: true,
+    });
+    writeJson('svaraflow.runs', runs.slice(0, 20));
+    return this.runReport('completed', {
+      backupId,
+      savedMs: result.savedMs,
+      restoreOffered: false,
+      batchesApplied: 1,
+      batchesTotal: 1,
+      expectedClips: 1,
+    });
+  }
+
+  async cancelSilenceRun(jobId: string): Promise<void> {
+    this.cancelledRunJobs.add(jobId);
+  }
+
+  async silenceMemoryChoice(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  async pendingRestore(): Promise<RunRecord | null> {
+    return readJson<RunRecord | null>('svaraflow.pending-restore', null);
+  }
+
+  async dismissPendingRestore(): Promise<void> {
+    localStorage.removeItem('svaraflow.pending-restore');
+  }
+
   async waveform(_path: string, windowMs: number): Promise<WaveformData> {
     return mockWaveform(Math.max(5, windowMs));
   }
@@ -857,6 +1007,9 @@ export class MockBridge implements Bridge {
   }
 
   async restore(backupId: string): Promise<void> {
+    if (mockFlag('bridge-lost')) {
+      throw Object.assign(new Error('bridge still lost'), { code: 'host_disconnected' });
+    }
     const runs = readJson<RunRecord[]>('svaraflow.runs', []);
     writeJson(
       'svaraflow.runs',
@@ -864,6 +1017,10 @@ export class MockBridge implements Bridge {
         run.backupId === backupId ? { ...run, restoreAvailable: false } : run,
       ),
     );
+    const pending = readJson<RunRecord | null>('svaraflow.pending-restore', null);
+    if (pending?.backupId === backupId) {
+      localStorage.removeItem('svaraflow.pending-restore');
+    }
   }
 
   async captionsApply(

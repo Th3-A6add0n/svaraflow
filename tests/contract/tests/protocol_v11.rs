@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 use core_host::{
     AudioRenderRequest, BatchCounts, BatchReport, BridgeComponent, BridgeServer, ClipsReadRequest,
     ClipsReadResponse, CutBatchRequest, CutOperation, Envelope, ErrorPayload, HostCapabilities,
-    MarkersApplyRequest, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, Tick,
-    TickRange, TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo,
-    TransitionReAdd, TransitionsApplyRequest, AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR, HELLO,
-    MARKERS_APPLY, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, TRANSITIONS_APPLY,
+    MarkersApplyRequest, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
+    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackConfig, TrackExpectation,
+    TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd, TransitionsApplyRequest,
+    TransitionsReadRequest, TransitionsReadResponse, AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR,
+    HELLO, MARKERS_APPLY, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE,
+    TRANSITIONS_APPLY, TRANSITIONS_READ,
 };
 use serde_json::{json, Value};
 use support::{decode, sequence, MockHost};
@@ -360,6 +362,8 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
             first_start: Some(Tick(0)),
             last_end: Some(Tick(30_481_920_000)),
         }],
+        transition_remove: Vec::new(),
+        transition_add: Vec::new(),
         last_batch: false,
     };
     let batch_response = BatchReport {
@@ -470,6 +474,7 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
             comments: "c".to_string(),
             from: Tick(120),
         }],
+        adds: Vec::new(),
         last_batch: true,
     };
     let markers_response = BatchReport {
@@ -569,6 +574,8 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
         clips: Vec::new(),
         transitions: Vec::new(),
         markers: Vec::new(),
+        tracks: Vec::new(),
+        locked: Vec::new(),
         elapsed_ms: 4,
     };
     let (_request, response) = exchange(
@@ -729,6 +736,79 @@ async fn cep_capabilities_are_reported_and_uxp_does_not_override_them() {
         .await
         .expect("uxp info");
     assert!(uxp_info.capabilities.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn transitions_read_and_sequence_usage_round_trip_on_cep() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    let request = TransitionsReadRequest {
+        request_id: "tr-1".to_string(),
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+    };
+    let response = TransitionsReadResponse {
+        request_id: "tr-1".to_string(),
+        transitions: vec![TransitionInfo {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            name: "Cross Dissolve".to_string(),
+            start: Tick(100),
+            end: Tick(120),
+        }],
+        elapsed_ms: 3,
+    };
+    let (sent, received) = exchange(
+        &server,
+        &mut cep,
+        TRANSITIONS_READ,
+        json!(request),
+        json!(response),
+    )
+    .await;
+    assert_eq!(sent.message_type, TRANSITIONS_READ);
+    assert_eq!(sent.payload["sequenceId"], "seq-1");
+    let parsed: TransitionsReadResponse = decode(&received);
+    assert_eq!(parsed.transitions.len(), 1);
+    assert_eq!(parsed.transitions[0].end, Tick(120));
+
+    let usage_request = SequenceUsageRequest {
+        request_id: "usage-1".to_string(),
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+    };
+    let usage_response = SequenceUsageResponse {
+        request_id: "usage-1".to_string(),
+        containing_count: 2,
+        scanned_count: 5,
+        capped: true,
+        elapsed_ms: 7,
+    };
+    let request_future = server.call_to::<SequenceUsageResponse>(
+        BridgeComponent::Cep,
+        SEQUENCE_USAGE,
+        json!(usage_request),
+    );
+    let host_future = async {
+        let request = cep.recv().await;
+        assert_eq!(request.message_type, SEQUENCE_USAGE);
+        let id = request.id.clone().expect("id");
+        cep.send(&Envelope::response(
+            id,
+            SEQUENCE_USAGE,
+            json!(usage_response),
+        ))
+        .await;
+    };
+    let (parsed, ()) = tokio::join!(request_future, host_future);
+    let parsed = parsed.expect("usage");
+    assert_eq!(parsed.containing_count, 2);
+    assert!(parsed.capped);
 }
 
 #[test]

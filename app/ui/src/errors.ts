@@ -69,6 +69,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   captions_failed: 'The caption sequence could not be created. The backup is untouched.',
   silence_failed: 'The silence analysis failed. Check the audio and try again.',
   restore_failed: 'The backup could not be restored. Open the host bin and restore it by hand.',
+  run_state: 'The run state is unavailable. Restart the app and try again.',
 };
 
 export function errorMessage(code: string, fallback?: string): string {

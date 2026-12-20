@@ -28,8 +28,14 @@ pub struct RunRecord {
     pub kind: String,
     /// Sequence name at run time.
     pub sequence_name: String,
-    /// Backup id used by the run.
+    /// Sequence id at run time (restore target).
+    #[serde(default)]
+    pub sequence_id: String,
+    /// Backup id used by the run (backup sequence name).
     pub backup_id: String,
+    /// Backup sequence name in the host bin.
+    #[serde(default)]
+    pub backup_name: String,
     /// ISO-8601 time.
     pub at: String,
     /// Milliseconds saved, for silence runs.
@@ -198,7 +204,9 @@ impl DemoHost {
             id: format!("run-{}", self.next_run.fetch_add(1, Ordering::Relaxed)),
             kind: "silence".to_string(),
             sequence_name: self.sequence().name,
+            sequence_id: self.sequence().id,
             backup_id: backup_id.to_string(),
+            backup_name: backup_id.to_string(),
             at: iso8601_now(),
             saved_ms: Some(
                 valid
@@ -226,7 +234,9 @@ impl DemoHost {
             id: format!("run-{}", self.next_run.fetch_add(1, Ordering::Relaxed)),
             kind: "captions".to_string(),
             sequence_name: self.sequence().name,
-            backup_id,
+            sequence_id: self.sequence().id,
+            backup_id: backup_id.clone(),
+            backup_name: backup_id,
             at: iso8601_now(),
             saved_ms: None,
             restore_available: true,
@@ -264,7 +274,7 @@ impl DemoHost {
     }
 }
 
-fn iso8601_now() -> String {
+pub(crate) fn iso8601_now() -> String {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())

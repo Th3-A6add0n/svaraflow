@@ -245,6 +245,16 @@ async function handleMarkersApply(payload) {
     resolved.splice(resolved.indexOf(match), 1);
     moved += 1;
   }
+  let added = 0;
+  for (const item of payload.adds || []) {
+    actions.push({
+      kind: "add",
+      name: String(item.name),
+      comments: String(item.comments),
+      seconds: secondsOfTicks(item.start)
+    });
+    added += 1;
+  }
   if (actions.length > 0) {
     let ok = false;
     project.lockedAccess(() => {
@@ -276,8 +286,8 @@ async function handleMarkersApply(payload) {
   return {
     requestId: String(payload.requestId || ""),
     batchIndex: Number(payload.batchIndex || 0),
-    applied: moved + deleted,
-    counts: { markersMoved: moved, markersDeleted: deleted },
+    applied: moved + deleted + added,
+    counts: { markersMoved: moved, markersDeleted: deleted, markersAdded: added },
     elapsedMs: Math.round(performance.now() - started)
   };
 }

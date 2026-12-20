@@ -14,7 +14,7 @@ import {
 
 import { useApp } from '../app-context';
 import { bridge } from '../bridge';
-import { describeError, isPackError } from '../errors';
+import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
 import { COPY, hostDifference, stateCopy } from '../strings';
@@ -26,13 +26,19 @@ import {
 } from '../timeline';
 import type {
   ClipSpec,
+  MemoryCheck,
+  MemoryPrompt,
   Preset,
   PresetDocuments,
   Range,
+  RunProgressInfo,
   RunRecord,
+  RunReport,
   ScopeMode,
+  SequenceUsage,
   SilenceResult,
   SilenceSettings,
+  SilenceRunRequest,
   WaveformData,
 } from '../types';
 import {
@@ -95,10 +101,15 @@ function SectionsStep() {
   const [checking, setChecking] = useState(false);
   const [scopeIssue, setScopeIssue] = useState<'emptyScope' | null>(null);
   const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [pendingJournal, setPendingJournal] = useState<RunRecord | null>(null);
   const [restoring, setRestoring] = useState<string | null>(null);
 
   useEffect(() => {
     void bridge().runHistory().then(setRuns);
+    void bridge()
+      .pendingRestore()
+      .then(setPendingJournal)
+      .catch(() => undefined);
   }, []);
 
   useEffect(() => {
@@ -175,10 +186,11 @@ function SectionsStep() {
     setRestoring(run.id);
     try {
       await bridge().restore(run.backupId);
+      setPendingJournal(null);
       setRuns(await bridge().runHistory());
-      notify(`Restored ${run.sequenceName}.`, 'success');
+      notify(`${COPY.silences.restoredSequence}${run.sequenceName}.`, 'success');
     } catch (error) {
-      notify(`Restore failed: ${describeError(error)}`, 'error');
+      notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');
     } finally {
       setRestoring(null);
     }
@@ -195,6 +207,37 @@ function SectionsStep() {
             {COPY.silences.chooseWhereToAnalyseAndWhich}</p>
         </div>
       </header>
+
+      {pendingJournal ? (
+        <Banner
+          kind="warning"
+          title={COPY.silences.restoreFromJournalTitle}
+          action={
+            <>
+              <Button
+                variant="secondary"
+                loading={restoring === pendingJournal.id}
+                onClick={() => void restore(pendingJournal)}
+              >
+                {COPY.silences.restoreNow}
+              </Button>
+              <Button
+                variant="ghost"
+                onClick={() => {
+                  void bridge()
+                    .dismissPendingRestore()
+                    .then(() => setPendingJournal(null))
+                    .catch(() => undefined);
+                }}
+              >
+                {COPY.silences.dismissJournal}
+              </Button>
+            </>
+          }
+        >
+          {`${COPY.silences.restoreFromJournalBody} ${pendingJournal.sequenceName}`}
+        </Banner>
+      ) : null}
 
       {!hostConnection.connected ? (
         <Banner
@@ -342,6 +385,7 @@ function SectionsStep() {
 function SettingsStep() {
   const {
     sequence,
+    hostConnection,
     silenceSelection,
     navigate,
     notify,
@@ -369,6 +413,12 @@ function SettingsStep() {
   const [skipSilences, setSkipSilences] = useState(false);
   const [playhead, setPlayhead] = useState(0);
   const [runOpen, setRunOpen] = useState(false);
+  const [guard, setGuard] = useState<
+    | { kind: 'usage'; usage: SequenceUsage }
+    | { kind: 'memory'; check: MemoryCheck }
+    | null
+  >(null);
+  const [checkingCut, setCheckingCut] = useState(false);
   const [finished, setFinished] = useState<{
     savedMs: number;
     elapsedMs: number;
@@ -720,6 +770,58 @@ function SettingsStep() {
   const lockedSelected = (sequence?.tracks ?? []).some(
     (track) => selection.trackIds.includes(track.id) && track.locked,
   );
+  const capabilities = hostConnection.capabilities;
+  const qeMissing =
+    hostConnection.host?.id === 'premiere' &&
+    capabilities != null &&
+    (!capabilities.qe || !capabilities.razor || !capabilities.addTransition);
+  const runRequest: SilenceRunRequest = {
+    scope: selection.scope,
+    trackModes: (sequence?.tracks ?? []).map((track) => ({
+      trackId: track.id,
+      mode: selection.trackIds.includes(track.id) ? ('analyse' as const) : ('untouched' as const),
+    })),
+    settings,
+  };
+  const checkMemoryThenRun = async (cuts: number) => {
+    const check = await bridge().silenceMemoryCheck(cuts);
+    if (check.warningNeeded) {
+      setGuard({ kind: 'memory', check });
+      return;
+    }
+    setGuard(null);
+    setRunOpen(true);
+  };
+  const startCut = async () => {
+    if (!sequence || hostRemovals.length === 0 || qeMissing || checkingCut) return;
+    setCheckingCut(true);
+    try {
+      const usage = await bridge().sequenceUsage(sequence.id, sequence.name);
+      if (usage.containingCount > 0) {
+        setGuard({ kind: 'usage', usage });
+        return;
+      }
+      await checkMemoryThenRun(hostRemovals.length);
+    } catch (error) {
+      notify(`${COPY.silences.prepareCutFailed}${describeError(error)}`, 'error');
+    } finally {
+      setCheckingCut(false);
+    }
+  };
+  const confirmUsage = async () => {
+    setCheckingCut(true);
+    try {
+      await checkMemoryThenRun(hostRemovals.length);
+    } catch (error) {
+      notify(`${COPY.silences.prepareCutFailed}${describeError(error)}`, 'error');
+    } finally {
+      setCheckingCut(false);
+    }
+  };
+  const memoryWarningText = (check: MemoryCheck) =>
+    COPY.silences.memoryWarningTemplate
+      .replace('{current}', ((check.premiereRssMb ?? 0) / 1024).toFixed(1))
+      .replace('{growth}', (check.projectedGrowthMb / 1024).toFixed(1));
 
   return (
     <main className="content flow-page">
@@ -915,18 +1017,27 @@ function SettingsStep() {
         <RangeStrip durationMs={duration} range={range} playheadMs={playhead} />
         <Button
           variant="primary"
-          disabled={!result || stale || hostRemovals.length === 0}
-          onClick={() => setRunOpen(true)}
+          disabled={
+            !result || stale || hostRemovals.length === 0 || qeMissing || checkingCut
+          }
+          loading={checkingCut}
+          onClick={() => void startCut()}
         >
           <Scissors size={16} strokeWidth={1.75} aria-hidden="true" />
           {COPY.silences.cutSilences}</Button>
       </footer>
 
+      {qeMissing ? (
+        <p className="flow-warning" role="alert">
+          {COPY.silences.cutDisabledNoQe}
+        </p>
+      ) : null}
+
       <RunDialog
         open={runOpen}
+        request={runRequest}
         settings={settings}
         result={result}
-        removals={hostRemovals}
         onClose={() => setRunOpen(false)}
         onCancelled={() => {
           setRunOpen(false);
@@ -937,9 +1048,61 @@ function SettingsStep() {
           setFinished(info);
           setRestored(false);
         }}
-        onOpenPacks={() => navigate('packs')}
         notify={notify}
       />
+
+      <Modal
+        open={guard?.kind === 'usage'}
+        title={COPY.silences.usedElsewhereTitle}
+        onRequestClose={() => setGuard(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setGuard(null)}>
+              {COPY.silences.cutAnywayCancel}
+            </Button>
+            <Button
+              variant="primary"
+              loading={checkingCut}
+              onClick={() => void confirmUsage()}
+            >
+              {COPY.silences.usedElsewhereContinue}
+            </Button>
+          </>
+        }
+      >
+        {guard?.kind === 'usage' ? (
+          <p>
+            {(guard.usage.capped
+              ? COPY.silences.usedElsewhereCappedTemplate
+              : COPY.silences.usedElsewhereTemplate
+            ).replace('{count}', String(guard.usage.containingCount))}
+          </p>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={guard?.kind === 'memory'}
+        title={COPY.silences.memoryWarningTitle}
+        onRequestClose={() => setGuard(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setGuard(null)}>
+              {COPY.silences.cutAnywayCancel}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setGuard(null);
+                setRunOpen(true);
+              }}
+            >
+              {COPY.silences.continueLabel}
+            </Button>
+          </>
+        }
+      >
+        {guard?.kind === 'memory' ? <p>{memoryWarningText(guard.check)}</p> : null}
+      </Modal>
 
       <Modal
         open={finished !== null}
@@ -965,9 +1128,13 @@ function SettingsStep() {
                 variant="secondary"
                 disabled={restored}
                 onClick={async () => {
-                  await bridge().restore(finished.backupId);
-                  setRestored(true);
-                  notify(COPY.silences.backupRestored, 'success');
+                  try {
+                    await bridge().restore(finished.backupId);
+                    setRestored(true);
+                    notify(COPY.silences.backupRestored, 'success');
+                  } catch (error) {
+                    notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');
+                  }
                 }}
               >
                 <RotateCcw size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -987,161 +1154,359 @@ function SettingsStep() {
   );
 }
 
+type RunStage = 'idle' | 'analysing' | 'backing' | 'cutting' | 'verifying' | 'done';
+
+function stageFromProgress(stage: string): RunStage | null {
+  switch (stage) {
+    case 'analysing':
+      return 'analysing';
+    case 'backing_up':
+    case 'backed_up':
+      return 'backing';
+    case 'cutting':
+      return 'cutting';
+    case 'transitions':
+    case 'markers':
+    case 'readBackVerify':
+    case 'verifying':
+      return 'verifying';
+    case 'done':
+      return 'done';
+    default:
+      return null;
+  }
+}
+
 function RunDialog({
   open,
+  request,
   settings,
   result,
-  removals,
   onClose,
   onCancelled,
   onFinished,
-  onOpenPacks,
   notify,
 }: {
   open: boolean;
+  request: SilenceRunRequest;
   settings: SilenceSettings;
   result: SilenceResult | null;
-  removals: Range[];
   onClose: () => void;
   onCancelled: () => void;
   onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
-  onOpenPacks: () => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
-  const [stage, setStage] = useState<'idle' | 'analysing' | 'backing' | 'cutting' | 'done'>('idle');
+  const [stage, setStage] = useState<RunStage>('idle');
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [failedCode, setFailedCode] = useState<string | undefined>();
+  const [failed, setFailed] = useState<{ code?: string; message: string } | null>(null);
+  const [prompt, setPrompt] = useState<MemoryPrompt | null>(null);
+  const jobRef = useRef('');
   const backupRef = useRef<string | null>(null);
-  const cancelled = useRef(false);
-  const restored = useRef(false);
+  const requestRef = useRef(request);
+  requestRef.current = request;
   const started = useRef(0);
+  const attempt = useRef(0);
+  const timerRef = useRef<number | null>(null);
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
   const onFinishedRef = useRef(onFinished);
   onFinishedRef.current = onFinished;
-  const resultRef = useRef(result);
-  resultRef.current = result;
+  const onCancelledRef = useRef(onCancelled);
+  onCancelledRef.current = onCancelled;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const launchRef = useRef<() => void>(() => undefined);
+
+  const stopTimer = () => {
+    if (timerRef.current !== null) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    started.current = 0;
+  };
+
+  const restoreWithNotice = async (backupId: string, successMessage: string) => {
+    try {
+      await bridge().restore(backupId);
+      notifyRef.current(successMessage, 'warning');
+      return true;
+    } catch (error) {
+      notifyRef.current(
+        `${COPY.silences.runIncompleteBackupKept} ${describeError(error)}`,
+        'error',
+      );
+      return false;
+    }
+  };
+
+  const launch = async () => {
+    attempt.current += 1;
+    const currentJob = `silence-${Date.now()}-${attempt.current}`;
+    jobRef.current = currentJob;
+    backupRef.current = null;
+    setFailed(null);
+    setPrompt(null);
+    setStage('analysing');
+    setPercent(2);
+    setElapsed(0);
+    stopTimer();
+    started.current = performance.now();
+    timerRef.current = window.setInterval(() => {
+      if (started.current > 0) {
+        setElapsed((performance.now() - started.current) / 1000);
+      }
+    }, 200);
+    try {
+      const report: RunReport = await bridge().silenceRun(currentJob, requestRef.current, {
+        onProgress: (progress: RunProgressInfo) => {
+          if (progress.jobId !== currentJob) return;
+          const next = stageFromProgress(progress.stage);
+          if (next) setStage(next);
+          setPercent((value) => Math.max(value, Math.min(100, progress.percent)));
+          if (progress.backupId) backupRef.current = progress.backupId;
+        },
+        onMemoryPrompt: (nextPrompt) => setPrompt(nextPrompt),
+      });
+      if (report.backupId) backupRef.current = report.backupId;
+      stopTimer();
+      if (report.status === 'completed') {
+        setStage('done');
+        setPercent(100);
+        setElapsed(report.wallMs / 1000);
+        onFinishedRef.current({
+          savedMs: report.savedMs,
+          elapsedMs: report.wallMs,
+          backupId: report.backupId ?? '',
+        });
+        return;
+      }
+      if (report.status === 'noChanges') {
+        notifyRef.current(COPY.silences.noChangesFound, 'info');
+        setStage('idle');
+        onCloseRef.current();
+        return;
+      }
+      if (report.status === 'cancelled' || report.status === 'memoryStopped') {
+        if (report.restoreOffered && report.backupId) {
+          await restoreWithNotice(
+            report.backupId,
+            COPY.silences.cancelledDuringCuttingTheBackupWas,
+          );
+          setStage('idle');
+          onCloseRef.current();
+        } else {
+          notifyRef.current(COPY.silences.theRunWasCancelledBeforeThe, 'info');
+          setStage('idle');
+          onCloseRef.current();
+          onCancelledRef.current();
+        }
+        return;
+      }
+      if (report.status === 'timedOut') {
+        setFailed({ code: 'host_timeout', message: COPY.silences.dialogWaitingBody });
+        setStage('idle');
+        return;
+      }
+      if (
+        report.restoreOffered &&
+        report.backupId &&
+        report.errorCode === 'host_disconnected'
+      ) {
+        const restored = await restoreWithNotice(
+          report.backupId,
+          COPY.silences.cancelledDuringCuttingTheBackupWas,
+        );
+        if (restored) {
+          setStage('idle');
+          onCloseRef.current();
+          onCancelledRef.current();
+          return;
+        }
+      }
+      setFailed({
+        code: report.errorCode,
+        message:
+          report.errorCode === 'host_disconnected'
+            ? stateCopy('bridgeLost')
+            : report.errorCode === 'backup_failed'
+              ? stateCopy('backupFailed')
+              : report.errorMessage || COPY.silences.theRunStopped,
+      });
+      setStage('idle');
+    } catch (error) {
+      stopTimer();
+      const code = (error as { code?: string }).code;
+      if (code === 'host_timeout') {
+        setFailed({ code: 'host_timeout', message: COPY.silences.dialogWaitingBody });
+        setStage('idle');
+        return;
+      }
+      if (code === 'host_disconnected' && backupRef.current) {
+        const restored = await restoreWithNotice(
+          backupRef.current,
+          COPY.silences.cancelledDuringCuttingTheBackupWas,
+        );
+        if (restored) {
+          setStage('idle');
+          onCloseRef.current();
+          onCancelledRef.current();
+          return;
+        }
+      }
+      setFailed({
+        code,
+        message:
+          code === 'host_disconnected'
+            ? stateCopy('bridgeLost')
+            : code === 'disk_full'
+              ? stateCopy('diskLow')
+              : code === 'backup_failed'
+                ? stateCopy('backupFailed')
+                : describeError(error),
+      });
+      setStage('idle');
+    }
+  };
+  launchRef.current = () => void launch();
+
+  useEffect(() => {
+    if (failed?.code !== 'host_disconnected' || !backupRef.current) return;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      if (!alive || !backupRef.current) return;
+      void bridge()
+        .restore(backupRef.current)
+        .then(() => {
+          if (!alive) return;
+          window.clearInterval(timer);
+          notifyRef.current(
+            COPY.silences.cancelledDuringCuttingTheBackupWas,
+            'warning',
+          );
+          setFailed(null);
+          onCloseRef.current();
+          onCancelledRef.current();
+        })
+        .catch(() => undefined);
+    }, 2000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [failed?.code]);
 
   useEffect(() => {
     if (!open) {
+      stopTimer();
       setStage('idle');
       setPercent(0);
+      setElapsed(0);
+      setFailed(null);
+      setPrompt(null);
       backupRef.current = null;
       return;
     }
-    cancelled.current = false;
-    restored.current = false;
-    setFailed(null);
-    setElapsed(0);
-    started.current = performance.now();
-    void (async () => {
-      try {
-        setStage('analysing');
-        setPercent(8);
-        setElapsed(0);
-        await new Promise((resolve) => setTimeout(resolve, 300));
-        if (cancelled.current) return;
-        setStage('backing');
-        setPercent(30);
-        setElapsed(0.3);
-        const backup = await bridge().backupCreate();
-        backupRef.current = backup;
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        if (cancelled.current) return;
-        setStage('cutting');
-        setPercent(55);
-        setElapsed(0.55);
-        const ranges = removals;
-        await new Promise((resolve) => setTimeout(resolve, 350));
-        if (cancelled.current) return;
-        const report = await bridge().cutApply(backup, ranges);
-        if (report.applied !== ranges.length) {
-          throw Object.assign(
-            new Error(
-              `The host applied ${report.applied} of ${ranges.length} cuts.`,
-            ),
-            { code: 'partial_apply' },
-          );
-        }
-        if (cancelled.current) {
-          if (!restored.current) {
-            restored.current = true;
-            await bridge().restore(backup);
-          }
-          return;
-        }
-        setPercent(100);
-        setElapsed(Number(((performance.now() - started.current) / 1000).toFixed(1)));
-        setStage('done');
-        onFinishedRef.current({
-          savedMs: resultRef.current?.savedMs ?? 0,
-          elapsedMs: performance.now() - started.current,
-          backupId: backup,
-        });
-      } catch (error) {
-        if (backupRef.current && !restored.current) {
-          restored.current = true;
-          try {
-            await bridge().restore(backupRef.current);
-            notify(COPY.silences.theCutFailedTheBackupWas, 'warning');
-          } catch {
-            notify(COPY.silences.theCutFailedAndTheBackup, 'error');
-          }
-        }
-        const code = (error as { code?: string }).code;
-        setFailedCode(code);
-        setFailed(
-          isPackError(code)
-            ? stateCopy('modelMissing')
-            : code === 'host_disconnected'
-              ? stateCopy('bridgeLost')
-              : code === 'disk_full'
-                ? stateCopy('diskLow')
-                : code === 'backup_failed'
-                  ? stateCopy('backupFailed')
-                  : describeError(error),
-        );
-        setStage('idle');
-      }
-    })();
+    launchRef.current();
+    return () => stopTimer();
   }, [open]);
 
-  const cancel = async () => {
-    cancelled.current = true;
-    const backup = backupRef.current;
-    if (stage === 'cutting' && backup && !restored.current) {
-      restored.current = true;
-      await bridge().restore(backup);
-      notify(COPY.silences.cancelledDuringCuttingTheBackupWas, 'warning');
-    } else {
-      onCancelled();
+  const retry = async () => {
+    if (backupRef.current) {
+      const restored = await restoreWithNotice(
+        backupRef.current,
+        COPY.silences.cancelledDuringCuttingTheBackupWas,
+      );
+      if (!restored) return;
     }
-    onClose();
+    setFailed(null);
+    launchRef.current();
   };
 
-  const labels = {
-    idle: 'Starting',
-    analysing: 'Analysing',
-    backing: 'Backing up',
-    cutting: 'Cutting',
-    done: 'Done',
+  const cancel = async () => {
+    if (failed) {
+      if (backupRef.current) {
+        const restored = await restoreWithNotice(
+          backupRef.current,
+          COPY.silences.cancelledDuringCuttingTheBackupWas,
+        );
+        if (!restored) return;
+      }
+      onCloseRef.current();
+      onCancelledRef.current();
+      return;
+    }
+    if (stage === 'done') {
+      onCloseRef.current();
+      return;
+    }
+    try {
+      await bridge().cancelSilenceRun(jobRef.current);
+    } catch (error) {
+      notifyRef.current(`${COPY.silences.runStoppedWithError}: ${describeError(error)}`, 'error');
+    }
   };
+
+  const answerPrompt = async (choice: 'continue' | 'stopAndRestore') => {
+    setPrompt(null);
+    try {
+      await bridge().silenceMemoryChoice(jobRef.current, choice);
+    } catch (error) {
+      notifyRef.current(describeError(error), 'error');
+    }
+  };
+
+  const labels: Record<RunStage, string> = {
+    idle: COPY.silences.stageStarting,
+    analysing: COPY.silences.stageAnalysing,
+    backing: COPY.silences.stageBackingUp,
+    cutting: COPY.silences.stageCutting,
+    verifying: COPY.silences.stageVerifying,
+    done: COPY.silences.stageDone,
+  };
+  const order: RunStage[] = ['analysing', 'backing', 'cutting', 'verifying', 'done'];
+  const promptText = prompt
+    ? COPY.silences.memoryPromptRest.replace('{free}', String(Math.round(prompt.sample.availableMb)))
+    : '';
+  const failedAction =
+    failed?.code === 'host_timeout' ? (
+      <>
+        <Button variant="secondary" onClick={() => void retry()}>
+          {COPY.silences.retry}
+        </Button>
+        <Button variant="ghost" onClick={() => void cancel()}>
+          {COPY.silences.cancel}
+        </Button>
+      </>
+    ) : failed?.code === 'host_disconnected' && backupRef.current ? (
+      <Button
+        variant="secondary"
+        onClick={() =>
+          void restoreWithNotice(
+            backupRef.current ?? '',
+            COPY.silences.cancelledDuringCuttingTheBackupWas,
+          )
+        }
+      >
+        {COPY.silences.restoreBackup}
+      </Button>
+    ) : undefined;
 
   return (
     <Modal
       open={open}
-      title={COPY.silences.cuttingSilences}
+      title={failed?.code === 'host_timeout' ? COPY.silences.dialogWaitingTitle : COPY.silences.cuttingSilences}
       onRequestClose={() => void cancel()}
       footer={
         stage !== 'done' ? (
           <Button variant="secondary" onClick={() => void cancel()}>
-            {COPY.silences.cancel}</Button>
+            {COPY.silences.cancel}
+          </Button>
         ) : null
       }
     >
       <div className="run-stages">
-        {(['analysing', 'backing', 'cutting', 'done'] as const).map((key, index) => {
-          const order = ['analysing', 'backing', 'cutting', 'done'];
+        {order.map((key, index) => {
           const state =
             order.indexOf(stage) > index ? 'done' : stage === key ? 'current' : 'future';
           return (
@@ -1154,36 +1519,30 @@ function RunDialog({
       <Progress label={labels[stage]} value={percent} />
       <p className="flow-meta">
         {settings.removeLongerThanMs} {COPY.silences.msMinimumSilence}{' '}
-        {result?.remove.length ?? 0} {COPY.silences.cuts}{elapsed.toFixed(1)} {COPY.silences.sElapsedCancelDuringCuttingRestores}</p>
-      {failed ? (
+        {result?.remove.length ?? 0} {COPY.silences.cuts}
+        {elapsed.toFixed(1)} {COPY.silences.secondsElapsedRestores}
+      </p>
+      {prompt ? (
         <Banner
-          kind="error"
-          title={COPY.silences.theRunStopped}
+          kind="warning"
+          title={COPY.silences.lowMemoryTitle}
           action={
-            failedCode === 'host_disconnected' && backupRef.current ? (
-              <Button
-                variant="secondary"
-                onClick={async () => {
-                  const backup = backupRef.current;
-                  if (!backup) return;
-                  try {
-                    await bridge().restore(backup);
-                    setFailed(null);
-                    setFailedCode(undefined);
-                    notify(COPY.silences.backupRestored, 'success');
-                  } catch (error) {
-                    notify(`Restore failed: ${describeError(error)}`, 'error');
-                  }
-                }}
-              >
-                {COPY.silences.restoreBackup}</Button>
-            ) : isPackError(failedCode) ? (
-              <Button variant="secondary" onClick={onOpenPacks}>
-                {COPY.silences.openPacks}</Button>
-            ) : undefined
+            <>
+              <Button variant="secondary" onClick={() => void answerPrompt('continue')}>
+                {COPY.silences.continueRun}
+              </Button>
+              <Button variant="ghost" onClick={() => void answerPrompt('stopAndRestore')}>
+                {COPY.silences.stopAndRestore}
+              </Button>
+            </>
           }
         >
-          {failed}
+          {promptText}
+        </Banner>
+      ) : null}
+      {failed ? (
+        <Banner kind="error" title={COPY.silences.theRunStopped} action={failedAction}>
+          {failed.message}
         </Banner>
       ) : null}
     </Modal>

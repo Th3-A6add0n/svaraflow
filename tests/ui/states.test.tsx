@@ -185,7 +185,7 @@ describe('D15 states', () => {
 
   it('renders backupFailed when the backup cannot be created', async () => {
     class BackupFailBridge extends MockBridge {
-      override async backupCreate(): Promise<string> {
+      override async silenceRun(): Promise<never> {
         throw Object.assign(new Error('backup failed'), { code: 'backup_failed' });
       }
     }
@@ -196,7 +196,7 @@ describe('D15 states', () => {
 
   it('renders diskLow when the cut runs out of space', async () => {
     class DiskFullBridge extends MockBridge {
-      override async cutApply(): Promise<void> {
+      override async silenceRun(): Promise<never> {
         throw Object.assign(new Error('disk full'), { code: 'disk_full' });
       }
     }
@@ -207,8 +207,22 @@ describe('D15 states', () => {
 
   it('renders bridgeLost with a Restore backup action', async () => {
     class LostBridge extends MockBridge {
-      override async cutApply(): Promise<void> {
+      restoreCalls = 0;
+      override async silenceRun(
+        jobId: string,
+        _request: Parameters<MockBridge['silenceRun']>[1],
+        handlers: Parameters<MockBridge['silenceRun']>[2],
+      ): Promise<never> {
+        handlers.onProgress({ jobId, stage: 'backed_up', percent: 49, backupId: 'backup-lost' });
+        handlers.onProgress({ jobId, stage: 'cutting', percent: 55, backupId: 'backup-lost' });
         throw Object.assign(new Error('bridge lost'), { code: 'host_disconnected' });
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restoreCalls += 1;
+        if (this.restoreCalls === 1) {
+          throw Object.assign(new Error('bridge still down'), { code: 'host_disconnected' });
+        }
+        return super.restore(backupId);
       }
     }
     setBridge(new LostBridge({ instant: true }));

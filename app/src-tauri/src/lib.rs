@@ -15,6 +15,7 @@ mod host;
 mod models;
 mod playback;
 mod presets;
+mod runs;
 mod settings;
 mod transcribe;
 mod transcripts;
@@ -143,6 +144,10 @@ pub fn run() {
                 presets_dir: data_dir.join("presets"),
                 demo: dev_demo(),
                 playback_dir: data_dir.join("playback"),
+                runs: runs::RunStore::open(&data_dir),
+                run_work_dir: data_dir.join("runs-work"),
+                run_jobs: Mutex::new(HashMap::new()),
+                run_prompts: Mutex::new(HashMap::new()),
             });
             Ok(())
         })
@@ -182,6 +187,13 @@ pub fn run() {
             presets::preset_export,
             playback::render_playback,
             host::run_history,
+            host::sequence_usage,
+            host::silence_memory_check,
+            host::silence_run,
+            host::cancel_silence_run,
+            host::silence_memory_choice,
+            host::pending_restore,
+            host::dismiss_pending_restore,
             host::detect_hosts,
             host::host_setup_info,
             host::install_premiere_bridge,

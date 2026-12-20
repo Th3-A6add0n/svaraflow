@@ -6,8 +6,9 @@
 
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Emitter, Manager, State};
 
 use crate::commands::{AppError, AppState};
 use crate::demo::{DemoHost, RunRecord};
@@ -249,7 +250,7 @@ pub async fn cut_apply(
         .map_err(bridge_error)
 }
 
-/// Restore a backup by id.
+/// Restore a backup by id through the product restore path.
 #[tauri::command]
 pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Result<(), AppError> {
     if let Some(demo) = demo_for(&state).await {
@@ -257,9 +258,39 @@ pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Re
         return Ok(());
     }
     let host = core_host::RemoteHost::new(server(&state)?);
-    core_host::HostAdapter::restore(&host, &backup_id)
-        .await
-        .map_err(bridge_error)
+    let (sequence_id, sequence_name) = match state.runs.find(&backup_id) {
+        Some(record) => (record.sequence_id, record.sequence_name),
+        None => {
+            let sequence = core_host::HostAdapter::sequence_get(&host)
+                .await
+                .map_err(bridge_error)?;
+            (sequence.id, sequence.name)
+        }
+    };
+    let report = core_host::execute_restore(
+        &host,
+        &core_host::RestoreRequest {
+            sequence_id,
+            sequence_name,
+            backup_name: backup_id.clone(),
+        },
+    )
+    .await
+    .map_err(bridge_error)?;
+    if report.status != "completed" {
+        return Err(AppError::new(
+            report
+                .error_code
+                .clone()
+                .unwrap_or_else(|| "restore_failed".to_string()),
+            report
+                .error_message
+                .clone()
+                .unwrap_or_else(|| "restore did not verify".to_string()),
+        ));
+    }
+    state.runs.mark_restored(&backup_id);
+    Ok(())
 }
 
 /// Build the nested caption sequence.
@@ -277,11 +308,325 @@ pub async fn captions_apply(
         .map_err(bridge_error)
 }
 
-/// Run history for the demo host; empty while a real bridge is connected.
+/// Silence run request from the UI (work folder and job id are added by the shell).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SilenceRunRequest {
+    /// Scope to analyse and cut.
+    pub scope: core_host::ScopeMode,
+    /// Per-track mode choices.
+    #[serde(default)]
+    pub track_modes: Vec<core_host::TrackModeChoice>,
+    /// Silence analysis settings.
+    pub settings: core_audio::SilenceSettings,
+    /// Maximum host operations per batch (0 uses the default).
+    #[serde(default)]
+    pub batch_operation_limit: u32,
+}
+
+/// Pre-cut memory projection for the warning dialog.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryCheck {
+    /// True when projected Premiere RSS passes 60% of PC RAM.
+    pub warning_needed: bool,
+    /// Premiere RSS in MB, when Premiere is running.
+    pub premiere_rss_mb: Option<f64>,
+    /// Projected growth from this run in MB.
+    pub projected_growth_mb: f64,
+    /// Machine RAM in MB.
+    pub total_mb: f64,
+    /// Available machine RAM in MB.
+    pub available_mb: f64,
+}
+
+struct AppRunCallbacks {
+    app: tauri::AppHandle,
+    job_id: String,
+    sequence_id: String,
+    sequence_name: String,
+}
+
+#[async_trait]
+impl core_host::RunCallbacks for AppRunCallbacks {
+    async fn on_progress(&self, progress: core_host::RunProgress) {
+        if let Some(backup_id) = progress.backup_id.as_ref() {
+            let state = self.app.state::<AppState>();
+            state.runs.write_journal(RunRecord {
+                id: format!("journal-{}", self.job_id),
+                kind: "silence".to_string(),
+                sequence_name: self.sequence_name.clone(),
+                sequence_id: self.sequence_id.clone(),
+                backup_id: backup_id.clone(),
+                backup_name: backup_id.clone(),
+                at: crate::demo::iso8601_now(),
+                saved_ms: None,
+                restore_available: true,
+            });
+        }
+        let _ = self.app.emit(
+            "silence-progress",
+            serde_json::json!({
+                "jobId": self.job_id,
+                "stage": progress.stage,
+                "percent": progress.percent,
+                "message": progress.message,
+                "batchIndex": progress.batch_index,
+                "backupId": progress.backup_id,
+            }),
+        );
+    }
+
+    async fn on_low_memory(&self, prompt: core_host::MemoryPrompt) -> core_host::MemoryChoice {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        {
+            let state = self.app.state::<AppState>();
+            if let Ok(mut prompts) = state.run_prompts.lock() {
+                prompts.insert(self.job_id.clone(), sender);
+            };
+        }
+        let _ = self.app.emit(
+            "silence-prompt",
+            serde_json::json!({
+                "jobId": self.job_id,
+                "prompt": prompt,
+            }),
+        );
+        let choice = tauri::async_runtime::spawn_blocking(move || {
+            receiver
+                .recv_timeout(std::time::Duration::from_secs(600))
+                .unwrap_or(core_host::MemoryChoice::StopAndRestore)
+        })
+        .await
+        .unwrap_or(core_host::MemoryChoice::StopAndRestore);
+        {
+            let state = self.app.state::<AppState>();
+            if let Ok(mut prompts) = state.run_prompts.lock() {
+                prompts.remove(&self.job_id);
+            };
+        }
+        choice
+    }
+}
+
+/// Count other sequences that nest the active sequence (2 s capped scan).
+#[tauri::command]
+pub async fn sequence_usage(
+    state: State<'_, AppState>,
+    sequence_id: String,
+    sequence_name: String,
+) -> Result<core_host::SequenceUsageResponse, AppError> {
+    if demo_for(&state).await.is_some() {
+        return Ok(core_host::SequenceUsageResponse {
+            request_id: "usage".to_string(),
+            containing_count: 0,
+            scanned_count: 0,
+            capped: false,
+            elapsed_ms: 0,
+        });
+    }
+    let host = core_host::RemoteHost::new(server(&state)?);
+    core_host::HostAdapter::sequence_usage(
+        &host,
+        &core_host::SequenceUsageRequest {
+            request_id: "usage".to_string(),
+            sequence_id,
+            sequence_name,
+        },
+    )
+    .await
+    .map_err(bridge_error)
+}
+
+fn memory_check_for(cuts: usize, sample: &core_host::MemorySample) -> MemoryCheck {
+    let projected = core_host::projected_growth_mb(cuts, core_host::MB_PER_CUT_PLACEHOLDER);
+    MemoryCheck {
+        warning_needed: core_host::warning_needed(sample, projected),
+        premiere_rss_mb: sample.premiere_rss_mb,
+        projected_growth_mb: projected,
+        total_mb: sample.total_mb,
+        available_mb: sample.available_mb,
+    }
+}
+
+/// Projected RSS warning check before Cut.
+#[tauri::command]
+pub fn silence_memory_check(cuts: usize) -> MemoryCheck {
+    use core_host::MemorySampler;
+    let sampler = core_host::SysInfoSampler::new();
+    let sample = sampler.sample();
+    memory_check_for(cuts, &sample)
+}
+
+/// Run the Silences flow on the connected host through `core-host` orchestration.
+#[tauri::command]
+pub async fn silence_run(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    job_id: String,
+    request: SilenceRunRequest,
+) -> Result<core_host::RunReport, AppError> {
+    if let Some(demo) = demo_for(&state).await {
+        let sequence = demo.sequence();
+        let backup = demo.backup_create();
+        demo.cut_apply(&backup.backup_id, &[]);
+        return Ok(core_host::RunReport {
+            run_id: format!("demo-run-{job_id}"),
+            status: core_host::RunStatus::Completed,
+            error_code: None,
+            error_message: None,
+            sequence_id: sequence.id,
+            sequence_name: sequence.name,
+            backup_id: Some(backup.backup_id.clone()),
+            backup_sequence_name: Some(backup.sequence_name),
+            restore_offered: false,
+            ranges: Vec::new(),
+            saved_ms: 0,
+            detected_db: 0.0,
+            threshold_fallback: false,
+            decode_source: "decode".to_string(),
+            operations: 0,
+            batches_total: 0,
+            batches_applied: 0,
+            batch_reports: Vec::new(),
+            transitions_report: None,
+            markers_report: None,
+            expected_clips: 0,
+            verification: None,
+            markers_match: None,
+            transitions_match: None,
+            phases: vec![core_host::PhaseTiming {
+                phase: "report".to_string(),
+                elapsed_ms: 0,
+            }],
+            memory_samples: Vec::new(),
+            memory_prompts: 0,
+            mb_per_cut: core_host::MB_PER_CUT_PLACEHOLDER,
+            mb_per_cut_source: "placeholder-m1".to_string(),
+            wall_ms: 0,
+        });
+    }
+    let host = core_host::RemoteHost::new(server(&state)?);
+    let sequence = core_host::HostAdapter::sequence_get(&host)
+        .await
+        .map_err(bridge_error)?;
+    let cancel = core_host::CancelToken::new();
+    if let Ok(mut jobs) = state.run_jobs.lock() {
+        jobs.insert(job_id.clone(), cancel.clone());
+    }
+    let callbacks = Arc::new(AppRunCallbacks {
+        app,
+        job_id: job_id.clone(),
+        sequence_id: sequence.id.clone(),
+        sequence_name: sequence.name.clone(),
+    });
+    let runtime = core_host::RunRuntime {
+        cancel,
+        callbacks,
+        sampler: Arc::new(core_host::SysInfoSampler::new()),
+        mb_per_cut: core_host::MB_PER_CUT_PLACEHOLDER,
+        mb_per_cut_source: "placeholder-m1".to_string(),
+    };
+    let run_request = core_host::RunRequest {
+        scope: request.scope,
+        track_modes: request.track_modes,
+        settings: request.settings,
+        batch_operation_limit: request.batch_operation_limit,
+        work_dir: state.run_work_dir.clone(),
+    };
+    let outcome = core_host::execute_silence_run(&host, &run_request, &runtime).await;
+    if let Ok(mut jobs) = state.run_jobs.lock() {
+        jobs.remove(&job_id);
+    }
+    let report = outcome.map_err(bridge_error)?;
+    if let Some(backup_id) = &report.backup_id {
+        let has_effect = report.batches_applied > 0
+            || matches!(report.status, core_host::RunStatus::Completed)
+            || report.restore_offered;
+        if has_effect {
+            state.runs.record(RunRecord {
+                id: report.run_id.clone(),
+                kind: "silence".to_string(),
+                sequence_name: report.sequence_name.clone(),
+                sequence_id: report.sequence_id.clone(),
+                backup_id: backup_id.clone(),
+                backup_name: backup_id.clone(),
+                at: crate::demo::iso8601_now(),
+                saved_ms: Some(report.saved_ms),
+                restore_available: matches!(
+                    report.status,
+                    core_host::RunStatus::Completed
+                        | core_host::RunStatus::Cancelled
+                        | core_host::RunStatus::Failed
+                        | core_host::RunStatus::TimedOut
+                        | core_host::RunStatus::MemoryStopped
+                ) && (report.batches_applied > 0 || report.restore_offered),
+            });
+        }
+    }
+    if matches!(report.status, core_host::RunStatus::Completed)
+        || (report.batches_applied == 0 && !report.restore_offered)
+    {
+        state.runs.clear_journal();
+    }
+    Ok(report)
+}
+
+/// Request cancellation of an active silence run at the next batch boundary.
+#[tauri::command]
+pub fn cancel_silence_run(state: State<'_, AppState>, job_id: String) -> Result<(), AppError> {
+    let jobs = state
+        .run_jobs
+        .lock()
+        .map_err(|_| AppError::new("run_state", "run state is unavailable"))?;
+    if let Some(token) = jobs.get(&job_id) {
+        token.cancel();
+    }
+    Ok(())
+}
+
+/// Answer a low-memory prompt raised between cut batches.
+#[tauri::command]
+pub fn silence_memory_choice(
+    state: State<'_, AppState>,
+    job_id: String,
+    choice: core_host::MemoryChoice,
+) -> Result<(), AppError> {
+    let prompts = state
+        .run_prompts
+        .lock()
+        .map_err(|_| AppError::new("run_state", "run state is unavailable"))?;
+    if let Some(sender) = prompts.get(&job_id) {
+        let _ = sender.send(choice);
+    }
+    Ok(())
+}
+
+/// Pending crash-recovery journal entry, if a previous run did not finish.
+#[tauri::command]
+pub async fn pending_restore(state: State<'_, AppState>) -> Result<Option<RunRecord>, AppError> {
+    if demo_for(&state).await.is_some() {
+        return Ok(None);
+    }
+    Ok(state.runs.pending())
+}
+
+/// Dismiss the pending crash-recovery entry without restoring.
+#[tauri::command]
+pub async fn dismiss_pending_restore(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.runs.clear_journal();
+    Ok(())
+}
+
+/// Run history: demo history while the demo host answers, persisted else.
 #[tauri::command]
 pub async fn run_history(state: State<'_, AppState>) -> Result<Vec<RunRecord>, AppError> {
-    Ok(demo_for(&state)
-        .await
-        .map(|demo| demo.run_history())
-        .unwrap_or_default())
+    if let Some(demo) = demo_for(&state).await {
+        return Ok(demo.run_history());
+    }
+    Ok(state.runs.history())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/app/host_tests.rs"]
+mod tests;

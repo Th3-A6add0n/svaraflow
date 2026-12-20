@@ -5,7 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../../app/ui/src/App';
 import { setBridge } from '../../app/ui/src/bridge';
 import { MockBridge } from './mock-bridge';
-import type { AudioMap, Range, ScopeSelection, SilenceResult } from '../../app/ui/src/types';
+import type {
+  AudioMap,
+  Range,
+  RunRecord,
+  RunReport,
+  ScopeSelection,
+  SequenceUsage,
+  SilenceResult,
+  SilenceRunRequest,
+} from '../../app/ui/src/types';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -37,6 +46,36 @@ describe('Silences flow', () => {
   afterEach(() => {
     setBridge(null);
     vi.unstubAllGlobals();
+  });
+
+  it('offers restore from the run journal on the next app start after a crash', async () => {
+    const pending: RunRecord = {
+      id: 'journal-1',
+      kind: 'silence',
+      sequenceName: 'Podcast episode 12',
+      backupId: 'backup-journal',
+      at: '2026-12-20T00:00:00Z',
+      restoreAvailable: true,
+    };
+    localStorage.setItem('svaraflow.pending-restore', JSON.stringify(pending));
+    class JournalBridge extends MockBridge {
+      restored: string[] = [];
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new JournalBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    expect(await screen.findByText('A run was interrupted')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Restore the backup made before cutting/),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Restore now' }));
+    expect(await screen.findByText(/Restored Podcast episode 12/)).toBeInTheDocument();
+    expect(bridge.restored).toEqual(['backup-journal']);
+    expect(localStorage.getItem('svaraflow.pending-restore')).toBeNull();
   });
 
   it('requires a scope before validating sections', async () => {
@@ -132,6 +171,29 @@ describe('Silences flow', () => {
     expect(await screen.findByText(/Restored/)).toBeInTheDocument();
   }, 15_000);
 
+  it('restores the backup from the finish dialog', async () => {
+    class FinishRestoreBridge extends MockBridge {
+      restored: string[] = [];
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new FinishRestoreBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 });
+    const dialog = screen.getByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Restore backup' }));
+    expect(await within(dialog).findByRole('button', { name: 'Backup restored' })).toBeInTheDocument();
+    expect(bridge.restored).toHaveLength(1);
+  }, 15_000);
+
   it('cancels before cutting without a finish dialog', async () => {
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
@@ -184,9 +246,9 @@ describe('Silences flow', () => {
     expect(screen.getByRole('button', { name: 'Cut silences' })).toBeDisabled();
   });
 
-  it('sends timeline-absolute removals for a scope that starts at five seconds', async () => {
+  it('sends the selected in/out scope and analyses timeline-relative ranges on a five second start', async () => {
     class RecordingBridge extends MockBridge {
-      cuts: Range[][] = [];
+      requests: SilenceRunRequest[] = [];
       analyses: Range[][] = [];
       override async analyzeSilenceMap(
         clips: Parameters<MockBridge['analyzeSilenceMap']>[0],
@@ -197,12 +259,12 @@ describe('Silences flow', () => {
         this.analyses.push(result.remove);
         return result;
       }
-      async cutApply(
-        backupId: string,
-        ranges: Range[],
-      ): Promise<{ applied: number; elapsedMs: number }> {
-        this.cuts.push(ranges);
-        return super.cutApply(backupId, ranges);
+      override async silenceRun(
+        _jobId: string,
+        request: SilenceRunRequest,
+      ): Promise<RunReport> {
+        this.requests.push(request);
+        return this.runReport('completed', { backupId: 'backup-scope' });
       }
     }
     const bridge = new RecordingBridge({ instant: true });
@@ -213,15 +275,14 @@ describe('Silences flow', () => {
       expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
     );
     await user.click(screen.getByRole('button', { name: 'Validate sections' }));
-    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await screen.findByRole('heading', { name: /Silences/ });
     await screen.findByText(/will be removed/);
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 });
-    expect(bridge.cuts).toHaveLength(1);
-    expect(bridge.cuts[0].length).toBeGreaterThan(0);
+    expect(bridge.requests).toHaveLength(1);
+    expect(bridge.requests[0].scope).toBe('inout');
+    expect(bridge.requests[0].trackModes.length).toBeGreaterThan(0);
     expect(bridge.analyses[0].length).toBeGreaterThan(0);
-    expect(bridge.cuts[0][0].startMs).toBe(bridge.analyses[0][0].startMs + 5_000);
-    expect(bridge.cuts[0][0].endMs).toBe(bridge.analyses[0][0].endMs + 5_000);
   }, 15_000);
 
   it('clears the result and keeps Cut disabled when analysis fails', async () => {
@@ -346,31 +407,189 @@ describe('Silences apply results', () => {
     setBridge(null);
   });
 
-  it('reports a partial application and restores the backup', async () => {
-    class PartialBridge extends MockBridge {
+  it('stops during cutting, restores the backup automatically and reports it', async () => {
+    class CancelDuringCutBridge extends MockBridge {
       restored: string[] = [];
-      override async cutApply(
-        _backupId: string,
-        ranges: Range[],
-      ): Promise<{ applied: number; elapsedMs: number }> {
-        return { applied: Math.max(0, ranges.length - 1), elapsedMs: 10 };
+      override async silenceRun(
+        jobId: string,
+        _request: SilenceRunRequest,
+        handlers: { onProgress: (progress: { jobId: string; stage: string; percent: number; backupId?: string | null }) => void },
+      ): Promise<RunReport> {
+        handlers.onProgress({ jobId, stage: 'backed_up', percent: 49, backupId: 'backup-cut' });
+        handlers.onProgress({ jobId, stage: 'cutting', percent: 55, backupId: 'backup-cut' });
+        return this.runReport('cancelled', {
+          backupId: 'backup-cut',
+          restoreOffered: true,
+          batchesApplied: 1,
+        });
       }
       override async restore(backupId: string): Promise<void> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
     }
-    const bridge = new PartialBridge({ instant: true });
+    const bridge = new CancelDuringCutBridge({ instant: true });
     setBridge(bridge);
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     await user.click(screen.getByRole('button', { name: 'Validate sections' }));
-    await screen.findByRole('heading', { name: 'Silences · Settings' });
+    await screen.findByRole('heading', { name: /Silences/ });
     await screen.findByText(/will be removed/);
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     expect(
-      await screen.findByText(/applied \d+ of \d+ cuts/, {}, { timeout: 4000 }),
+      await screen.findByText(/Cancelled during cutting: the backup was restored/, {}, { timeout: 4000 }),
     ).toBeInTheDocument();
-    expect(bridge.restored).toHaveLength(1);
+    expect(bridge.restored).toEqual(['backup-cut']);
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Cutting silences' })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole('heading', { name: 'Finished' })).not.toBeInTheDocument();
+  }, 15_000);
+
+  it('asks before cutting a sequence used in other sequences and allows continuing', async () => {
+    class UsageBridge extends MockBridge {
+      runs = 0;
+      override async sequenceUsage(): Promise<SequenceUsage> {
+        return { containingCount: 2, scannedCount: 7, capped: true, elapsedMs: 2 };
+      }
+      override async silenceRun(
+        _jobId: string,
+        _request: SilenceRunRequest,
+      ): Promise<RunReport> {
+        this.runs += 1;
+        return this.runReport('completed', { backupId: 'backup-usage' });
+      }
+    }
+    const bridge = new UsageBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(await screen.findByText('Timeline used elsewhere')).toBeInTheDocument();
+    expect(
+      screen.getByText('Used in at least 2 other timelines; their clips keep the old length.'),
+    ).toBeInTheDocument();
+    expect(bridge.runs).toBe(0);
+    await user.click(screen.getByRole('button', { name: 'Cut anyway' }));
+    expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
+    expect(bridge.runs).toBe(1);
+  }, 15_000);
+
+  it('shows the memory warning before Cut and allows continuing', async () => {
+    localStorage.setItem('svaraflow.mock-memory-warning', '1');
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(await screen.findByText('Memory warning')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Premiere is using 12\.0 GB\. This run may need about 2\.5 GB more\. Save and restart Premiere first, or continue\./),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Continue' }));
+    expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
+  }, 15_000);
+
+  it('disables Cut with a clear message when QE is missing but keeps restore available', async () => {
+    class NoQeBridge extends MockBridge {
+      override async hostConnection() {
+        return {
+          connected: true,
+          host: {
+            id: 'premiere' as const,
+            name: 'Adobe Premiere Pro',
+            version: '26.5.2',
+            status: 'ready' as const,
+            note: '',
+          },
+          capabilities: { qe: false, razor: false, addTransition: false, hostRender: true },
+        };
+      }
+    }
+    setBridge(new NoQeBridge({ instant: true }));
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    expect(screen.getByRole('button', { name: 'Cut silences' })).toBeDisabled();
+    expect(
+      screen.getAllByText(/does not expose Quick Edit\. Cutting is disabled; reading and restore still work\./).length,
+    ).toBeGreaterThan(0);
+  });
+
+  it('restores the backup automatically when the bridge returns after a lost bridge', async () => {
+    class LostBridge extends MockBridge {
+      restoreCalls = 0;
+      override async silenceRun(
+        jobId: string,
+        _request: SilenceRunRequest,
+        handlers: { onProgress: (progress: { jobId: string; stage: string; percent: number; backupId?: string | null }) => void },
+      ): Promise<RunReport> {
+        handlers.onProgress({ jobId, stage: 'backed_up', percent: 49, backupId: 'backup-lost' });
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        throw Object.assign(new Error('bridge lost'), { code: 'host_disconnected' });
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restoreCalls += 1;
+        if (this.restoreCalls === 1) {
+          throw Object.assign(new Error('still disconnected'), { code: 'host_disconnected' });
+        }
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new LostBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    await waitFor(() => expect(bridge.restoreCalls).toBeGreaterThanOrEqual(1));
+    await waitFor(
+      () => expect(bridge.restoreCalls).toBeGreaterThanOrEqual(2),
+      { timeout: 5000 },
+    );
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Cutting silences' })).not.toBeInTheDocument(),
+    );
+    expect(localStorage.getItem('svaraflow.pending-restore')).toBeNull();
+  }, 15_000);
+
+  it('waits on a host timeout with a clear dialog message and Retry or Cancel', async () => {
+    class TimeoutBridge extends MockBridge {
+      attempts = 0;
+      override async silenceRun(): Promise<RunReport> {
+        this.attempts += 1;
+        if (this.attempts === 1) {
+          return this.runReport('timedOut', {
+            errorCode: 'host_timeout',
+            errorMessage: 'timed out',
+            backupId: 'backup-timeout',
+            restoreOffered: true,
+          });
+        }
+        return this.runReport('completed', { backupId: 'backup-timeout-2' });
+      }
+    }
+    const bridge = new TimeoutBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(
+      await screen.findByText(/Premiere is waiting on a dialog\. Close it to continue\./),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
+    expect(bridge.attempts).toBe(2);
   }, 15_000);
 });

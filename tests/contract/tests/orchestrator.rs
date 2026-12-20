@@ -7,14 +7,16 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use core_host::{
-    execute_silence_run, ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse,
-    AudioTrack, BackupInfo, BatchCounts, BatchReport, CancelToken, CaptionPlan, ClipsReadRequest,
-    ClipsReadResponse, CutBatchRequest, CutOperation, Error, HostAdapter, MarkerDelete, MarkerInfo,
-    MarkerMove, MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler,
-    NoopCallbacks, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
-    RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection,
-    SequenceInfo, Tick, TickRange, TrackModeChoice, TransitionInfo, TransitionsApplyRequest,
-    VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
+    execute_restore, execute_silence_run, ApplyReport, AudioMap, AudioRenderRequest,
+    AudioRenderResponse, AudioTrack, BackupInfo, BatchCounts, BatchReport, CancelToken,
+    CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation, Error,
+    HostAdapter, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, MemoryChoice,
+    MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks, RestoreBatchRequest,
+    RestorePrepareRequest, RestorePrepareResponse, RestoreRequest, RunCallbacks, RunProgress,
+    RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection, SequenceInfo,
+    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind, TrackModeChoice,
+    TrackRef, TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
+    TransitionsReadResponse, VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
 };
 
 fn frames(count: u64) -> Tick {
@@ -66,6 +68,9 @@ struct FakeState {
     cut_calls: Vec<CutBatchRequest>,
     backup_calls: u32,
     render_calls: u32,
+    backup_clips: Vec<core_host::ClipInfo>,
+    backup_markers: Vec<MarkerInfo>,
+    backup_transitions: Vec<TransitionInfo>,
 }
 
 struct FakeHost {
@@ -194,6 +199,9 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             cut_calls: Vec::new(),
             backup_calls: 0,
             render_calls: 0,
+            backup_clips: Vec::new(),
+            backup_markers: Vec::new(),
+            backup_transitions: Vec::new(),
         }),
         fail_backup: AtomicBool::new(false),
         timeout_batch: Mutex::new(None),
@@ -301,6 +309,9 @@ impl HostAdapter for FakeHost {
                 message: "backup could not be created".to_string(),
             });
         }
+        state.backup_clips = state.clips.clone();
+        state.backup_markers = state.markers.clone();
+        state.backup_transitions = state.transitions.clone();
         Ok(BackupInfo {
             backup_id: "backup-1".to_string(),
             sequence_name: "Test sequence backup".to_string(),
@@ -342,6 +353,25 @@ impl HostAdapter for FakeHost {
             }
             apply_fake_operation(&mut state.clips, operation);
         }
+        let mut transitions_readback = Vec::new();
+        if !request.transition_remove.is_empty() || !request.transition_add.is_empty() {
+            for remove in &request.transition_remove {
+                if let Some(position) = state.transitions.iter().position(|item| item == remove) {
+                    state.transitions.remove(position);
+                    counts.transitions_removed += 1;
+                }
+            }
+            for add in &request.transition_add {
+                state.transitions.push(TransitionInfo {
+                    track: add.track,
+                    name: add.name.clone(),
+                    start: add.start,
+                    end: add.end,
+                });
+                counts.transitions_added += 1;
+            }
+            transitions_readback = state.transitions.clone();
+        }
         if request.last_batch && self.corrupt_after_cut.load(Ordering::SeqCst) {
             if let Some(first) = state.clips.first_mut() {
                 first.name = "corrupted".to_string();
@@ -353,7 +383,7 @@ impl HostAdapter for FakeHost {
             applied: request.operations.len() as u64,
             counts,
             elapsed_ms: 1,
-            transitions: Vec::new(),
+            transitions: transitions_readback,
         })
     }
 
@@ -361,24 +391,56 @@ impl HostAdapter for FakeHost {
         &self,
         request: &RestorePrepareRequest,
     ) -> core_host::Result<RestorePrepareResponse> {
+        let state = self.state.lock().unwrap();
+        let mut tracks = Vec::new();
+        let mut locked = Vec::new();
+        for (index, track) in self.sequence.video_tracks.iter().enumerate() {
+            let reference = TrackRef {
+                kind: TrackKind::Video,
+                index: index as u32,
+            };
+            tracks.push(reference);
+            if track.locked {
+                locked.push(reference);
+            }
+        }
+        for (index, track) in self.sequence.tracks.iter().enumerate() {
+            let reference = TrackRef {
+                kind: TrackKind::Audio,
+                index: index as u32,
+            };
+            tracks.push(reference);
+            if track.locked {
+                locked.push(reference);
+            }
+        }
         Ok(RestorePrepareResponse {
             request_id: request.request_id.clone(),
             batch_index: request.batch_index,
             applied: 0,
             counts: BatchCounts::default(),
-            clips: Vec::new(),
-            transitions: Vec::new(),
-            markers: Vec::new(),
+            clips: state.backup_clips.clone(),
+            transitions: state.backup_transitions.clone(),
+            markers: state.backup_markers.clone(),
+            tracks,
+            locked,
             elapsed_ms: 1,
         })
     }
 
     async fn restore_batch(&self, request: &RestoreBatchRequest) -> core_host::Result<BatchReport> {
+        let mut state = self.state.lock().unwrap();
+        state.clips = state.backup_clips.clone();
+        state.transitions.clear();
+        let cloned = state.clips.len() as u64;
         Ok(BatchReport {
             request_id: request.request_id.clone(),
             batch_index: request.batch_index,
-            applied: 0,
-            counts: BatchCounts::default(),
+            applied: cloned,
+            counts: BatchCounts {
+                cloned,
+                ..BatchCounts::default()
+            },
             elapsed_ms: 1,
             transitions: Vec::new(),
         })
@@ -419,6 +481,31 @@ impl HostAdapter for FakeHost {
         })
     }
 
+    async fn transitions_read(
+        &self,
+        request: &TransitionsReadRequest,
+    ) -> core_host::Result<TransitionsReadResponse> {
+        let state = self.state.lock().unwrap();
+        Ok(TransitionsReadResponse {
+            request_id: request.request_id.clone(),
+            transitions: state.transitions.clone(),
+            elapsed_ms: 1,
+        })
+    }
+
+    async fn sequence_usage(
+        &self,
+        request: &SequenceUsageRequest,
+    ) -> core_host::Result<SequenceUsageResponse> {
+        Ok(SequenceUsageResponse {
+            request_id: request.request_id.clone(),
+            containing_count: 0,
+            scanned_count: 0,
+            capped: false,
+            elapsed_ms: 1,
+        })
+    }
+
     async fn markers_apply(&self, request: &MarkersApplyRequest) -> core_host::Result<BatchReport> {
         let mut state = self.state.lock().unwrap();
         for delete in &request.deletes {
@@ -437,10 +524,13 @@ impl HostAdapter for FakeHost {
                 marker.start = marker_move.to;
             }
         }
+        for marker in &request.adds {
+            state.markers.push(marker.clone());
+        }
         Ok(BatchReport {
             request_id: request.request_id.clone(),
             batch_index: request.batch_index,
-            applied: (request.moves.len() + request.deletes.len()) as u64,
+            applied: (request.moves.len() + request.deletes.len() + request.adds.len()) as u64,
             counts: BatchCounts {
                 markers_moved: request.moves.len() as u64,
                 markers_deleted: request.deletes.len() as u64,
@@ -546,6 +636,7 @@ struct RecordingCallbacks {
     low_choice: MemoryChoice,
     low_calls: AtomicU32,
     cancel_on_progress: Mutex<Option<(CancelToken, u32)>>,
+    cancel_on_last_batch: Mutex<Option<CancelToken>>,
 }
 
 impl RecordingCallbacks {
@@ -555,6 +646,7 @@ impl RecordingCallbacks {
             low_choice: choice,
             low_calls: AtomicU32::new(0),
             cancel_on_progress: Mutex::new(None),
+            cancel_on_last_batch: Mutex::new(None),
         }
     }
 }
@@ -566,6 +658,14 @@ impl RunCallbacks for RecordingCallbacks {
             if let Some((token, batch_index)) = self.cancel_on_progress.lock().unwrap().clone() {
                 if progress.batch_index == Some(batch_index) {
                     token.cancel();
+                }
+            }
+            if let Some(token) = self.cancel_on_last_batch.lock().unwrap().clone() {
+                if let Some(message) = progress.message.as_deref() {
+                    let parts: Vec<&str> = message.split_whitespace().collect();
+                    if parts.len() == 5 && parts[0] == "Cutting" && parts[2] == parts[4] {
+                        token.cancel();
+                    }
                 }
             }
         }
@@ -806,6 +906,82 @@ async fn cancel_between_batches_stops_before_the_next_batch() {
     assert_eq!(report2.batches_applied, 0);
     assert!(!report2.restore_offered);
     assert!(host2.state.lock().unwrap().cut_calls.is_empty());
+
+    // Cancel during the last batch still stops after that batch and offers restore.
+    let host3 = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks3 = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time3 = runtime(
+        callbacks3.clone(),
+        ScriptedSampler::new(Vec::new(), normal_sample()),
+    );
+    *callbacks3.cancel_on_last_batch.lock().unwrap() = Some(run_time3.cancel.clone());
+    let report3 = execute_silence_run(&host3, &request(dir.path()), &run_time3)
+        .await
+        .expect("run");
+    assert_eq!(report3.status, RunStatus::Cancelled);
+    assert_eq!(report3.error_code.as_deref(), Some("cancelled"));
+    assert_eq!(report3.batches_applied, report3.batches_total);
+    assert!(report3.restore_offered);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_after_cut_verifies_clips_markers_and_transitions() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), true);
+    let before_clips = host.state.lock().unwrap().clips.clone();
+    let before_markers = host.state.lock().unwrap().markers.clone();
+    let before_transitions = host.state.lock().unwrap().transitions.clone();
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(run.status, RunStatus::Completed);
+    assert_ne!(host.state.lock().unwrap().clips, before_clips);
+
+    let restore = execute_restore(
+        &host,
+        &RestoreRequest {
+            sequence_id: "seq-1".to_string(),
+            sequence_name: "Test sequence".to_string(),
+            backup_name: "backup-1".to_string(),
+        },
+    )
+    .await
+    .expect("restore");
+    assert_eq!(restore.status, "completed", "report: {restore:?}");
+    assert_eq!(restore.error_code, None);
+    assert_eq!(restore.cleared, 0);
+    assert_eq!(restore.cloned, before_clips.len() as u64);
+    assert_eq!(restore.expected_clips, before_clips.len());
+    assert!(restore.verification.passed);
+    assert_eq!(restore.verification.difference_count, 0);
+    assert!(restore.markers_match);
+    assert!(restore.transitions_match);
+    assert_eq!(restore.transitions_expected, before_transitions.len());
+    assert!(restore.transitions_report.is_some());
+    assert!(restore.markers_report.is_some());
+    let phase_names: Vec<&str> = restore
+        .phases
+        .iter()
+        .map(|phase| phase.phase.as_str())
+        .collect();
+    for expected in [
+        "prepare",
+        "restoreClips",
+        "restoreTransitions",
+        "restoreMarkers",
+        "readBackVerify",
+        "report",
+    ] {
+        assert!(phase_names.contains(&expected), "missing phase {expected}");
+    }
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.clips, before_clips);
+    assert_eq!(state.markers, before_markers);
+    assert_eq!(state.transitions, before_transitions);
 }
 
 #[tokio::test(flavor = "multi_thread")]
