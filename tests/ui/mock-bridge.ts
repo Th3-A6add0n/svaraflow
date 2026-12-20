@@ -1007,6 +1007,9 @@ export class MockBridge implements Bridge {
   }
 
   async restore(backupId: string): Promise<void> {
+    if (mockFlag('bridge-lost')) {
+      throw Object.assign(new Error('bridge still lost'), { code: 'host_disconnected' });
+    }
     const runs = readJson<RunRecord[]>('svaraflow.runs', []);
     writeJson(
       'svaraflow.runs',
