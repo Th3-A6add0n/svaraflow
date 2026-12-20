@@ -335,6 +335,84 @@ export interface RunRecord {
   restoreAvailable: boolean;
 }
 
+export type RunStatus =
+  | 'completed'
+  | 'noChanges'
+  | 'cancelled'
+  | 'failed'
+  | 'timedOut'
+  | 'memoryStopped';
+
+export interface SilenceRunRequest {
+  scope: ScopeMode;
+  trackModes: Array<{ trackId: string; mode: 'analyse' | 'follow' | 'untouched' }>;
+  settings: SilenceSettings;
+  batchOperationLimit?: number;
+}
+
+export interface RunProgressInfo {
+  jobId: string;
+  stage: string;
+  percent: number;
+  message?: string | null;
+  batchIndex?: number | null;
+  backupId?: string | null;
+}
+
+export interface MemoryPrompt {
+  sample: { totalMb: number; availableMb: number; premiereRssMb?: number | null };
+  nextBatchIndex: number;
+  message: string;
+}
+
+export interface MemoryCheck {
+  warningNeeded: boolean;
+  premiereRssMb?: number | null;
+  projectedGrowthMb: number;
+  totalMb: number;
+  availableMb: number;
+}
+
+export interface SequenceUsage {
+  containingCount: number;
+  scannedCount: number;
+  capped: boolean;
+  elapsedMs: number;
+}
+
+export interface RunReport {
+  runId: string;
+  status: RunStatus;
+  errorCode?: string;
+  errorMessage?: string;
+  sequenceId: string;
+  sequenceName: string;
+  backupId?: string;
+  backupSequenceName?: string;
+  restoreOffered: boolean;
+  ranges: Array<{ start: string; end: string }>;
+  savedMs: number;
+  detectedDb: number;
+  thresholdFallback: boolean;
+  decodeSource: string;
+  operations: number;
+  batchesTotal: number;
+  batchesApplied: number;
+  batchReports: unknown[];
+  transitionsReport?: unknown;
+  markersReport?: unknown;
+  expectedClips: number;
+  verification?: unknown;
+  markersMatch?: boolean;
+  transitionsMatch?: boolean;
+  phases: Array<{ phase: string; elapsedMs: number }>;
+  memorySamples: unknown[];
+  memoryPrompts: number;
+  mbPerCut: number;
+  mbPerCutSource: string;
+  wallMs: number;
+}
+
 export interface ProgressInfo {
   stage: string;
   percent: number;

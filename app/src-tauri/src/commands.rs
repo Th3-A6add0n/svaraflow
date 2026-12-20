@@ -42,6 +42,14 @@ pub struct AppState {
     pub demo: Option<Arc<crate::demo::DemoHost>>,
     /// Folder for rendered playback WAV files.
     pub playback_dir: PathBuf,
+    /// Persistent run history and crash-recovery journal.
+    pub runs: crate::runs::RunStore,
+    /// Work folder for host-render fallback WAV files.
+    pub run_work_dir: PathBuf,
+    /// Cancellation tokens for active silence runs, keyed by job id.
+    pub run_jobs: Mutex<HashMap<String, core_host::CancelToken>>,
+    /// Pending low-memory choice senders keyed by job id.
+    pub run_prompts: Mutex<HashMap<String, std::sync::mpsc::Sender<core_host::MemoryChoice>>>,
 }
 
 /// A structured error the UI can show without exposing internals.

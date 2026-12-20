@@ -17,6 +17,7 @@ mod memory;
 mod orchestrator;
 mod planner;
 mod protocol;
+mod restore;
 mod security;
 mod server;
 
@@ -50,13 +51,16 @@ pub use protocol::{
     ClipInfo, ClipSpec, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
     Envelope, ErrorPayload, Hello, HelloInfo, HostCapabilities, HostError, MarkerDelete,
     MarkerInfo, MarkerMove, MarkersApplyRequest, ProgressEvent, Range, RestoreBatchRequest,
-    RestorePrepareRequest, RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo, Tick,
-    TickRange, TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo,
-    TransitionReAdd, TransitionsApplyRequest, VideoTrack, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE,
-    CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY, MESSAGE_TYPES,
-    PROGRESS, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET,
-    SEQUENCE_GET, TICKS_PER_MS, TICKS_PER_SECOND, TRANSITIONS_APPLY,
+    RestorePrepareRequest, RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo,
+    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackConfig, TrackExpectation,
+    TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd, TransitionsApplyRequest,
+    TransitionsReadRequest, TransitionsReadResponse, VideoTrack, AUDIO_MAP, AUDIO_RENDER,
+    BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY,
+    MESSAGE_TYPES, PROGRESS, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE, RESTORE_BATCH,
+    RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TICKS_PER_MS, TICKS_PER_SECOND,
+    TRANSITIONS_APPLY, TRANSITIONS_READ,
 };
+pub use restore::{execute_restore, RestoreReport, RestoreRequest};
 pub use security::{constant_time_eq, generate_token};
 pub use server::{
     protocol_major, protocol_version, BridgeServer, HANDSHAKE_TIMEOUT, MAX_MESSAGE_BYTES,

@@ -609,23 +609,25 @@ fn existing_gaps_are_preserved_and_cut_gaps_are_closed() {
         .iter()
         .filter(|c| c.track == v(0))
         .collect();
-    // V1 pieces: a[0..10] stays, b[30..50] shifts by 10 -> [20..40],
-    // c[60..70] shifts by 10 -> [50..60], c[80..100] shifts by 20 -> [60..80].
+    // Global ripple: b[30..50] shifts by both removed ranges before 30
+    // (10..30 = 20 frames) -> [10..30]; c[60..70] shifts by 20 -> [40..50];
+    // c[80..100] shifts by 30 -> [50..70].
     assert_eq!(v1.len(), 4);
     let bounds: Vec<(u64, u64)> = v1
         .iter()
         .map(|c| ((c.start.0 / TPF25), (c.end.0 / TPF25)))
         .collect();
-    assert_eq!(bounds, vec![(0, 10), (20, 40), (50, 60), (60, 80)]);
-    // Existing gaps stay: 10..20 (10 frames) and 40..50 (10 frames) = 20 total;
-    // the two pieces of v1-c are contiguous (no cut-created gap).
+    assert_eq!(bounds, vec![(0, 10), (10, 30), (40, 50), (50, 70)]);
+    // The existing gap 50..60 survives as 30..40 (10 frames); gap 20..30 was
+    // inside the removal range so it is removed; the two pieces of v1-c are
+    // contiguous (no cut-created gap).
     let gap_sum = |rows: &[&ClipInfo]| -> u64 {
         rows.windows(2)
             .map(|pair| pair[1].start.0.saturating_sub(pair[0].end.0))
             .sum::<u64>()
             / TPF25
     };
-    assert_eq!(gap_sum(&v1), 20);
+    assert_eq!(gap_sum(&v1), 10);
     assert_eq!(v1[3].start, v1[2].end);
     let a1: Vec<&ClipInfo> = plan
         .expected_clips
@@ -633,7 +635,7 @@ fn existing_gaps_are_preserved_and_cut_gaps_are_closed() {
         .filter(|c| c.track == a(0))
         .collect();
     assert_eq!(a1.len(), 3);
-    // A1 continuous: kept 0..10, 30..70, 80..100 compacted by 10/20 -> 0..10, 10..50, 50..70.
+    // A1 continuous: kept 0..10, 30..70, 80..100 compacted by 20/30 -> 0..10, 10..50, 50..70.
     assert_eq!(
         a1.iter()
             .map(|c| (c.start.0 / TPF25, c.end.0 / TPF25))
@@ -808,6 +810,49 @@ fn three_thousand_ranges_plan_within_200_ms() {
     );
     assert!(elapsed.as_secs_f64() < 1.0);
     let _ = TICKS_PER_SECOND;
+}
+
+#[test]
+fn host_span_difference_keeps_host_split_source_points() {
+    // Premiere native Generator clips (for example Graphic) have a source
+    // span one frame longer than their timeline span. Host razor keeps that
+    // difference on the left piece's out point and counts the right in point
+    // from the original in point; the planner expected list follows it.
+    let mut graphic = clip(v(0), "Graphic", 0, 100, 1_000, TPF25);
+    graphic.out_point = Tick(graphic.out_point.0 + TPF25);
+    let clips = vec![graphic, clip(a(0), "a1", 0, 100, 0, TPF25)];
+    let tracks = vec![
+        config(v(0), "Main", false, TrackMode::Follow),
+        config(a(0), "Dialogue", false, TrackMode::Analyse),
+    ];
+    let plan = plan_cut(&input(
+        clips,
+        tracks,
+        vec![TickRange {
+            start: frames(20, TPF25),
+            end: frames(30, TPF25),
+        }],
+    ))
+    .expect("plan");
+    let pieces: Vec<&ClipInfo> = plan
+        .expected_clips
+        .iter()
+        .filter(|clip| clip.track == v(0))
+        .collect();
+    assert_eq!(pieces.len(), 2);
+    assert_eq!(
+        (pieces[0].start, pieces[0].end),
+        (frames(0, TPF25), frames(20, TPF25))
+    );
+    assert_eq!(pieces[0].in_point, frames(1_000, TPF25));
+    assert_eq!(pieces[0].out_point, frames(1_021, TPF25));
+    assert_eq!(
+        (pieces[1].start, pieces[1].end),
+        (frames(20, TPF25), frames(90, TPF25))
+    );
+    assert_eq!(pieces[1].in_point, frames(1_030, TPF25));
+    assert_eq!(pieces[1].out_point, frames(1_101, TPF25));
+    assert!(verify_clips(&plan.expected_clips, &plan.expected_clips).passed);
 }
 
 #[test]

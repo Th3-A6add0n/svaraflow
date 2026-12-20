@@ -10,9 +10,11 @@ use crate::protocol::{
     ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, BackupInfo, BatchReport,
     CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
     MarkersApplyRequest, Range, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
-    ScopeMode, ScopeSelection, SequenceInfo, TransitionsApplyRequest, AUDIO_MAP, AUDIO_RENDER,
-    BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, MARKERS_APPLY, RESTORE,
-    RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, TRANSITIONS_APPLY,
+    ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse,
+    TransitionsApplyRequest, TransitionsReadRequest, TransitionsReadResponse, AUDIO_MAP,
+    AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, MARKERS_APPLY,
+    RESTORE, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE,
+    TRANSITIONS_APPLY, TRANSITIONS_READ,
 };
 use crate::server::BridgeServer;
 
@@ -61,6 +63,16 @@ pub trait HostAdapter: Send + Sync {
 
     /// Remove misplaced transitions and re-add mapped ones with QE (CEP).
     async fn transitions_apply(&self, request: &TransitionsApplyRequest) -> Result<BatchReport>;
+
+    /// Read the target sequence's transitions before planning (CEP).
+    async fn transitions_read(
+        &self,
+        request: &TransitionsReadRequest,
+    ) -> Result<TransitionsReadResponse>;
+
+    /// Count other sequences that nest this sequence (CEP, capped scan).
+    async fn sequence_usage(&self, request: &SequenceUsageRequest)
+        -> Result<SequenceUsageResponse>;
 
     /// Move or delete sequence markers (UXP).
     async fn markers_apply(&self, request: &MarkersApplyRequest) -> Result<BatchReport>;
@@ -151,6 +163,20 @@ impl HostAdapter for RemoteHost {
 
     async fn transitions_apply(&self, request: &TransitionsApplyRequest) -> Result<BatchReport> {
         self.server.call(TRANSITIONS_APPLY, json!(request)).await
+    }
+
+    async fn transitions_read(
+        &self,
+        request: &TransitionsReadRequest,
+    ) -> Result<TransitionsReadResponse> {
+        self.server.call(TRANSITIONS_READ, json!(request)).await
+    }
+
+    async fn sequence_usage(
+        &self,
+        request: &SequenceUsageRequest,
+    ) -> Result<SequenceUsageResponse> {
+        self.server.call(SEQUENCE_USAGE, json!(request)).await
     }
 
     async fn markers_apply(&self, request: &MarkersApplyRequest) -> Result<BatchReport> {

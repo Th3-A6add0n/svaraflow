@@ -1,0 +1,102 @@
+//! Tests for persisted run history and the crash-recovery journal.
+
+use super::*;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn temp_dir(name: &str) -> PathBuf {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "svaraflow-runs-{name}-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn record(id: &str, backup_id: &str) -> RunRecord {
+    RunRecord {
+        id: id.to_string(),
+        kind: "silence".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        sequence_id: "seq-1".to_string(),
+        backup_id: backup_id.to_string(),
+        backup_name: backup_id.to_string(),
+        at: "2026-12-20T00:00:00Z".to_string(),
+        saved_ms: Some(1200),
+        restore_available: true,
+    }
+}
+
+#[test]
+fn history_and_journal_persist_across_reopen() {
+    let dir = temp_dir("persist");
+    let store = RunStore::open(&dir);
+    store.record(record("run-1", "backup-1"));
+    store.record(record("run-2", "backup-2"));
+    assert_eq!(store.history().len(), 2);
+    assert_eq!(store.history()[0].id, "run-2");
+    store.write_journal(record("journal-1", "backup-journal"));
+    assert_eq!(
+        store.pending().map(|entry| entry.backup_id),
+        Some("backup-journal".to_string())
+    );
+    assert_eq!(
+        store.find("backup-journal").map(|entry| entry.sequence_id),
+        Some("seq-1".to_string())
+    );
+
+    let reopened = RunStore::open(&dir);
+    assert_eq!(reopened.history().len(), 2);
+    assert_eq!(reopened.history()[1].backup_id, "backup-1");
+    assert_eq!(
+        reopened.pending().map(|entry| entry.backup_id),
+        Some("backup-journal".to_string())
+    );
+}
+
+#[test]
+fn restore_marks_history_and_clears_the_matching_journal() {
+    let dir = temp_dir("restore");
+    let store = RunStore::open(&dir);
+    store.record(record("run-1", "backup-1"));
+    store.record(record("run-2", "backup-2"));
+    store.write_journal(record("journal-2", "backup-2"));
+    store.mark_restored("backup-2");
+    assert!(store.pending().is_none());
+    let history = store.history();
+    let first = history
+        .iter()
+        .find(|entry| entry.backup_id == "backup-1")
+        .expect("backup-1");
+    let second = history
+        .iter()
+        .find(|entry| entry.backup_id == "backup-2")
+        .expect("backup-2");
+    assert!(first.restore_available);
+    assert!(!second.restore_available);
+    let reopened = RunStore::open(&dir);
+    assert!(reopened.pending().is_none());
+    assert!(
+        !reopened
+            .history()
+            .iter()
+            .find(|entry| entry.backup_id == "backup-2")
+            .expect("backup-2")
+            .restore_available
+    );
+}
+
+#[test]
+fn clearing_and_dismissing_the_journal_removes_the_file() {
+    let dir = temp_dir("journal");
+    let store = RunStore::open(&dir);
+    store.write_journal(record("journal-1", "backup-1"));
+    assert!(dir.join("run-journal.json").exists());
+    store.clear_journal();
+    assert!(store.pending().is_none());
+    assert!(!dir.join("run-journal.json").exists());
+}

@@ -160,7 +160,9 @@
     "backup.create": true,
     "cut.batch": true,
     "restore.prepare": true,
-    "transitions.apply": true
+    "transitions.apply": true,
+    "transitions.read": true,
+    "sequence.usage": true
   };
   var wavPreset = "";
 

@@ -112,6 +112,22 @@ describe('Tauri command boundary', () => {
     }
   });
 
+  it('filters silence progress and prompt channels by job id and unlistens in finally', () => {
+    const source = readFileSync(BRIDGE, 'utf8');
+    const rust = rustSources()
+      .map((entry) => entry.text)
+      .join('\n');
+    expect(rust).toContain('"silence-progress"');
+    expect(rust).toContain('"silence-prompt"');
+    expect(source).toContain("listen<RunProgressInfo>('silence-progress'");
+    expect(source).toContain("listen<{ jobId: string; prompt: import('./types').MemoryPrompt }>(");
+    const start = source.indexOf("listen<RunProgressInfo>('silence-progress'");
+    const finish = source.indexOf('unlistenProgress?.();', start);
+    expect(finish).toBeGreaterThan(start);
+    expect(source.indexOf('finally', start)).toBeLessThan(finish);
+    expect(source.indexOf('event.payload.jobId !== jobId')).toBeGreaterThan(start);
+  });
+
   it('matches every UI invoke name and camelCase argument to the Rust command', () => {
     const commands = commandNames();
     for (const call of invokes()) {

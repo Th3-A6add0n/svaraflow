@@ -25,3 +25,5 @@ folder and is not on this list, or if a whitelisted file does not point its
 | `app/src-tauri/src/fsutil.rs` | Tests the shared atomic writer, unique temporary names, cleanup after a failed rename and Unix 0600 modes through the private module. |
 | `app/src-tauri/src/lib.rs` | Tests that development-only host wiring (mock installer, demo host) is absent from release builds. |
 | `app/src-tauri/src/commands.rs` | Tests the cached mix path, source metadata invalidation and the waveform peak budget through the private module. |
+| `app/src-tauri/src/host.rs` | Tests the pre-cut memory projection against the 60% host-RAM warning threshold through the private helper. |
+| `app/src-tauri/src/runs.rs` | Tests persistent run history and the crash-recovery run journal through the private store. |

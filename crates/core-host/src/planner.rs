@@ -176,8 +176,17 @@ pub fn sort_clips(clips: &mut [ClipInfo]) {
 fn split_clip(clip: &ClipInfo, at: u64) -> (ClipInfo, ClipInfo) {
     let offset = at.saturating_sub(clip.start.0);
     let left_in = clip.in_point;
-    let left_out = Tick(clip.in_point.0.saturating_add(offset));
-    let right_in = left_out;
+    // Host split semantics: the left out point counts back from the original
+    // out point by the right piece's timeline length; the right in point is
+    // the original in point plus the timeline offset. They only differ when a
+    // host clip's source span differs from its timeline span (for example a
+    // native Graphic).
+    let left_out = Tick(
+        clip.out_point
+            .0
+            .saturating_sub(clip.end.0.saturating_sub(at)),
+    );
+    let right_in = Tick(clip.in_point.0.saturating_add(offset));
     (
         ClipInfo {
             track: clip.track,
@@ -208,13 +217,22 @@ fn piece_from_interval(clip: &ClipInfo, start: u64, end: u64, final_start: u64) 
     let offset = start.saturating_sub(clip.start.0);
     let in_point = Tick(clip.in_point.0.saturating_add(offset));
     let length = end.saturating_sub(start);
+    let out_point = if end == clip.end.0 {
+        clip.out_point
+    } else {
+        Tick(
+            clip.out_point
+                .0
+                .saturating_sub(clip.end.0.saturating_sub(end)),
+        )
+    };
     ClipInfo {
         track: clip.track,
         name: clip.name.clone(),
         start: Tick(final_start),
         end: Tick(final_start.saturating_add(length)),
         in_point,
-        out_point: Tick(in_point.0.saturating_add(length)),
+        out_point,
         speed: clip.speed.clone(),
         enabled: clip.enabled,
         project_item: clip.project_item.clone(),
@@ -245,7 +263,26 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
     let mut kept: Vec<(&ClipInfo, u64, u64)> = Vec::new();
     let mut removed = Vec::new();
     let mut moves = Vec::new();
-    let mut removed_times: Vec<(u64, u64)> = Vec::new();
+    let range_starts: Vec<u64> = ranges.iter().map(|range| range.start.0).collect();
+    let range_ends: Vec<u64> = ranges.iter().map(|range| range.end.0).collect();
+    let mut range_prefix: Vec<u64> = Vec::with_capacity(ranges.len() + 1);
+    range_prefix.push(0);
+    for range in ranges {
+        let last = *range_prefix.last().unwrap_or(&0);
+        range_prefix.push(last + range.end.0.saturating_sub(range.start.0));
+    }
+    let removed_before_at = |at: u64| -> u64 {
+        let count = range_starts.partition_point(|start| *start < at);
+        if count == 0 {
+            return 0;
+        }
+        let index = count - 1;
+        let full = range_prefix[index];
+        let partial = range_ends[index]
+            .min(at)
+            .saturating_sub(range_starts[index]);
+        full.saturating_add(partial)
+    };
     for clip in sorted_clips {
         let start = clip.start.0;
         let end = clip.end.0;
@@ -270,36 +307,39 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
             }
             let offset = cut_start - start;
             let in_point = Tick(clip.in_point.0.saturating_add(offset));
+            let removed_out = if cut_end == clip.end.0 {
+                clip.out_point
+            } else {
+                Tick(
+                    clip.out_point
+                        .0
+                        .saturating_sub(clip.end.0.saturating_sub(cut_end)),
+                )
+            };
             removed.push(ClipInfo {
                 track: clip.track,
                 name: clip.name.clone(),
                 start: Tick(cut_start),
                 end: Tick(cut_end),
                 in_point,
-                out_point: Tick(in_point.0.saturating_add(cut_end - cut_start)),
+                out_point: removed_out,
                 speed: clip.speed.clone(),
                 enabled: clip.enabled,
                 project_item: clip.project_item.clone(),
             });
-            removed_times.push((cut_start, cut_end));
             cursor = cut_end;
         }
         if cursor < end {
             kept.push((clip, cursor, end));
         }
     }
-    removed_times.sort();
     kept.sort_by_key(|(_, start, end)| (*start, *end));
     let mut kept_final = Vec::with_capacity(kept.len());
-    let mut removed_cursor = 0_usize;
-    let mut removed_accumulated = 0_u64;
     for (clip, start, end) in kept {
-        while removed_cursor < removed_times.len() && removed_times[removed_cursor].0 < start {
-            let (removed_start, removed_end) = removed_times[removed_cursor];
-            removed_accumulated += removed_end - removed_start;
-            removed_cursor += 1;
-        }
-        let final_start = start.saturating_sub(removed_accumulated);
+        // Ripple edit: every kept piece maps through the whole timeline's
+        // removed time before its start, so Follow tracks keep the same cut
+        // times as Analyse tracks even where a range falls in a track gap.
+        let final_start = start.saturating_sub(removed_before_at(start));
         let piece = piece_from_interval(clip, start, end, final_start);
         if final_start != start {
             let delta = final_start as i128 - start as i128;
@@ -674,9 +714,27 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         .collect();
     sort_clips(&mut expected_from_simulation);
     if expected_from_simulation != expected_clips {
-        return Err(Error::Plan(
-            "planner simulation disagrees with the expected clip list".to_string(),
-        ));
+        let first = expected_clips
+            .iter()
+            .zip(expected_from_simulation.iter())
+            .position(|(left, right)| left != right);
+        let detail = first
+            .map(|index| {
+                format!(
+                    " at {index}: expected {:?} got {:?}",
+                    expected_clips[index], expected_from_simulation[index]
+                )
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    " (lengths {} vs {})",
+                    expected_clips.len(),
+                    expected_from_simulation.len()
+                )
+            });
+        return Err(Error::Plan(format!(
+            "planner simulation disagrees with the expected clip list{detail}"
+        )));
     }
 
     // Transitions.

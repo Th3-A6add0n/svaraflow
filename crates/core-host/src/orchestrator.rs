@@ -23,7 +23,7 @@ use crate::planner::{plan_cut, verify_clips, ClipVerification, CutPlanInput, Sco
 use crate::protocol::{
     AudioRenderRequest, ClipInfo, ClipsReadRequest, CutBatchRequest, MarkerInfo,
     MarkersApplyRequest, ScopeMode, Tick, TickRange, TrackConfig, TrackKind, TrackMode, TrackRef,
-    TransitionInfo, TransitionsApplyRequest,
+    TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
 };
 
 static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -94,6 +94,10 @@ pub struct RunProgress {
     /// Optional batch index while cutting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub batch_index: Option<u32>,
+    /// Backup id once the backup sequence exists; lets callers journal a run
+    /// before the first cut batch starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_id: Option<String>,
 }
 
 /// UI callbacks used by run orchestration.
@@ -432,6 +436,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             percent: 2,
             message: Some("Reading the sequence and audio map".to_string()),
             batch_index: None,
+            backup_id: None,
         })
         .await;
     let sequence = host.sequence_get().await?;
@@ -521,6 +526,26 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let mut used_host_render = false;
     let ranges_count = selection.ranges.len().max(1);
     for (range_index, range) in selection.ranges.iter().enumerate() {
+        if runtime.cancel.is_cancelled() {
+            phases.push(PhaseTiming {
+                phase: "analysis".to_string(),
+                elapsed_ms: elapsed_ms(analysis_started),
+            });
+            phases.push(PhaseTiming {
+                phase: "report".to_string(),
+                elapsed_ms: elapsed_ms(started),
+            });
+            report.phases = phases;
+            report.wall_ms = elapsed_ms(started);
+            return Ok(failure_report(
+                report,
+                RunStatus::Cancelled,
+                "cancelled",
+                "the run was cancelled before cutting",
+                false,
+            )
+            .await);
+        }
         let percent = 10 + ((range_index * 35) / ranges_count) as u8;
         runtime
             .callbacks
@@ -533,6 +558,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     selection.ranges.len()
                 )),
                 batch_index: None,
+                backup_id: None,
             })
             .await;
         let audio_range = core_audio::Range {
@@ -650,17 +676,40 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             tracks: tracks.clone(),
         })
         .await?;
+    let initial_transitions = host
+        .transitions_read(&TransitionsReadRequest {
+            request_id: format!("{run_id}-transitions-read"),
+            sequence_id: sequence.id.clone(),
+            sequence_name: sequence.name.clone(),
+        })
+        .await?;
     phases.push(PhaseTiming {
         phase: "initialRead".to_string(),
         elapsed_ms: elapsed_ms(read_started),
     });
+    if runtime.cancel.is_cancelled() {
+        phases.push(PhaseTiming {
+            phase: "report".to_string(),
+            elapsed_ms: elapsed_ms(started),
+        });
+        report.phases = phases;
+        report.wall_ms = elapsed_ms(started);
+        return Ok(failure_report(
+            report,
+            RunStatus::Cancelled,
+            "cancelled",
+            "the run was cancelled before cutting",
+            false,
+        )
+        .await);
+    }
 
     let plan = plan_cut(&CutPlanInput {
         sequence_id: sequence.id.clone(),
         ticks_per_frame,
         clips: initial.clips.clone(),
         tracks: configs,
-        transitions: initial.transitions.clone(),
+        transitions: initial_transitions.transitions.clone(),
         markers: initial.markers.clone(),
         removals,
         scope: ScopeLimit {
@@ -689,6 +738,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 percent: 100,
                 message: Some("No removable ranges were found".to_string()),
                 batch_index: None,
+                backup_id: None,
             })
             .await;
         return Ok(report);
@@ -703,6 +753,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             percent: 48,
             message: Some("Creating the backup sequence".to_string()),
             batch_index: None,
+            backup_id: None,
         })
         .await;
     let backup = match host.backup_create().await {
@@ -730,6 +781,16 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         phase: "backup".to_string(),
         elapsed_ms: elapsed_ms(backup_started),
     });
+    runtime
+        .callbacks
+        .on_progress(RunProgress {
+            stage: "backed_up".to_string(),
+            percent: 49,
+            message: Some("Backup sequence created".to_string()),
+            batch_index: None,
+            backup_id: Some(backup.backup_id.clone()),
+        })
+        .await;
 
     // Step 4: planned batches with cancel and memory checks between batches.
     let cut_started = Instant::now();
@@ -738,6 +799,9 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let mut last_sample = initial_sample;
     let mut stop_status: Option<(RunStatus, String, String, bool)> = None;
     let total_batches = plan.batches.len();
+    let inline_transition_plan =
+        !plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty();
+    let mut inline_transitions: Option<crate::protocol::BatchReport> = None;
     for batch in &plan.batches {
         if runtime.cancel.is_cancelled() {
             stop_status = Some((
@@ -778,8 +842,10 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     total_batches
                 )),
                 batch_index: Some(batch.index),
+                backup_id: Some(backup.backup_id.clone()),
             })
             .await;
+        let is_last_batch = batch.index as usize + 1 == total_batches;
         let cut_request = CutBatchRequest {
             request_id: run_id.clone(),
             batch_index: batch.index,
@@ -788,10 +854,23 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             sequence_name: sequence.name.clone(),
             operations: batch.operations.clone(),
             expected_before: batch.expected_before.clone(),
-            last_batch: batch.index as usize + 1 == total_batches,
+            transition_remove: if is_last_batch && inline_transition_plan {
+                plan.transitions.remove.clone()
+            } else {
+                Vec::new()
+            },
+            transition_add: if is_last_batch && inline_transition_plan {
+                plan.transitions.add.clone()
+            } else {
+                Vec::new()
+            },
+            last_batch: is_last_batch,
         };
         match host.cut_batch(&cut_request).await {
             Ok(batch_report) => {
+                if is_last_batch && inline_transition_plan {
+                    inline_transitions = Some(batch_report.clone());
+                }
                 report.batch_reports.push(batch_report);
                 report.batches_applied += 1;
                 let sample = runtime.sampler.sample();
@@ -821,6 +900,14 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         phase: "cut".to_string(),
         elapsed_ms: elapsed_ms(cut_started),
     });
+    if stop_status.is_none() && runtime.cancel.is_cancelled() {
+        stop_status = Some((
+            RunStatus::Cancelled,
+            "cancelled".to_string(),
+            "the run was cancelled after the last cut batch".to_string(),
+            report.batches_applied > 0,
+        ));
+    }
     if let Some((status, code, message, restore)) = stop_status {
         phases.push(PhaseTiming {
             phase: "report".to_string(),
@@ -831,9 +918,43 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         return Ok(failure_report(report, status, &code, message, restore).await);
     }
 
-    // Transitions and markers steps.
+    // Transitions and markers steps. The final cut batch applies transitions
+    // in the same host eval when present, so the executor does not pay a
+    // second CEP round trip after the cut.
     let mut transitions_report: Option<crate::protocol::BatchReport> = None;
-    if !plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty() {
+    if inline_transition_plan {
+        runtime
+            .callbacks
+            .on_progress(RunProgress {
+                stage: "transitions".to_string(),
+                percent: 88,
+                message: Some("Restoring transitions".to_string()),
+                batch_index: None,
+                backup_id: Some(backup.backup_id.clone()),
+            })
+            .await;
+        transitions_report = inline_transitions.map(|mut item| {
+            item.applied = item.counts.transitions_removed + item.counts.transitions_added;
+            item
+        });
+        if let Some(report_ref) = transitions_report.as_ref() {
+            report.transitions_report = Some(report_ref.clone());
+        }
+        phases.push(PhaseTiming {
+            phase: "transitions".to_string(),
+            elapsed_ms: 0,
+        });
+    } else if !plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty() {
+        runtime
+            .callbacks
+            .on_progress(RunProgress {
+                stage: "transitions".to_string(),
+                percent: 88,
+                message: Some("Restoring transitions".to_string()),
+                batch_index: None,
+                backup_id: Some(backup.backup_id.clone()),
+            })
+            .await;
         let transitions_started = Instant::now();
         let result = host
             .transitions_apply(&TransitionsApplyRequest {
@@ -882,6 +1003,16 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         }
     }
     if !plan.markers.moves.is_empty() || !plan.markers.deletes.is_empty() {
+        runtime
+            .callbacks
+            .on_progress(RunProgress {
+                stage: "markers".to_string(),
+                percent: 92,
+                message: Some("Moving sequence markers".to_string()),
+                batch_index: None,
+                backup_id: Some(backup.backup_id.clone()),
+            })
+            .await;
         let markers_started = Instant::now();
         let result = host
             .markers_apply(&MarkersApplyRequest {
@@ -891,6 +1022,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 sequence_name: sequence.name.clone(),
                 moves: plan.markers.moves.clone(),
                 deletes: plan.markers.deletes.clone(),
+                adds: Vec::new(),
                 last_batch: true,
             })
             .await;
@@ -931,6 +1063,16 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     }
 
     // Step 5: read back and verify.
+    runtime
+        .callbacks
+        .on_progress(RunProgress {
+            stage: "readBackVerify".to_string(),
+            percent: 96,
+            message: Some("Reading the sequence back".to_string()),
+            batch_index: None,
+            backup_id: Some(backup.backup_id.clone()),
+        })
+        .await;
     let verify_started = Instant::now();
     let readback = match host
         .clips_read(&ClipsReadRequest {
@@ -1036,6 +1178,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 _ => "Run finished with verification differences".to_string(),
             }),
             batch_index: None,
+            backup_id: None,
         })
         .await;
     Ok(report)

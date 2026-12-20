@@ -24,18 +24,23 @@ import type {
   HostConnection,
   InstalledPack,
   JobHandle,
+  MemoryCheck,
   PackManifest,
   PresetBundle,
   PresetDocuments,
   ProgressInfo,
   Range,
   RunRecord,
+  RunProgressInfo,
+  RunReport,
   ScopeMode,
   ScopeSelection,
   SequenceInfo,
+  SequenceUsage,
   Settings,
   SettingsLoad,
   SilenceResult,
+  SilenceRunRequest,
   SilenceSettings,
   Transcript,
   TranscriptList,
@@ -73,6 +78,11 @@ export interface PackDownloadHandlers {
   onProgress: (progress: ProgressInfo) => void;
 }
 
+export interface SilenceRunHandlers {
+  onProgress: (progress: RunProgressInfo) => void;
+  onMemoryPrompt?: (prompt: import('./types').MemoryPrompt) => void;
+}
+
 export interface Bridge {
   settingsLoad(): Promise<SettingsLoad>;
   settingsSave(settings: Settings): Promise<void>;
@@ -88,6 +98,20 @@ export interface Bridge {
   sequenceGet(): Promise<SequenceInfo>;
   scopeGet(mode: ScopeMode): Promise<ScopeSelection>;
   audioMap(trackIds: string[]): Promise<AudioMap>;
+  sequenceUsage(sequenceId: string, sequenceName: string): Promise<SequenceUsage>;
+  silenceMemoryCheck(cuts: number): Promise<MemoryCheck>;
+  silenceRun(
+    jobId: string,
+    request: SilenceRunRequest,
+    handlers: SilenceRunHandlers,
+  ): Promise<RunReport>;
+  cancelSilenceRun(jobId: string): Promise<void>;
+  silenceMemoryChoice(
+    jobId: string,
+    choice: 'continue' | 'stopAndRestore',
+  ): Promise<void>;
+  pendingRestore(): Promise<RunRecord | null>;
+  dismissPendingRestore(): Promise<void>;
 
   waveform(path: string, windowMs: number): Promise<WaveformData>;
   analyzeSilence(path: string, settings: SilenceSettings): Promise<SilenceResult>;
@@ -207,6 +231,65 @@ export class TauriBridge implements Bridge {
 
   async audioMap(trackIds: string[]): Promise<AudioMap> {
     return invoke<AudioMap>('audio_map', { trackIds });
+  }
+
+  async sequenceUsage(
+    sequenceId: string,
+    sequenceName: string,
+  ): Promise<SequenceUsage> {
+    return invoke<SequenceUsage>('sequence_usage', { sequenceId, sequenceName });
+  }
+
+  async silenceMemoryCheck(cuts: number): Promise<MemoryCheck> {
+    return invoke<MemoryCheck>('silence_memory_check', { cuts });
+  }
+
+  async silenceRun(
+    jobId: string,
+    request: SilenceRunRequest,
+    handlers: SilenceRunHandlers,
+  ): Promise<RunReport> {
+    const { listen } = await import('@tauri-apps/api/event');
+    let unlistenProgress: (() => void) | null = null;
+    let unlistenPrompt: (() => void) | null = null;
+    try {
+      unlistenProgress = await listen<RunProgressInfo>('silence-progress', (event) => {
+        if (event.payload.jobId !== jobId) return;
+        handlers.onProgress(event.payload);
+      });
+      if (handlers.onMemoryPrompt) {
+        unlistenPrompt = await listen<{ jobId: string; prompt: import('./types').MemoryPrompt }>(
+          'silence-prompt',
+          (event) => {
+            if (event.payload.jobId !== jobId) return;
+            handlers.onMemoryPrompt?.(event.payload.prompt);
+          },
+        );
+      }
+      return await invoke<RunReport>('silence_run', { jobId, request });
+    } finally {
+      unlistenProgress?.();
+      unlistenPrompt?.();
+    }
+  }
+
+  async cancelSilenceRun(jobId: string): Promise<void> {
+    await invoke('cancel_silence_run', { jobId });
+  }
+
+  async silenceMemoryChoice(
+    jobId: string,
+    choice: 'continue' | 'stopAndRestore',
+  ): Promise<void> {
+    await invoke('silence_memory_choice', { jobId, choice });
+  }
+
+  async pendingRestore(): Promise<RunRecord | null> {
+    return invoke<RunRecord | null>('pending_restore');
+  }
+
+  async dismissPendingRestore(): Promise<void> {
+    await invoke('dismiss_pending_restore');
   }
 
   async waveform(path: string, windowMs: number): Promise<WaveformData> {

@@ -40,12 +40,16 @@ pub const RESTORE_PREPARE: &str = "restore.prepare";
 pub const RESTORE_BATCH: &str = "restore.batch";
 /// `app -> bridge`: remove misplaced transitions and re-add mapped ones with QE (CEP).
 pub const TRANSITIONS_APPLY: &str = "transitions.apply";
+/// `app -> bridge`: read the target sequence's transitions before planning (CEP).
+pub const TRANSITIONS_READ: &str = "transitions.read";
 /// `app -> bridge`: move or delete sequence markers in batches (UXP).
 pub const MARKERS_APPLY: &str = "markers.apply";
 /// `app -> bridge`: read clips, markers and transitions back (UXP).
 pub const CLIPS_READ: &str = "clips.read";
 /// `app -> bridge`: render the sequence audio to a WAV file for the host-render fallback (CEP).
 pub const AUDIO_RENDER: &str = "audio.render";
+/// `app -> bridge`: count other sequences that nest this sequence (CEP; 2 s cap).
+pub const SEQUENCE_USAGE: &str = "sequence.usage";
 /// `app -> bridge`: build the caption sequence.
 pub const CAPTIONS_APPLY: &str = "captions.apply";
 /// `bridge -> app`: one-way progress.
@@ -66,9 +70,11 @@ pub const MESSAGE_TYPES: &[&str] = &[
     RESTORE_PREPARE,
     RESTORE_BATCH,
     TRANSITIONS_APPLY,
+    TRANSITIONS_READ,
     MARKERS_APPLY,
     CLIPS_READ,
     AUDIO_RENDER,
+    SEQUENCE_USAGE,
     CAPTIONS_APPLY,
     PROGRESS,
     ERROR,
@@ -752,6 +758,13 @@ pub struct CutBatchRequest {
     pub operations: Vec<CutOperation>,
     /// Clip state the host checks before applying the operations.
     pub expected_before: Vec<TrackExpectation>,
+    /// Transitions to remove before the final save (applied in the same host
+    /// eval as the last cut batch so the run needs no second CEP round trip).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transition_remove: Vec<TransitionInfo>,
+    /// Transitions to re-add after the final cut operations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transition_add: Vec<TransitionReAdd>,
     /// True for the final batch of the plan.
     pub last_batch: bool,
 }
@@ -827,6 +840,8 @@ pub struct RestorePrepareRequest {
     /// Name of the backup sequence in `SvaraFlow/Backups`.
     pub backup_name: String,
     /// Tracks whose clips are read from the backup and cleared on the working sequence.
+    /// Empty means every video and audio track of the working sequence.
+    #[serde(default)]
     pub tracks: Vec<TrackRef>,
     /// True for the final prepare batch.
     #[serde(default)]
@@ -855,6 +870,12 @@ pub struct RestorePrepareResponse {
     /// Backup sequence markers (sent on the final batch).
     #[serde(default)]
     pub markers: Vec<MarkerInfo>,
+    /// All video and audio tracks of the working sequence.
+    #[serde(default)]
+    pub tracks: Vec<TrackRef>,
+    /// Locked tracks that must not be cleared or cloned.
+    #[serde(default)]
+    pub locked: Vec<TrackRef>,
     /// Host-reported duration in milliseconds.
     pub elapsed_ms: u64,
 }
@@ -898,6 +919,59 @@ pub struct TransitionReAdd {
     pub end: Tick,
     /// Tick where the target clip starts (QE addTransition attaches at its head).
     pub target_start: Tick,
+}
+
+/// `sequence.usage` request (CEP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequenceUsageRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+}
+
+/// `sequence.usage` response (CEP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SequenceUsageResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Other sequences that contain a nest of the target.
+    pub containing_count: u32,
+    /// Sequences scanned before stopping.
+    pub scanned_count: u32,
+    /// True when the 2 s scan cap stopped the scan; count is then a lower bound.
+    pub capped: bool,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// `transitions.read` request (CEP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionsReadRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+}
+
+/// `transitions.read` response (CEP).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransitionsReadResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Transitions on the target sequence.
+    #[serde(default)]
+    pub transitions: Vec<TransitionInfo>,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
 }
 
 /// `transitions.apply` request (CEP QE).
@@ -964,6 +1038,9 @@ pub struct MarkersApplyRequest {
     /// Marker deletes.
     #[serde(default)]
     pub deletes: Vec<MarkerDelete>,
+    /// Markers to add (used when restoring a backup's marker set).
+    #[serde(default)]
+    pub adds: Vec<MarkerInfo>,
     /// True for the final marker batch.
     #[serde(default)]
     pub last_batch: bool,
