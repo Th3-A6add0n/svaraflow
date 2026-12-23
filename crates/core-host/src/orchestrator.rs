@@ -578,7 +578,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 if let Some(cached) = decode_cache.get(path) {
                     return Ok(cached.clone());
                 }
-                let decoded = Arc::new(core_audio::decode_mono_16k(path)?);
+                let decoded = Arc::new(crate::audio_decode::decode_mono_16k(path)?);
                 decode_cache.insert(path.to_path_buf(), decoded.clone());
                 Ok(decoded)
             })
@@ -624,9 +624,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     });
                 }
                 let decoded =
-                    core_audio::decode_mono_16k(&rendered_path).map_err(|error| Error::Host {
-                        code: "audio_render_decode".to_string(),
-                        message: format!("host-rendered WAV could not be decoded: {error}"),
+                    crate::audio_decode::decode_mono_16k(&rendered_path).map_err(|error| {
+                        Error::Host {
+                            code: "audio_render_decode".to_string(),
+                            message: format!("host-rendered WAV could not be decoded: {error}"),
+                        }
                     })?;
                 let _ = std::fs::remove_file(&rendered_path);
                 used_host_render = true;

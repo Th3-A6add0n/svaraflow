@@ -10,6 +10,7 @@
 #![deny(missing_docs)]
 
 mod adapter;
+mod audio_decode;
 mod error;
 mod hosts;
 mod installer;
@@ -22,6 +23,7 @@ mod security;
 mod server;
 
 pub use adapter::{HostAdapter, RemoteHost};
+pub use audio_decode::{decode_mono_16k, decode_quicktime_pcm_mono};
 pub use error::{Error, Result};
 pub use hosts::{
     detect_hosts, detect_installed, DetectedHost, HostRule, HostStatus, HostsConfig, InstalledApp,
