@@ -239,10 +239,12 @@ fn piece_from_interval(clip: &ClipInfo, start: u64, end: u64, final_start: u64) 
     }
 }
 
+type PendingMove = (usize, u64, u64, u64, i64);
+
 struct TrackPieces {
     kept: Vec<ClipInfo>,
     removed: Vec<ClipInfo>,
-    moves: Vec<(u64, u64, u64, i64)>,
+    moves: Vec<PendingMove>,
 }
 
 fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<TrackPieces> {
@@ -347,7 +349,31 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
                 .map_err(|_| Error::Plan("move delta out of range".to_string()))?;
             let offset = start - clip.start.0;
             let in_point = Tick(clip.in_point.0.saturating_add(offset));
-            moves.push((start, end, in_point.0, delta));
+            // Move each kept piece as soon as its right boundary exists:
+            // when a later range starts inside the source clip, that range's
+            // batch has the boundary razor; otherwise the piece reaches the
+            // clip end and can move after the latest earlier range.
+            let assign_range = if end == clip.end.0 {
+                ranges
+                    .partition_point(|range| range.start.0 < end)
+                    .checked_sub(1)
+                    .ok_or_else(|| {
+                        Error::Plan(format!(
+                            "kept piece on {:?} [{}, {}) has a move but no earlier range",
+                            clip.track, start, end
+                        ))
+                    })?
+            } else {
+                ranges
+                    .binary_search_by_key(&end, |range| range.start.0)
+                    .map_err(|_| {
+                        Error::Plan(format!(
+                            "kept piece on {:?} [{}, {}) ends outside every range start",
+                            clip.track, start, end
+                        ))
+                    })?
+            };
+            moves.push((assign_range, start, end, in_point.0, delta));
         }
         kept_final.push(piece);
     }
@@ -599,9 +625,9 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
     };
 
     // Group razor and remove operations by removal range. Each range chunk
-    // becomes one bounded host eval; all moves run in the final batch after
-    // every razor and remove, because QE razor times stay in original
-    // (unrippled) ticks until the gap-close moves.
+    // becomes one bounded host eval. Gap-close moves join the earliest chunk
+    // whose right boundary exists (left-to-right order inside the batch), so
+    // deferred cleanup is not concentrated in the final eval.
     let mut razor_ops_by_range: Vec<Vec<CutOperation>> = vec![Vec::new(); ranges.len()];
     for (at, tracks) in razor_ops_by_time.iter().rev() {
         let index = range_index_for_point(*at).ok_or_else(|| {
@@ -642,7 +668,9 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         });
         removed_pieces.push(piece.clone());
     }
-    let mut all_moves: Vec<CutOperation> = Vec::new();
+    type ChunkMove = (TrackRef, u64, u64, u64, i64);
+    let mut moves_by_range: Vec<Vec<ChunkMove>> = vec![Vec::new(); ranges.len()];
+    let mut move_count = 0_usize;
     for (key, result) in &track_results {
         let track = TrackRef {
             kind: if key.0 == 0 {
@@ -652,21 +680,17 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
             },
             index: key.1,
         };
-        let mut moves = result.moves.clone();
-        moves.sort_by_key(|(start, end, in_point, _)| (*start, *end, *in_point));
-        for (start, end, in_point, delta) in moves {
-            all_moves.push(CutOperation::Move {
-                track,
-                from_start: Tick(start),
-                from_end: Tick(end),
-                from_in_point: Tick(in_point),
-                delta,
-            });
+        for (range_index, start, end, in_point, delta) in &result.moves {
+            moves_by_range
+                .get_mut(*range_index)
+                .ok_or_else(|| Error::Plan("move assigned outside ranges".to_string()))?
+                .push((track, *start, *end, *in_point, *delta));
+            move_count += 1;
         }
     }
     let operation_count = (razor_ops_by_range.iter().map(Vec::len).sum::<usize>()
         + remove_ops_by_range.iter().map(Vec::len).sum::<usize>()
-        + all_moves.len()) as u32;
+        + move_count) as u32;
 
     let mut expected_clips: Vec<ClipInfo> = track_results
         .values()
@@ -675,8 +699,9 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
     sort_clips(&mut expected_clips);
 
     // Batch by ranges and simulate the expected track clip counts before
-    // every batch. All razor/remove work for a range chunk stays in that
-    // batch; the gap-close moves are appended to the final batch.
+    // every batch. Razor/remove work and the newly bounded gap-close moves
+    // share each range-chunk batch; each piece moves once, in original-start
+    // order, so moves never collide with pieces not yet moved.
     let range_limit = if input.batch_range_limit == 0 {
         DEFAULT_BATCH_RANGE_LIMIT as usize
     } else {
@@ -708,9 +733,21 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         for index in (range_start..range_end).rev() {
             batch_operations.extend(std::mem::take(&mut remove_ops_by_range[index]));
         }
-        let is_last = range_end == ranges.len();
-        if is_last {
-            batch_operations.append(&mut all_moves);
+        let mut chunk_moves = Vec::new();
+        for moves in &mut moves_by_range[range_start..range_end] {
+            chunk_moves.extend(std::mem::take(moves));
+        }
+        chunk_moves.sort_by_key(|(track, start, end, in_point, _)| {
+            (track_order(*track), *start, *end, *in_point)
+        });
+        for (track, start, end, in_point, delta) in chunk_moves {
+            batch_operations.push(CutOperation::Move {
+                track,
+                from_start: Tick(start),
+                from_end: Tick(end),
+                from_in_point: Tick(in_point),
+                delta,
+            });
         }
         if !batch_operations.is_empty() {
             let mut touched: Vec<TrackRef> = Vec::new();

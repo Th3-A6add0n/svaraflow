@@ -105,6 +105,9 @@ pub struct RunProgress {
 pub trait RunCallbacks: Send + Sync {
     /// One progress event.
     async fn on_progress(&self, progress: RunProgress);
+    /// Sequence identity once the run has read it, before any progress that
+    /// may create a crash-journal entry. Default ignores it.
+    async fn on_sequence(&self, _sequence: &crate::protocol::SequenceInfo) {}
     /// Low free RAM between batches; the user chooses continue or stop/restore.
     async fn on_low_memory(&self, prompt: MemoryPrompt) -> MemoryChoice;
 }
@@ -440,6 +443,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         })
         .await;
     let sequence = host.sequence_get().await?;
+    runtime.callbacks.on_sequence(&sequence).await;
     report.sequence_id = sequence.id.clone();
     report.sequence_name = sequence.name.clone();
     let ticks_per_frame = sequence

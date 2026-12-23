@@ -916,7 +916,7 @@ fn batches_carry_expected_state_before_each_step() {
 }
 
 #[test]
-fn ranges_batch_by_range_limit_and_moves_stay_in_last_batch() {
+fn ranges_batch_by_range_limit_and_moves_follow_boundaries() {
     let clips = vec![
         clip(v(0), "v1", 0, 100, 0, TPF25),
         clip(a(0), "a1", 0, 100, 0, TPF25),
@@ -935,14 +935,34 @@ fn ranges_batch_by_range_limit_and_moves_stay_in_last_batch() {
     plan_input.batch_range_limit = 2;
     let plan = plan_cut(&plan_input).expect("plan");
     assert_eq!(plan.batches.len(), 3);
+    let mut total_moves = 0;
     for (index, batch) in plan.batches.iter().enumerate() {
-        let has_move = batch
+        let moves: Vec<(u64, u64)> = batch
             .operations
             .iter()
-            .any(|operation| matches!(operation, CutOperation::Move { .. }));
-        assert_eq!(has_move, index == 2, "moves only in last batch: {index}");
+            .filter_map(|operation| match operation {
+                CutOperation::Move {
+                    track,
+                    from_start,
+                    from_end,
+                    ..
+                } if *track == v(0) => Some((from_start.0, from_end.0)),
+                _ => None,
+            })
+            .collect();
+        assert!(!moves.is_empty(), "moves join batch {index} once bounded");
+        assert!(
+            moves.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "moves are left-to-right: {moves:?}"
+        );
+        total_moves += batch
+            .operations
+            .iter()
+            .filter(|operation| matches!(operation, CutOperation::Move { .. }))
+            .count();
         for expectation in &batch.expected_before {
             assert!(expectation.clip_count > 0);
         }
     }
+    assert_eq!(total_moves, 10);
 }
