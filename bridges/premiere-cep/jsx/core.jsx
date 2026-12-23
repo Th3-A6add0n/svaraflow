@@ -136,26 +136,6 @@ function svfClipOutTicks(clip) {
     return String(svfTicksNumber(clip.outPoint.seconds));
 }
 
-function svfTrackState(sequence, kind, index) {
-    var track = svfTrackByRef(sequence, kind, index);
-    var count = 0;
-    var firstStart = null;
-    var lastEnd = null;
-    for (var i = 0; i < track.clips.numItems; i++) {
-        var clip = track.clips[i];
-        var start = svfTicksNumber(clip.start.seconds);
-        var end = svfTicksNumber(clip.end.seconds);
-        count += 1;
-        if (firstStart === null || start < firstStart) firstStart = start;
-        if (lastEnd === null || end > lastEnd) lastEnd = end;
-    }
-    return {
-        clipCount: count,
-        firstStart: firstStart === null ? null : String(firstStart),
-        lastEnd: lastEnd === null ? null : String(lastEnd)
-    };
-}
-
 function svfProjectItemInfo(projectItem) {
     var info = { name: "", path: "", exists: false, nested: false };
     if (!projectItem) return info;

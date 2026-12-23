@@ -50,9 +50,9 @@ pub struct RunRequest {
     pub track_modes: Vec<TrackModeChoice>,
     /// Silence detection settings.
     pub settings: core_audio::SilenceSettings,
-    /// Maximum host operations per cut batch (0 uses the planner default).
+    /// Maximum removal ranges per cut batch (0 uses the planner default).
     #[serde(default)]
-    pub batch_operation_limit: u32,
+    pub batch_range_limit: u32,
     /// Folder for temporary host-render WAV files.
     pub work_dir: PathBuf,
 }
@@ -716,7 +716,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             mode: request.scope,
             ranges: scope_ticks,
         },
-        batch_operation_limit: request.batch_operation_limit,
+        batch_range_limit: request.batch_range_limit,
     })?;
     report.ranges = plan.ranges.clone();
     report.operations = plan.operation_count;

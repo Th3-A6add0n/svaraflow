@@ -43,7 +43,7 @@ pub use orchestrator::{
 };
 pub use planner::{
     plan_cut, sort_clips, track_order, verify_clips, ClipDiff, ClipVerification, CutPlan,
-    CutPlanInput, MarkerPlan, PlanBatch, ScopeLimit, TransitionPlan, DEFAULT_BATCH_OPERATION_LIMIT,
+    CutPlanInput, MarkerPlan, PlanBatch, ScopeLimit, TransitionPlan, DEFAULT_BATCH_RANGE_LIMIT,
 };
 pub use protocol::{
     version_major, ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, AudioTrack,

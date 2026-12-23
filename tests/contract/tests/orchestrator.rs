@@ -30,9 +30,14 @@ fn three_seconds() -> Tick {
 fn write_audio(path: &PathBuf, silent_middle: bool) {
     let rate = 16_000_u32;
     let mut samples = Vec::with_capacity(rate as usize * 3);
+    // Three removable silences with speech between them give multi-range
+    // plans (range-batched): 0.4-0.9 s, 1.4-2.1 s and 2.4-2.8 s.
     for index in 0..rate as usize * 3 {
-        let in_middle = index >= rate as usize && index < rate as usize * 2;
-        if silent_middle && in_middle {
+        let ms = index as f64 * 1000.0 / rate as f64;
+        let silent = (400.0..900.0).contains(&ms)
+            || (1400.0..2100.0).contains(&ms)
+            || (2400.0..2800.0).contains(&ms);
+        if silent_middle && silent {
             samples.push(0.0_f32);
         } else {
             let phase = 2.0 * std::f32::consts::PI * 440.0 * index as f32 / rate as f32;
@@ -696,7 +701,7 @@ fn request(work_dir: &std::path::Path) -> RunRequest {
             },
         ],
         settings: settings(),
-        batch_operation_limit: 2,
+        batch_range_limit: 2,
         work_dir: work_dir.to_path_buf(),
     }
 }
