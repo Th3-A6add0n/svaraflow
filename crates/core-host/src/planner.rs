@@ -17,8 +17,8 @@ use crate::protocol::{
     TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd,
 };
 
-/// Default cap on host operations in one `cut.batch` message.
-pub const DEFAULT_BATCH_OPERATION_LIMIT: u32 = 200;
+/// Default cap on removal ranges in one `cut.batch` message.
+pub const DEFAULT_BATCH_RANGE_LIMIT: u32 = 25;
 
 /// Scope limitation for removal ranges.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,8 +50,8 @@ pub struct CutPlanInput {
     pub removals: Vec<TickRange>,
     /// Scope limiting the removal ranges.
     pub scope: ScopeLimit,
-    /// Maximum host operations per batch (0 selects [`DEFAULT_BATCH_OPERATION_LIMIT`]).
-    pub batch_operation_limit: u32,
+    /// Maximum removal ranges per batch (0 selects [`DEFAULT_BATCH_RANGE_LIMIT`]).
+    pub batch_range_limit: u32,
 }
 
 /// One bounded batch of cut operations.
@@ -362,28 +362,11 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
 type SimState = BTreeMap<(u8, u32), BTreeMap<(u64, u64), ClipInfo>>;
 
 fn expectation_from_state(state: &SimState, track: TrackRef) -> TrackExpectation {
-    let map = state.get(&track_order(track));
-    match map {
-        None => TrackExpectation {
-            track,
-            clip_count: 0,
-            first_start: None,
-            last_end: None,
-        },
-        Some(clips) => {
-            let first_start = clips.keys().next().map(|(start, _)| Tick(*start));
-            let last_end = clips
-                .iter()
-                .map(|((start, end), _)| Tick(start.saturating_add(*end - *start)))
-                .max_by_key(|tick| tick.0);
-            TrackExpectation {
-                track,
-                clip_count: clips.len() as u32,
-                first_start,
-                last_end,
-            }
-        }
-    }
+    let clip_count = state
+        .get(&track_order(track))
+        .map(|clips| clips.len() as u32)
+        .unwrap_or(0);
+    TrackExpectation { track, clip_count }
 }
 
 fn apply_operation(state: &mut SimState, operation: &CutOperation) -> Result<()> {
@@ -572,7 +555,6 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         .collect();
 
     let mut track_results: BTreeMap<(u8, u32), TrackPieces> = BTreeMap::new();
-    let mut operations: Vec<CutOperation> = Vec::new();
     let mut razor_ops_by_time: BTreeMap<u64, Vec<TrackRef>> = BTreeMap::new();
     for track in &track_list {
         let key = track_order(*track);
@@ -596,21 +578,42 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
                     }
                 }
             }
-            let _ = result.moves.len();
         }
         track_results.insert(key, result);
     }
     let razor_times: Vec<Tick> = razor_ops_by_time.keys().copied().map(Tick).collect();
-    // Back-to-front order: latest razor tick first, video before audio.
+
+    let range_index_for_point = |at: u64| -> Option<usize> {
+        let index = ranges.partition_point(|range| range.end.0 < at);
+        ranges
+            .get(index)
+            .filter(|range| range.start.0 <= at && at <= range.end.0)
+            .map(|_| index)
+    };
+    let range_index_for_piece = |piece: &ClipInfo| -> Option<usize> {
+        let index = ranges.partition_point(|range| range.end.0 < piece.start.0);
+        ranges
+            .get(index)
+            .filter(|range| range.start.0 <= piece.start.0 && piece.end.0 <= range.end.0)
+            .map(|_| index)
+    };
+
+    // Group razor and remove operations by removal range. Each range chunk
+    // becomes one bounded host eval; all moves run in the final batch after
+    // every razor and remove, because QE razor times stay in original
+    // (unrippled) ticks until the gap-close moves.
+    let mut razor_ops_by_range: Vec<Vec<CutOperation>> = vec![Vec::new(); ranges.len()];
     for (at, tracks) in razor_ops_by_time.iter().rev() {
+        let index = range_index_for_point(*at).ok_or_else(|| {
+            Error::Plan(format!("razor tick {} is outside every removal range", at))
+        })?;
         for track in tracks {
-            operations.push(CutOperation::Razor {
+            razor_ops_by_range[index].push(CutOperation::Razor {
                 track: *track,
                 at: Tick(*at),
             });
         }
     }
-    // Remove pieces after all razors.
     let mut removes: Vec<&ClipInfo> = track_results
         .values()
         .flat_map(|result| result.removed.iter())
@@ -623,16 +626,23 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
             .then(track_order(left.track).cmp(&track_order(right.track)))
             .then(right.end.0.cmp(&left.end.0))
     });
+    let mut remove_ops_by_range: Vec<Vec<CutOperation>> = vec![Vec::new(); ranges.len()];
     let mut removed_pieces = Vec::new();
     for piece in removes {
-        operations.push(CutOperation::Remove {
+        let index = range_index_for_piece(piece).ok_or_else(|| {
+            Error::Plan(format!(
+                "removed piece on {:?} [{}, {}) is outside every removal range",
+                piece.track, piece.start.0, piece.end.0
+            ))
+        })?;
+        remove_ops_by_range[index].push(CutOperation::Remove {
             track: piece.track,
             start: piece.start,
             end: piece.end,
         });
         removed_pieces.push(piece.clone());
     }
-    // Moves last, after every razor and remove.
+    let mut all_moves: Vec<CutOperation> = Vec::new();
     for (key, result) in &track_results {
         let track = TrackRef {
             kind: if key.0 == 0 {
@@ -645,7 +655,7 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         let mut moves = result.moves.clone();
         moves.sort_by_key(|(start, end, in_point, _)| (*start, *end, *in_point));
         for (start, end, in_point, delta) in moves {
-            operations.push(CutOperation::Move {
+            all_moves.push(CutOperation::Move {
                 track,
                 from_start: Tick(start),
                 from_end: Tick(end),
@@ -654,7 +664,9 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
             });
         }
     }
-    let operation_count = operations.len() as u32;
+    let operation_count = (razor_ops_by_range.iter().map(Vec::len).sum::<usize>()
+        + remove_ops_by_range.iter().map(Vec::len).sum::<usize>()
+        + all_moves.len()) as u32;
 
     let mut expected_clips: Vec<ClipInfo> = track_results
         .values()
@@ -662,12 +674,15 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         .collect();
     sort_clips(&mut expected_clips);
 
-    // Batch operations and simulate the expected state before every batch.
-    let limit = if input.batch_operation_limit == 0 {
-        DEFAULT_BATCH_OPERATION_LIMIT as usize
+    // Batch by ranges and simulate the expected track clip counts before
+    // every batch. All razor/remove work for a range chunk stays in that
+    // batch; the gap-close moves are appended to the final batch.
+    let range_limit = if input.batch_range_limit == 0 {
+        DEFAULT_BATCH_RANGE_LIMIT as usize
     } else {
-        input.batch_operation_limit as usize
-    };
+        input.batch_range_limit as usize
+    }
+    .max(1);
     let mut batches = Vec::new();
     let mut simulation: SimState = BTreeMap::new();
     for clip in &input.clips {
@@ -682,31 +697,49 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
             )));
         }
     }
-    for (index, chunk) in operations.chunks(limit).enumerate() {
-        let mut touched: Vec<TrackRef> = Vec::new();
-        for operation in chunk {
-            let track = match operation {
-                CutOperation::Razor { track, .. }
-                | CutOperation::Remove { track, .. }
-                | CutOperation::Move { track, .. } => *track,
-            };
-            if !touched.contains(&track) {
-                touched.push(track);
+    let mut range_start = 0usize;
+    let mut batch_index = 0u32;
+    while range_start < ranges.len() {
+        let range_end = (range_start + range_limit).min(ranges.len());
+        let mut batch_operations: Vec<CutOperation> = Vec::new();
+        for index in (range_start..range_end).rev() {
+            batch_operations.extend(std::mem::take(&mut razor_ops_by_range[index]));
+        }
+        for index in (range_start..range_end).rev() {
+            batch_operations.extend(std::mem::take(&mut remove_ops_by_range[index]));
+        }
+        let is_last = range_end == ranges.len();
+        if is_last {
+            batch_operations.append(&mut all_moves);
+        }
+        if !batch_operations.is_empty() {
+            let mut touched: Vec<TrackRef> = Vec::new();
+            for operation in &batch_operations {
+                let track = match operation {
+                    CutOperation::Razor { track, .. }
+                    | CutOperation::Remove { track, .. }
+                    | CutOperation::Move { track, .. } => *track,
+                };
+                if !touched.contains(&track) {
+                    touched.push(track);
+                }
             }
+            touched.sort_by_key(|track| track_order(*track));
+            let expected_before = touched
+                .iter()
+                .map(|track| expectation_from_state(&simulation, *track))
+                .collect();
+            for operation in &batch_operations {
+                apply_operation(&mut simulation, operation)?;
+            }
+            batches.push(PlanBatch {
+                index: batch_index,
+                operations: batch_operations,
+                expected_before,
+            });
+            batch_index += 1;
         }
-        touched.sort_by_key(|track| track_order(*track));
-        let expected_before = touched
-            .iter()
-            .map(|track| expectation_from_state(&simulation, *track))
-            .collect();
-        for operation in chunk {
-            apply_operation(&mut simulation, operation)?;
-        }
-        batches.push(PlanBatch {
-            index: index as u32,
-            operations: chunk.to_vec(),
-            expected_before,
-        });
+        range_start = range_end;
     }
     let mut expected_from_simulation: Vec<ClipInfo> = simulation
         .values()

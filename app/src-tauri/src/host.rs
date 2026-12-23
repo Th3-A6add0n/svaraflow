@@ -319,9 +319,9 @@ pub struct SilenceRunRequest {
     pub track_modes: Vec<core_host::TrackModeChoice>,
     /// Silence analysis settings.
     pub settings: core_audio::SilenceSettings,
-    /// Maximum host operations per batch (0 uses the default).
+    /// Maximum removal ranges per batch (0 uses the default).
     #[serde(default)]
-    pub batch_operation_limit: u32,
+    pub batch_range_limit: u32,
 }
 
 /// Pre-cut memory projection for the warning dialog.
@@ -531,7 +531,7 @@ pub async fn silence_run(
         scope: request.scope,
         track_modes: request.track_modes,
         settings: request.settings,
-        batch_operation_limit: request.batch_operation_limit,
+        batch_range_limit: request.batch_range_limit,
         work_dir: state.run_work_dir.clone(),
     };
     let outcome = core_host::execute_silence_run(&host, &run_request, &runtime).await;

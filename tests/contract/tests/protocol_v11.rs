@@ -359,8 +359,6 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
                 index: 0,
             },
             clip_count: 1,
-            first_start: Some(Tick(0)),
-            last_end: Some(Tick(30_481_920_000)),
         }],
         transition_remove: Vec::new(),
         transition_add: Vec::new(),
@@ -394,7 +392,13 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
     assert_eq!(request.payload["operations"][0]["at"], "10160640000");
     assert_eq!(request.payload["operations"][2]["delta"], "-10160640000");
     assert!(request.payload["operations"][2]["fromInPoint"].is_string());
-    assert!(request.payload["expectedBefore"][0]["lastEnd"].is_string());
+    assert_eq!(request.payload["expectedBefore"][0]["clipCount"], 1);
+    assert!(request.payload["expectedBefore"][0]
+        .get("firstStart")
+        .is_none());
+    assert!(request.payload["expectedBefore"][0]
+        .get("lastEnd")
+        .is_none());
     let decoded: BatchReport = decode(&response);
     assert_eq!(decoded.counts.moves, 1);
     assert_eq!(decoded.elapsed_ms, 12);

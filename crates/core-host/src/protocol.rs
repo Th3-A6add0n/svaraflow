@@ -730,14 +730,11 @@ mod signed_tick_string {
 pub struct TrackExpectation {
     /// Track being checked.
     pub track: TrackRef,
-    /// Number of clips expected on the track.
+    /// Number of clips expected on the track (`clips.numItems`).
+    ///
+    /// The per-batch guard reads only this count; the full clip list is
+    /// checked once after the final batch by `clips.read` and `verify_clips`.
     pub clip_count: u32,
-    /// Start tick of the earliest clip, when the track is not empty.
-    #[serde(default)]
-    pub first_start: Option<Tick>,
-    /// End tick of the latest clip, when the track is not empty.
-    #[serde(default)]
-    pub last_end: Option<Tick>,
 }
 
 /// One bounded `cut.batch` request.

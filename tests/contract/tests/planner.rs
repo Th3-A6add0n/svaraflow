@@ -70,7 +70,7 @@ fn input(clips: Vec<ClipInfo>, tracks: Vec<TrackConfig>, removals: Vec<TickRange
             mode: ScopeMode::Entire,
             ranges: Vec::new(),
         },
-        batch_operation_limit: 200,
+        batch_range_limit: 100,
     }
 }
 
@@ -701,7 +701,7 @@ fn random_plans_keep_invariants() {
             pos += length + 2 + next(8);
         }
         let mut plan_input = input(clips.clone(), tracks, removals);
-        plan_input.batch_operation_limit = 1 + (next(4) as u32);
+        plan_input.batch_range_limit = 1 + (next(4) as u32);
         let plan = plan_cut(&plan_input).expect("random plan");
         // Frame alignment and merged ranges.
         for range in &plan.ranges {
@@ -742,12 +742,12 @@ fn random_plans_keep_invariants() {
                 .collect();
             assert_eq!(before, after);
         }
-        // Batches respect the configured operation limit and cover every op.
+        // Batches are grouped by the configured range limit and cover every op.
         let total_ops: usize = plan.batches.iter().map(|b| b.operations.len()).sum();
         assert_eq!(total_ops as u32, plan.operation_count);
-        let limit = plan_input.batch_operation_limit as usize;
+        let limit = plan_input.batch_range_limit as usize;
+        assert!(plan.batches.len() <= plan.ranges.len().div_ceil(limit).max(1));
         for batch in &plan.batches {
-            assert!(batch.operations.len() <= limit);
             assert!(!batch.operations.is_empty());
         }
         // Active tracks have no gap the cut itself created: total gap duration
@@ -796,13 +796,14 @@ fn three_thousand_ranges_plan_within_200_ms() {
         });
     }
     let mut plan_input = input(clips, tracks, removals);
-    plan_input.batch_operation_limit = 200;
+    plan_input.batch_range_limit = 100;
     let started = Instant::now();
     let plan = plan_cut(&plan_input).expect("3000 plan");
     let elapsed = started.elapsed();
     assert_eq!(plan.ranges.len(), 3_000);
     assert!(plan.operation_count > 10_000);
     assert!(plan.expected_clips.len() > 5_000);
+    assert_eq!(plan.batches.len(), 30);
     assert!(
         elapsed.as_millis() <= 200,
         "3,000 ranges planned in {} ms (limit 200 ms)",
@@ -879,16 +880,14 @@ fn batches_carry_expected_state_before_each_step() {
             },
         ],
     );
-    plan_input.batch_operation_limit = 2;
+    plan_input.batch_range_limit = 1;
     let plan = plan_cut(&plan_input).expect("plan");
-    assert!(plan.batches.len() > 2);
+    assert_eq!(plan.batches.len(), 2);
     for (index, batch) in plan.batches.iter().enumerate() {
         assert_eq!(batch.index as usize, index);
         assert!(!batch.expected_before.is_empty());
         for expectation in &batch.expected_before {
             assert!(expectation.clip_count > 0);
-            assert!(expectation.first_start.is_some());
-            assert!(expectation.last_end.is_some());
         }
     }
     let first_v1 = plan.batches[0]
@@ -897,8 +896,6 @@ fn batches_carry_expected_state_before_each_step() {
         .find(|e| e.track == v(0))
         .expect("v1 expectation");
     assert_eq!(first_v1.clip_count, 1);
-    assert_eq!(first_v1.first_start, Some(Tick(0)));
-    assert_eq!(first_v1.last_end, Some(frames(100, TPF25)));
     let last_v1_batch = plan
         .batches
         .iter()
@@ -909,12 +906,43 @@ fn batches_carry_expected_state_before_each_step() {
             )
         })
         .expect("v1 move batch");
+    assert_eq!(last_v1_batch.index, 1);
     let last_v1 = last_v1_batch
         .expected_before
         .iter()
         .find(|e| e.track == v(0))
         .expect("last v1 expectation");
-    assert_eq!(last_v1.clip_count, 3);
-    assert_eq!(last_v1.first_start, Some(Tick(0)));
-    assert_eq!(last_v1.last_end, Some(frames(100, TPF25)));
+    assert_eq!(last_v1.clip_count, 2);
+}
+
+#[test]
+fn ranges_batch_by_range_limit_and_moves_stay_in_last_batch() {
+    let clips = vec![
+        clip(v(0), "v1", 0, 100, 0, TPF25),
+        clip(a(0), "a1", 0, 100, 0, TPF25),
+    ];
+    let tracks = vec![
+        config(v(0), "Main", false, TrackMode::Follow),
+        config(a(0), "Dialogue", false, TrackMode::Analyse),
+    ];
+    let removals: Vec<TickRange> = (0..5)
+        .map(|index| TickRange {
+            start: frames(5 + index * 15, TPF25),
+            end: frames(8 + index * 15, TPF25),
+        })
+        .collect();
+    let mut plan_input = input(clips, tracks, removals);
+    plan_input.batch_range_limit = 2;
+    let plan = plan_cut(&plan_input).expect("plan");
+    assert_eq!(plan.batches.len(), 3);
+    for (index, batch) in plan.batches.iter().enumerate() {
+        let has_move = batch
+            .operations
+            .iter()
+            .any(|operation| matches!(operation, CutOperation::Move { .. }));
+        assert_eq!(has_move, index == 2, "moves only in last batch: {index}");
+        for expectation in &batch.expected_before {
+            assert!(expectation.clip_count > 0);
+        }
+    }
 }

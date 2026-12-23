@@ -347,7 +347,7 @@ export interface SilenceRunRequest {
   scope: ScopeMode;
   trackModes: Array<{ trackId: string; mode: 'analyse' | 'follow' | 'untouched' }>;
   settings: SilenceSettings;
-  batchOperationLimit?: number;
+  batchRangeLimit?: number;
 }
 
 export interface RunProgressInfo {

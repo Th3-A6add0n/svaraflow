@@ -437,17 +437,15 @@ function svfBackupCreate(payload) {
 }
 
 function svfStateMatches(sequence, expectedBefore) {
+    // Cheap R2 guard: only read each touched track's clips.numItems. The
+    // full clip list is read and compared once by clips.read after the cut.
     for (var i = 0; i < expectedBefore.length; i++) {
         var expected = expectedBefore[i];
         var track = expected.track || {};
-        var actual = svfTrackState(sequence, track.kind, track.index);
-        if (actual.clipCount !== Number(expected.clipCount)) {
-            svfErr("state_mismatch", "clip count changed on " + track.kind + " " + track.index + ": expected " + expected.clipCount + ", found " + actual.clipCount);
-        }
-        var expectedFirst = expected.firstStart === null || expected.firstStart === undefined ? null : String(expected.firstStart);
-        var expectedLast = expected.lastEnd === null || expected.lastEnd === undefined ? null : String(expected.lastEnd);
-        if (expectedFirst !== actual.firstStart || expectedLast !== actual.lastEnd) {
-            svfErr("state_mismatch", "clip bounds changed on " + track.kind + " " + track.index + ": expected " + expectedFirst + ".." + expectedLast + ", found " + actual.firstStart + ".." + actual.lastEnd);
+        var actualTrack = svfTrackByRef(sequence, track.kind, track.index);
+        var actualCount = actualTrack.clips.numItems;
+        if (actualCount !== Number(expected.clipCount)) {
+            svfErr("state_mismatch", "clip count changed on " + track.kind + " " + track.index + ": expected " + expected.clipCount + ", found " + actualCount);
         }
     }
 }
@@ -481,8 +479,24 @@ function svfCutBatch(payload) {
     app.enableQE();
     var qeSeq = qe.project.getActiveSequence();
     if (!qeSeq) svfErr("qe_unavailable", "QE active sequence is unavailable");
-    if (String(qeSeq.name) !== String(seq.name)) {
+    var qeSeqId = "";
+    try {
+        qeSeqId = qeSeq.sequenceID ? String(qeSeq.sequenceID) : "";
+    } catch (ignoredQeId) {}
+    if (qeSeqId) {
+        if (qeSeqId !== String(seq.sequenceID)) {
+            svfErr("active_sequence_mismatch", "QE active sequence id does not match " + seq.sequenceID);
+        }
+    } else if (String(qeSeq.name) !== String(seq.name)) {
         svfErr("active_sequence_mismatch", "QE active sequence does not match " + seq.name);
+    }
+    var qeTrackCache = {};
+    function qeTrackFor(kind, index) {
+        var key = String(kind) + ":" + String(index);
+        if (!qeTrackCache[key]) {
+            qeTrackCache[key] = kind === "video" ? qeSeq.getVideoTrackAt(index) : qeSeq.getAudioTrackAt(index);
+        }
+        return qeTrackCache[key];
     }
     var counts = { razors: 0, removes: 0, moves: 0, transitionsRemoved: 0, transitionsAdded: 0, markersMoved: 0, markersDeleted: 0, cleared: 0, cloned: 0, read: 0 };
     var operations = payload.operations || [];
@@ -542,7 +556,7 @@ function svfCutBatch(payload) {
         var kind = op.track.kind;
         var index = Number(op.track.index);
         if (op.op === "razor") {
-            var qeTrack = kind === "video" ? qeSeq.getVideoTrackAt(index) : qeSeq.getAudioTrackAt(index);
+            var qeTrack = qeTrackFor(kind, index);
             if (!qeTrack || typeof qeTrack.razor !== "function") svfErr("qe_razor_missing", "QE razor is unavailable on " + kind + " " + index);
             var timecode = svfTimecodeFromTicks(Number(op.at), tpf);
             qeTrack.razor(timecode, false, false);
@@ -584,13 +598,9 @@ function svfCutBatch(payload) {
             if (!moveClip) svfErr("move_piece_missing", "move piece not found on " + kind + " " + index + " [" + op.fromStart + ", " + op.fromEnd + ")");
             var moveOk = moveClip.move(String(op.delta));
             if (moveOk === false) svfErr("move_failed", "TrackItem.move returned false on " + kind + " " + index);
-            if (moveCache.bySpan && moveCache.byFull) {
-                var newStart = svfClipStartTicks(moveClip);
-                var newEnd = svfClipEndTicks(moveClip);
-                var moveIn = svfClipInTicks(moveClip);
-                moveCache.bySpan[newStart + "|" + newEnd] = moveClip;
-                moveCache.byFull[newStart + "|" + newEnd + "|" + moveIn] = moveClip;
-            }
+            // Each kept piece is moved once, in ascending timeline order, and
+            // no later lookup asks for its moved span; skip re-reading the
+            // moved clip's bounds (three wrapper reads per move).
             counts.moves += 1;
         } else {
             svfErr("unknown_operation", "unknown cut operation " + String(op.op));
