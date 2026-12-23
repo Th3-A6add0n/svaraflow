@@ -21,12 +21,7 @@ fn full_box(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn mov_pcm(
-    sample_rate: u32,
-    channels: u16,
-    format: &[u8; 4],
-    chunks: &[Vec<i16>],
-) -> Vec<u8> {
+fn mov_pcm(sample_rate: u32, channels: u16, format: &[u8; 4], chunks: &[Vec<i16>]) -> Vec<u8> {
     let per_chunk: Vec<u32> = chunks
         .iter()
         .map(|chunk| (chunk.len() / usize::from(channels)) as u32)
