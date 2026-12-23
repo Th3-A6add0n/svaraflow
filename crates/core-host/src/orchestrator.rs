@@ -105,6 +105,9 @@ pub struct RunProgress {
 pub trait RunCallbacks: Send + Sync {
     /// One progress event.
     async fn on_progress(&self, progress: RunProgress);
+    /// Sequence identity once the run has read it, before any progress that
+    /// may create a crash-journal entry. Default ignores it.
+    async fn on_sequence(&self, _sequence: &crate::protocol::SequenceInfo) {}
     /// Low free RAM between batches; the user chooses continue or stop/restore.
     async fn on_low_memory(&self, prompt: MemoryPrompt) -> MemoryChoice;
 }
@@ -440,6 +443,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         })
         .await;
     let sequence = host.sequence_get().await?;
+    runtime.callbacks.on_sequence(&sequence).await;
     report.sequence_id = sequence.id.clone();
     report.sequence_name = sequence.name.clone();
     let ticks_per_frame = sequence
@@ -574,7 +578,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 if let Some(cached) = decode_cache.get(path) {
                     return Ok(cached.clone());
                 }
-                let decoded = Arc::new(core_audio::decode_mono_16k(path)?);
+                let decoded = Arc::new(crate::audio_decode::decode_mono_16k(path)?);
                 decode_cache.insert(path.to_path_buf(), decoded.clone());
                 Ok(decoded)
             })
@@ -620,9 +624,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     });
                 }
                 let decoded =
-                    core_audio::decode_mono_16k(&rendered_path).map_err(|error| Error::Host {
-                        code: "audio_render_decode".to_string(),
-                        message: format!("host-rendered WAV could not be decoded: {error}"),
+                    crate::audio_decode::decode_mono_16k(&rendered_path).map_err(|error| {
+                        Error::Host {
+                            code: "audio_render_decode".to_string(),
+                            message: format!("host-rendered WAV could not be decoded: {error}"),
+                        }
                     })?;
                 let _ = std::fs::remove_file(&rendered_path);
                 used_host_render = true;

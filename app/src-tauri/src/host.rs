@@ -343,20 +343,30 @@ pub struct MemoryCheck {
 struct AppRunCallbacks {
     app: tauri::AppHandle,
     job_id: String,
-    sequence_id: String,
-    sequence_name: String,
+    sequence: std::sync::Mutex<(String, String)>,
 }
 
 #[async_trait]
 impl core_host::RunCallbacks for AppRunCallbacks {
+    async fn on_sequence(&self, sequence: &core_host::SequenceInfo) {
+        if let Ok(mut guard) = self.sequence.lock() {
+            *guard = (sequence.id.clone(), sequence.name.clone());
+        }
+    }
+
     async fn on_progress(&self, progress: core_host::RunProgress) {
         if let Some(backup_id) = progress.backup_id.as_ref() {
+            let (sequence_id, sequence_name) = self
+                .sequence
+                .lock()
+                .map(|guard| guard.clone())
+                .unwrap_or_default();
             let state = self.app.state::<AppState>();
             state.runs.write_journal(RunRecord {
                 id: format!("journal-{}", self.job_id),
                 kind: "silence".to_string(),
-                sequence_name: self.sequence_name.clone(),
-                sequence_id: self.sequence_id.clone(),
+                sequence_name,
+                sequence_id,
                 backup_id: backup_id.clone(),
                 backup_name: backup_id.clone(),
                 at: crate::demo::iso8601_now(),
@@ -507,9 +517,6 @@ pub async fn silence_run(
         });
     }
     let host = core_host::RemoteHost::new(server(&state)?);
-    let sequence = core_host::HostAdapter::sequence_get(&host)
-        .await
-        .map_err(bridge_error)?;
     let cancel = core_host::CancelToken::new();
     if let Ok(mut jobs) = state.run_jobs.lock() {
         jobs.insert(job_id.clone(), cancel.clone());
@@ -517,8 +524,7 @@ pub async fn silence_run(
     let callbacks = Arc::new(AppRunCallbacks {
         app,
         job_id: job_id.clone(),
-        sequence_id: sequence.id.clone(),
-        sequence_name: sequence.name.clone(),
+        sequence: std::sync::Mutex::new((String::new(), String::new())),
     });
     let runtime = core_host::RunRuntime {
         cancel,
