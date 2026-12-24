@@ -918,9 +918,10 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             report.batches_applied > 0,
         ));
     }
-    // Temporary sequence-razor locks are always released inside the CEP
-    // batch eval; restore the journaled original lock state again here so a
-    // leak on success, error, cancel or timeout cannot survive the run.
+    // Temporary sequence-razor locks are held across batches and released by
+    // the final batch, an error path or this restore call; restore the
+    // journaled original lock state again here so a leak on success, error,
+    // cancel, timeout or crash recovery cannot survive the run.
     if cut_attempted {
         let locks_started = Instant::now();
         let locks_result = host

@@ -540,8 +540,10 @@ function svfCutBatch(payload) {
         if (!cache.byFull) rebuildClipCache(cache);
         return cache.byFull[String(start) + "|" + String(end) + "|" + String(inPoint)] || null;
     }
-    // One QE sequence razor per distinct boundary; tracks not touched in this
-    // batch are temporarily locked so the sequence razor cannot split them.
+    // One QE sequence razor per distinct boundary; non-target tracks are
+    // temporarily locked once for the run and restored after the last batch
+    // (or on error/abort). The lock list persists in the CEP ExtendScript
+    // engine so later batches do not toggle locks.
     var activeTrackKeys = {};
     var expectedTracks = payload.expectedBefore || [];
     for (var eb = 0; eb < expectedTracks.length; eb++) {
@@ -549,37 +551,89 @@ function svfCutBatch(payload) {
         activeTrackKeys[String(et.kind) + ":" + String(et.index)] = true;
     }
     var seqRazorTimes = {};
-    var tempLocks = [];
-    function lockNonTargets(tracks, kind) {
-        for (var lt = 0; lt < tracks.numTracks; lt++) {
-            var key = String(kind) + ":" + String(lt);
-            if (activeTrackKeys[key]) continue;
-            var tr = tracks[lt];
-            if (!tr || tr.clips.numItems <= 0 || svfIsLocked(tr)) continue;
-            tr.setLocked(1);
-            if (!svfIsLocked(tr)) {
-                svfErr("temp_lock_failed", "could not lock non-target " + kind + " " + lt);
-            }
-            tempLocks.push({ kind: kind, index: lt });
-        }
+    var thisSeqId = String(seq.sequenceID);
+    function runTrackKey(kind, index) {
+        return String(kind) + ":" + String(index);
     }
-    function restoreTempLocks() {
+    function runTrackFor(kind, index) {
+        return kind === "video" ? seq.videoTracks[index] : seq.audioTracks[index];
+    }
+    function hasRunTempLock(state, kind, index) {
+        if (!state) return false;
+        var key = runTrackKey(kind, index);
+        for (var i = 0; i < state.tracks.length; i++) {
+            if (runTrackKey(state.tracks[i].kind, state.tracks[i].index) === key) return true;
+        }
+        return false;
+    }
+    function removeRunTempLock(state, kind, index) {
+        if (!state) return;
+        var key = runTrackKey(kind, index);
+        var kept = [];
+        for (var i = 0; i < state.tracks.length; i++) {
+            if (runTrackKey(state.tracks[i].kind, state.tracks[i].index) !== key) kept.push(state.tracks[i]);
+        }
+        state.tracks = kept;
+    }
+    function restoreRunTempLocks(sequence, state) {
         var failed = [];
-        for (var ti = tempLocks.length - 1; ti >= 0; ti--) {
-            var item = tempLocks[ti];
-            var track = item.kind === "video" ? seq.videoTracks[item.index] : seq.audioTracks[item.index];
+        if (!state || !state.tracks) return failed;
+        for (var ti = state.tracks.length - 1; ti >= 0; ti--) {
+            var item = state.tracks[ti];
+            var track = item.kind === "video" ? sequence.videoTracks[item.index] : sequence.audioTracks[item.index];
             try {
                 track.setLocked(0);
             } catch (ignoredUnlock) {}
-            if (svfIsLocked(track)) failed.push(item.kind + ":" + item.index);
+            if (svfIsLocked(track)) failed.push(runTrackKey(item.kind, item.index));
         }
-        tempLocks = [];
+        state.tracks = [];
         return failed;
+    }
+    if (typeof SVF_RUN_TEMP_LOCKS === "undefined") SVF_RUN_TEMP_LOCKS = null;
+    if (Number(payload.batchIndex || 0) === 0) {
+        if (SVF_RUN_TEMP_LOCKS) {
+            var staleSeq = SVF_RUN_TEMP_LOCKS.seqId === thisSeqId ? seq : svfFindSequenceById(SVF_RUN_TEMP_LOCKS.seqId);
+            if (staleSeq) restoreRunTempLocks(staleSeq, SVF_RUN_TEMP_LOCKS);
+            SVF_RUN_TEMP_LOCKS = null;
+        }
+        SVF_RUN_TEMP_LOCKS = { seqId: thisSeqId, tracks: [] };
+    } else if (!SVF_RUN_TEMP_LOCKS || SVF_RUN_TEMP_LOCKS.seqId !== thisSeqId) {
+        SVF_RUN_TEMP_LOCKS = { seqId: thisSeqId, tracks: [] };
+    }
+    var runTempLocks = SVF_RUN_TEMP_LOCKS;
+    function updateTempLocks(tracks, kind) {
+        var lt;
+        for (lt = 0; lt < tracks.numTracks; lt++) {
+            var key = runTrackKey(kind, lt);
+            var tr = tracks[lt];
+            var shouldLock = !!tr && tr.clips.numItems > 0 && !activeTrackKeys[key];
+            if (hasRunTempLock(runTempLocks, kind, lt) && !shouldLock) {
+                try {
+                    tr.setLocked(0);
+                } catch (ignoredRelease) {}
+                if (svfIsLocked(tr)) {
+                    svfErr("lock_restore_failed", "could not release temporary lock on " + key);
+                }
+                removeRunTempLock(runTempLocks, kind, lt);
+            }
+        }
+        for (lt = 0; lt < tracks.numTracks; lt++) {
+            key = runTrackKey(kind, lt);
+            tr = tracks[lt];
+            shouldLock = !!tr && tr.clips.numItems > 0 && !activeTrackKeys[key];
+            if (!shouldLock || hasRunTempLock(runTempLocks, kind, lt)) continue;
+            if (svfIsLocked(tr)) continue;
+            tr.setLocked(1);
+            runTempLocks.tracks.push({ kind: kind, index: lt });
+            if (!svfIsLocked(tr)) {
+                svfErr("temp_lock_failed", "could not lock non-target " + kind + " " + lt);
+            }
+        }
     }
     var operationError = null;
     try {
-        lockNonTargets(seq.videoTracks, "video");
-        lockNonTargets(seq.audioTracks, "audio");
+        updateTempLocks(seq.videoTracks, "video");
+        updateTempLocks(seq.audioTracks, "audio");
         for (var i = 0; i < operations.length; i++) {
             var op = operations[i];
             var kind = op.track.kind;
@@ -637,11 +691,14 @@ function svfCutBatch(payload) {
     } catch (operation) {
         operationError = operation;
     }
-    var failedLocks = restoreTempLocks();
-    if (failedLocks.length) {
-        svfErr("lock_restore_failed", "could not restore temporary track locks: " + failedLocks.join(", "));
+    if (operationError || payload.lastBatch) {
+        var failedLocks = restoreRunTempLocks(seq, runTempLocks);
+        SVF_RUN_TEMP_LOCKS = null;
+        if (failedLocks.length) {
+            svfErr("lock_restore_failed", "could not restore temporary track locks: " + failedLocks.join(", "));
+        }
+        if (operationError) throw operationError;
     }
-    if (operationError) throw operationError;
     var transitionsReadback = [];
     if (payload.lastBatch && ((payload.transitionRemove && payload.transitionRemove.length) || (payload.transitionAdd && payload.transitionAdd.length))) {
         transitionsReadback = svfApplyTransitions(seq, tpf, payload.transitionRemove || [], payload.transitionAdd || [], counts);
@@ -709,6 +766,7 @@ function svfLocksRestore(payload) {
         }
         if (!found) svfErr("lock_restore_failed", "lock state read-back mismatch on " + wantRef.kind + " " + wantRef.index);
     }
+    if (typeof SVF_RUN_TEMP_LOCKS !== "undefined") SVF_RUN_TEMP_LOCKS = null;
     if (changed > 0 && app.project && app.project.path) app.project.save();
     return {
         requestId: String(payload.requestId || ""),
