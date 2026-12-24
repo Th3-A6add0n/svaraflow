@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use core_host::{
-    lock_states_match, execute_restore, execute_silence_run, ApplyReport, AudioMap,
+    execute_restore, execute_silence_run, lock_states_match, ApplyReport, AudioMap,
     AudioRenderRequest, AudioRenderResponse, AudioTrack, BackupInfo, BatchCounts, BatchReport,
     CancelToken, CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
     Error, HostAdapter, LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo,
@@ -356,7 +356,11 @@ impl HostAdapter for FakeHost {
         let mut state = self.state.lock().unwrap();
         state.cut_calls.push(request.clone());
         if let Some(leaked) = self.leak_lock.lock().unwrap().take() {
-            if let Some(row) = state.actual_locks.iter_mut().find(|row| row.track == leaked.track) {
+            if let Some(row) = state
+                .actual_locks
+                .iter_mut()
+                .find(|row| row.track == leaked.track)
+            {
                 row.locked = leaked.locked;
             }
         }
@@ -574,7 +578,11 @@ impl HostAdapter for FakeHost {
         state.lock_restore_calls.push(request.clone());
         let before = state.actual_locks.clone();
         for want in &request.tracks {
-            if let Some(row) = state.actual_locks.iter_mut().find(|row| row.track == want.track) {
+            if let Some(row) = state
+                .actual_locks
+                .iter_mut()
+                .find(|row| row.track == want.track)
+            {
                 row.locked = want.locked;
             }
         }
@@ -1193,7 +1201,11 @@ async fn success_restores_original_track_locks_and_keeps_user_locked_tracks_lock
         .expect("run");
     assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
     let state = host.state.lock().unwrap();
-    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert!(
+        lock_states_match(&original, &state.actual_locks),
+        "{:?}",
+        state.actual_locks
+    );
     assert_eq!(
         state
             .actual_locks
@@ -1206,7 +1218,10 @@ async fn success_restores_original_track_locks_and_keeps_user_locked_tracks_lock
     let last = state.lock_restore_calls.last().expect("locks restored");
     assert!(lock_states_match(&original, &last.tracks));
     assert!(!last.request_id.is_empty());
-    assert!(report.phases.iter().any(|phase| phase.phase == "locksRestore"));
+    assert!(report
+        .phases
+        .iter()
+        .any(|phase| phase.phase == "locksRestore"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1236,7 +1251,11 @@ async fn cancel_between_batches_restores_original_track_locks() {
         .expect("run");
     assert_eq!(report.status, RunStatus::Cancelled, "report: {report:?}");
     let state = host.state.lock().unwrap();
-    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert!(
+        lock_states_match(&original, &state.actual_locks),
+        "{:?}",
+        state.actual_locks
+    );
     assert_eq!(state.lock_restore_calls.len(), 1);
 }
 
@@ -1264,7 +1283,11 @@ async fn timeout_restores_original_track_locks() {
         .expect("run");
     assert_eq!(report.status, RunStatus::TimedOut, "report: {report:?}");
     let state = host.state.lock().unwrap();
-    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert!(
+        lock_states_match(&original, &state.actual_locks),
+        "{:?}",
+        state.actual_locks
+    );
     assert_eq!(state.lock_restore_calls.len(), 1);
 }
 
@@ -1294,6 +1317,10 @@ async fn batch_error_restores_original_track_locks() {
     assert_eq!(report.error_code.as_deref(), Some("batch_failed"));
     assert!(report.restore_offered);
     let state = host.state.lock().unwrap();
-    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert!(
+        lock_states_match(&original, &state.actual_locks),
+        "{:?}",
+        state.actual_locks
+    );
     assert_eq!(state.lock_restore_calls.len(), 1);
 }
