@@ -814,7 +814,7 @@ export class MockBridge implements Bridge {
       return {
         warningNeeded: true,
         premiereRssMb: 12_288,
-        projectedGrowthMb: Math.max(1_170, cuts * 1.17),
+        projectedGrowthMb: Math.max(1_400, cuts * 1.40),
         totalMb: 16_384,
         availableMb: 2_048,
       };
@@ -822,7 +822,7 @@ export class MockBridge implements Bridge {
     return {
       warningNeeded: false,
       premiereRssMb: 2_048,
-      projectedGrowthMb: cuts * 1.17,
+      projectedGrowthMb: cuts * 1.40,
       totalMb: 16_384,
       availableMb: 8_192,
     };
@@ -851,7 +851,7 @@ export class MockBridge implements Bridge {
       phases: [{ phase: 'report', elapsedMs: 900 }],
       memorySamples: [],
       memoryPrompts: 0,
-      mbPerCut: 1.17,
+      mbPerCut: 1.40,
       mbPerCutSource: 'measured-m5',
       wallMs: 900,
       ...overrides,
