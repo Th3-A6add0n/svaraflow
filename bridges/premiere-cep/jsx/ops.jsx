@@ -32,10 +32,7 @@ function svfCapabilities() {
             if (qs) {
                 var razorOk = false;
                 try {
-                    var vt = qs.getVideoTrackAt ? qs.getVideoTrackAt(0) : null;
-                    if (vt && typeof vt.razor === "function") razorOk = true;
-                    var at = qs.getAudioTrackAt ? qs.getAudioTrackAt(0) : null;
-                    if (at && typeof at.razor === "function") razorOk = true;
+                    razorOk = typeof qs.razor === "function";
                 } catch (ignoredRazor) {}
                 caps.razor = razorOk && typeof qs.getVideoTrackAt === "function" && typeof qs.getAudioTrackAt === "function";
                 try {
@@ -65,6 +62,7 @@ function svfHandle(type, payloadJson) {
         if (type === "restore.prepare") return svfRestorePrepare(payload);
         if (type === "transitions.apply") return svfTransitionsApply(payload);
         if (type === "transitions.read") return svfTransitionsRead(payload);
+        if (type === "locks.restore") return svfLocksRestore(payload);
         if (type === "sequence.usage") return svfSequenceUsage(payload);
         return { __svfError: { code: "unsupported_message", message: "CEP bridge does not handle " + type } };
     } catch (error) {
@@ -490,20 +488,11 @@ function svfCutBatch(payload) {
     } else if (String(qeSeq.name) !== String(seq.name)) {
         svfErr("active_sequence_mismatch", "QE active sequence does not match " + seq.name);
     }
-    var qeTrackCache = {};
-    function qeTrackFor(kind, index) {
-        var key = String(kind) + ":" + String(index);
-        if (!qeTrackCache[key]) {
-            qeTrackCache[key] = kind === "video" ? qeSeq.getVideoTrackAt(index) : qeSeq.getAudioTrackAt(index);
-        }
-        return qeTrackCache[key];
-    }
     var counts = { razors: 0, removes: 0, moves: 0, transitionsRemoved: 0, transitionsAdded: 0, markersMoved: 0, markersDeleted: 0, cleared: 0, cloned: 0, read: 0 };
     var operations = payload.operations || [];
     // Keep the clip map across batches of the same run. The globals persist
     // in the CEP ExtendScript engine; rebuilding the map on every batch made
-    // long cuts quadratic. A razor invalidates the touched track's map and
-    // the next lookup rebuilds it from the live track.
+    // long cuts quadratic. A sequence razor invalidates every track's map.
     if (typeof SVF_CLIP_CACHE === "undefined" || !SVF_CLIP_CACHE || Number(payload.batchIndex || 0) === 0) {
         SVF_CLIP_CACHE = {};
     }
@@ -551,70 +540,117 @@ function svfCutBatch(payload) {
         if (!cache.byFull) rebuildClipCache(cache);
         return cache.byFull[String(start) + "|" + String(end) + "|" + String(inPoint)] || null;
     }
-    for (var i = 0; i < operations.length; i++) {
-        var op = operations[i];
-        var kind = op.track.kind;
-        var index = Number(op.track.index);
-        if (op.op === "razor") {
-            var qeTrack = qeTrackFor(kind, index);
-            if (!qeTrack || typeof qeTrack.razor !== "function") svfErr("qe_razor_missing", "QE razor is unavailable on " + kind + " " + index);
-            var timecode = svfTimecodeFromTicks(Number(op.at), tpf);
-            qeTrack.razor(timecode, false, false);
-            invalidateClipCache(kind, index);
-            counts.razors += 1;
-        } else if (op.op === "remove") {
-            var removeCache = clipCacheFor(kind, index);
-            var removeStart = Number(op.start);
-            var removeEnd = Number(op.end);
-            var clip = lookupSpanClip(removeCache, removeStart, removeEnd);
-            if (!clip) {
-                clip = svfFindClipByTicks(removeCache.track, removeStart, removeEnd, 0, false);
-                if (clip) {
-                    invalidateClipCache(kind, index);
-                    removeCache = clipCacheFor(kind, index);
-                }
-            } else {
-                delete removeCache.bySpan[String(removeStart) + "|" + String(removeEnd)];
-                // Leave the removed clip's byFull entry: no planned move asks
-                // for a removed span again, and scanning byFull per remove made
-                // long cuts quadratic.
+    // One QE sequence razor per distinct boundary; tracks not touched in this
+    // batch are temporarily locked so the sequence razor cannot split them.
+    var activeTrackKeys = {};
+    var expectedTracks = payload.expectedBefore || [];
+    for (var eb = 0; eb < expectedTracks.length; eb++) {
+        var et = expectedTracks[eb].track || {};
+        activeTrackKeys[String(et.kind) + ":" + String(et.index)] = true;
+    }
+    var seqRazorTimes = {};
+    var tempLocks = [];
+    function lockNonTargets(tracks, kind) {
+        for (var lt = 0; lt < tracks.numTracks; lt++) {
+            var key = String(kind) + ":" + String(lt);
+            if (activeTrackKeys[key]) continue;
+            var tr = tracks[lt];
+            if (!tr || tr.clips.numItems <= 0 || svfIsLocked(tr)) continue;
+            tr.setLocked(1);
+            if (!svfIsLocked(tr)) {
+                svfErr("temp_lock_failed", "could not lock non-target " + kind + " " + lt);
             }
-            if (!clip) svfErr("remove_piece_missing", "remove piece not found on " + kind + " " + index + " [" + op.start + ", " + op.end + ")");
-            clip.remove(false, false);
-            counts.removes += 1;
-        } else if (op.op === "move") {
-            var moveCache = clipCacheFor(kind, index);
-            var fromStart = Number(op.fromStart);
-            var fromEnd = Number(op.fromEnd);
-            var fromIn = Number(op.fromInPoint);
-            var moveClip = lookupFullClip(moveCache, fromStart, fromEnd, fromIn);
-            if (!moveClip) {
-                moveClip = svfFindClipByTicks(moveCache.track, fromStart, fromEnd, fromIn, true);
-                if (moveClip) invalidateClipCache(kind, index);
-            } else {
-                delete moveCache.byFull[String(fromStart) + "|" + String(fromEnd) + "|" + String(fromIn)];
-                delete moveCache.bySpan[String(fromStart) + "|" + String(fromEnd)];
-            }
-            if (!moveClip) svfErr("move_piece_missing", "move piece not found on " + kind + " " + index + " [" + op.fromStart + ", " + op.fromEnd + ")");
-            var moveOk = moveClip.move(String(op.delta));
-            if (moveOk === false) svfErr("move_failed", "TrackItem.move returned false on " + kind + " " + index);
-            // Each kept piece is moved once, in ascending timeline order, and
-            // no later lookup asks for its moved span; skip re-reading the
-            // moved clip's bounds (three wrapper reads per move).
-            counts.moves += 1;
-        } else {
-            svfErr("unknown_operation", "unknown cut operation " + String(op.op));
+            tempLocks.push({ kind: kind, index: lt });
         }
     }
+    function restoreTempLocks() {
+        var failed = [];
+        for (var ti = tempLocks.length - 1; ti >= 0; ti--) {
+            var item = tempLocks[ti];
+            var track = item.kind === "video" ? seq.videoTracks[item.index] : seq.audioTracks[item.index];
+            try {
+                track.setLocked(0);
+            } catch (ignoredUnlock) {}
+            if (svfIsLocked(track)) failed.push(item.kind + ":" + item.index);
+        }
+        tempLocks = [];
+        return failed;
+    }
+    var operationError = null;
+    try {
+        lockNonTargets(seq.videoTracks, "video");
+        lockNonTargets(seq.audioTracks, "audio");
+        for (var i = 0; i < operations.length; i++) {
+            var op = operations[i];
+            var kind = op.track.kind;
+            var index = Number(op.track.index);
+            if (op.op === "razor") {
+                var atKey = String(op.at);
+                if (seqRazorTimes[atKey]) continue;
+                if (!qeSeq || typeof qeSeq.razor !== "function") svfErr("qe_sequence_razor_missing", "QE sequence razor is unavailable");
+                var timecode = svfTimecodeFromTicks(Number(op.at), tpf);
+                qeSeq.razor(timecode, false, false);
+                seqRazorTimes[atKey] = true;
+                for (var cacheKey in clipCaches) {
+                    clipCaches[cacheKey].bySpan = null;
+                    clipCaches[cacheKey].byFull = null;
+                }
+                counts.razors += 1;
+            } else if (op.op === "remove") {
+                var removeCache = clipCacheFor(kind, index);
+                var removeStart = Number(op.start);
+                var removeEnd = Number(op.end);
+                var clip = lookupSpanClip(removeCache, removeStart, removeEnd);
+                if (!clip) {
+                    clip = svfFindClipByTicks(removeCache.track, removeStart, removeEnd, 0, false);
+                    if (clip) {
+                        invalidateClipCache(kind, index);
+                        removeCache = clipCacheFor(kind, index);
+                    }
+                } else {
+                    delete removeCache.bySpan[String(removeStart) + "|" + String(removeEnd)];
+                }
+                if (!clip) svfErr("remove_piece_missing", "remove piece not found on " + kind + " " + index + " [" + op.start + ", " + op.end + ")");
+                clip.remove(false, false);
+                counts.removes += 1;
+            } else if (op.op === "move") {
+                var moveCache = clipCacheFor(kind, index);
+                var fromStart = Number(op.fromStart);
+                var fromEnd = Number(op.fromEnd);
+                var fromIn = Number(op.fromInPoint);
+                var moveClip = lookupFullClip(moveCache, fromStart, fromEnd, fromIn);
+                if (!moveClip) {
+                    moveClip = svfFindClipByTicks(moveCache.track, fromStart, fromEnd, fromIn, true);
+                    if (moveClip) invalidateClipCache(kind, index);
+                } else {
+                    delete moveCache.byFull[String(fromStart) + "|" + String(fromEnd) + "|" + String(fromIn)];
+                    delete moveCache.bySpan[String(fromStart) + "|" + String(fromEnd)];
+                }
+                if (!moveClip) svfErr("move_piece_missing", "move piece not found on " + kind + " " + index + " [" + op.fromStart + ", " + op.fromEnd + ")");
+                var moveOk = moveClip.move(String(op.delta));
+                if (moveOk === false) svfErr("move_failed", "TrackItem.move returned false on " + kind + " " + index);
+                counts.moves += 1;
+            } else {
+                svfErr("unknown_operation", "unknown cut operation " + String(op.op));
+            }
+        }
+    } catch (operation) {
+        operationError = operation;
+    }
+    var failedLocks = restoreTempLocks();
+    if (failedLocks.length) {
+        svfErr("lock_restore_failed", "could not restore temporary track locks: " + failedLocks.join(", "));
+    }
+    if (operationError) throw operationError;
     var transitionsReadback = [];
     if (payload.lastBatch && ((payload.transitionRemove && payload.transitionRemove.length) || (payload.transitionAdd && payload.transitionAdd.length))) {
         transitionsReadback = svfApplyTransitions(seq, tpf, payload.transitionRemove || [], payload.transitionAdd || [], counts);
     }
     if (payload.lastBatch) {
         if (app.project.path) app.project.save();
-        for (var cacheKey in clipCaches) {
-            clipCaches[cacheKey].bySpan = null;
-            clipCaches[cacheKey].byFull = null;
+        for (var cacheKey2 in clipCaches) {
+            clipCaches[cacheKey2].bySpan = null;
+            clipCaches[cacheKey2].byFull = null;
         }
         SVF_CLIP_CACHE = null;
     }
@@ -625,6 +661,61 @@ function svfCutBatch(payload) {
         counts: counts,
         elapsedMs: new Date().getTime() - started,
         transitions: transitionsReadback
+    };
+}
+
+function svfLocksRestore(payload) {
+    var started = new Date().getTime();
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var requested = payload.tracks || [];
+    if (!requested.length) svfErr("lock_states_missing", "no track lock states were supplied");
+    if (requested.length > 256) svfErr("too_many_tracks", "too many track lock states were supplied");
+    var changed = 0;
+    for (var i = 0; i < requested.length; i++) {
+        var item = requested[i] || {};
+        var ref = item.track || {};
+        var kind = String(ref.kind || "");
+        var index = Number(ref.index);
+        if (kind !== "video" && kind !== "audio") svfErr("track_kind_invalid", "invalid track kind " + kind);
+        if (!(index >= 0) || Math.floor(index) !== index) svfErr("track_index_invalid", "invalid track index " + ref.index);
+        var track = svfTrackByRef(seq, kind, index);
+        var want = !!item.locked;
+        if (svfIsLocked(track) !== want) {
+            track.setLocked(want ? 1 : 0);
+            changed += 1;
+            if (svfIsLocked(track) !== want) {
+                svfErr("lock_restore_failed", "could not restore lock state on " + kind + " " + index);
+            }
+        }
+    }
+    var actual = [];
+    var v;
+    var a;
+    for (v = 0; v < seq.videoTracks.numTracks; v++) {
+        actual.push({ track: { kind: "video", index: v }, locked: svfIsLocked(seq.videoTracks[v]) });
+    }
+    for (a = 0; a < seq.audioTracks.numTracks; a++) {
+        actual.push({ track: { kind: "audio", index: a }, locked: svfIsLocked(seq.audioTracks[a]) });
+    }
+    for (var k = 0; k < requested.length; k++) {
+        var wantItem = requested[k] || {};
+        var wantRef = wantItem.track || {};
+        var found = false;
+        for (var m = 0; m < actual.length; m++) {
+            if (String(actual[m].track.kind) === String(wantRef.kind) && Number(actual[m].track.index) === Number(wantRef.index)) {
+                found = actual[m].locked === !!wantItem.locked;
+                break;
+            }
+        }
+        if (!found) svfErr("lock_restore_failed", "lock state read-back mismatch on " + wantRef.kind + " " + wantRef.index);
+    }
+    if (changed > 0 && app.project && app.project.path) app.project.save();
+    return {
+        requestId: String(payload.requestId || ""),
+        sequenceId: String(seq.sequenceID),
+        tracks: actual,
+        changed: changed,
+        elapsedMs: new Date().getTime() - started
     };
 }
 

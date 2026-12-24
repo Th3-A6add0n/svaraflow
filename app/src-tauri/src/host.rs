@@ -250,6 +250,42 @@ pub async fn cut_apply(
         .map_err(bridge_error)
 }
 
+/// Restore the original host track locks recorded before a run's temporary locks.
+async fn restore_record_locks(state: &AppState, record: &RunRecord) -> Result<(), AppError> {
+    if record.original_locks.is_empty() {
+        return Ok(());
+    }
+    let bridge = state
+        .bridge
+        .clone()
+        .ok_or_else(|| AppError::new("host_disconnected", "the bridge server did not start"))?;
+    if bridge.connected_host().await.is_none() {
+        return Err(AppError::new(
+            "host_disconnected",
+            "the host bridge is not connected",
+        ));
+    }
+    let host = core_host::RemoteHost::new(bridge);
+    let response = core_host::HostAdapter::locks_restore(
+        &host,
+        &core_host::LocksRestoreRequest {
+            request_id: format!("restore-locks-{}", record.backup_id),
+            sequence_id: record.sequence_id.clone(),
+            sequence_name: record.sequence_name.clone(),
+            tracks: record.original_locks.clone(),
+        },
+    )
+    .await
+    .map_err(bridge_error)?;
+    if !core_host::lock_states_match(&record.original_locks, &response.tracks) {
+        return Err(AppError::new(
+            "lock_restore_failed",
+            "host track lock state did not match the original state",
+        ));
+    }
+    Ok(())
+}
+
 /// Restore a backup by id through the product restore path.
 #[tauri::command]
 pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Result<(), AppError> {
@@ -258,7 +294,11 @@ pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Re
         return Ok(());
     }
     let host = core_host::RemoteHost::new(server(&state)?);
-    let (sequence_id, sequence_name) = match state.runs.find(&backup_id) {
+    let record = state.runs.find(&backup_id);
+    if let Some(record) = record.as_ref() {
+        restore_record_locks(&state, record).await?;
+    }
+    let (sequence_id, sequence_name) = match record {
         Some(record) => (record.sequence_id, record.sequence_name),
         None => {
             let sequence = core_host::HostAdapter::sequence_get(&host)
@@ -340,23 +380,34 @@ pub struct MemoryCheck {
     pub available_mb: f64,
 }
 
+#[derive(Clone, Default)]
+struct RunSequenceState {
+    id: String,
+    name: String,
+    original_locks: Vec<core_host::TrackLockState>,
+}
+
 struct AppRunCallbacks {
     app: tauri::AppHandle,
     job_id: String,
-    sequence: std::sync::Mutex<(String, String)>,
+    sequence: Arc<std::sync::Mutex<RunSequenceState>>,
 }
 
 #[async_trait]
 impl core_host::RunCallbacks for AppRunCallbacks {
     async fn on_sequence(&self, sequence: &core_host::SequenceInfo) {
         if let Ok(mut guard) = self.sequence.lock() {
-            *guard = (sequence.id.clone(), sequence.name.clone());
+            *guard = RunSequenceState {
+                id: sequence.id.clone(),
+                name: sequence.name.clone(),
+                original_locks: sequence.lock_states(),
+            };
         }
     }
 
     async fn on_progress(&self, progress: core_host::RunProgress) {
         if let Some(backup_id) = progress.backup_id.as_ref() {
-            let (sequence_id, sequence_name) = self
+            let snapshot = self
                 .sequence
                 .lock()
                 .map(|guard| guard.clone())
@@ -365,13 +416,14 @@ impl core_host::RunCallbacks for AppRunCallbacks {
             state.runs.write_journal(RunRecord {
                 id: format!("journal-{}", self.job_id),
                 kind: "silence".to_string(),
-                sequence_name,
-                sequence_id,
+                sequence_name: snapshot.name,
+                sequence_id: snapshot.id,
                 backup_id: backup_id.clone(),
                 backup_name: backup_id.clone(),
                 at: crate::demo::iso8601_now(),
                 saved_ms: None,
                 restore_available: true,
+                original_locks: snapshot.original_locks,
             });
         }
         let _ = self.app.emit(
@@ -521,10 +573,11 @@ pub async fn silence_run(
     if let Ok(mut jobs) = state.run_jobs.lock() {
         jobs.insert(job_id.clone(), cancel.clone());
     }
+    let sequence_state = Arc::new(std::sync::Mutex::new(RunSequenceState::default()));
     let callbacks = Arc::new(AppRunCallbacks {
         app,
         job_id: job_id.clone(),
-        sequence: std::sync::Mutex::new((String::new(), String::new())),
+        sequence: sequence_state.clone(),
     });
     let runtime = core_host::RunRuntime {
         cancel,
@@ -544,6 +597,10 @@ pub async fn silence_run(
     if let Ok(mut jobs) = state.run_jobs.lock() {
         jobs.remove(&job_id);
     }
+    let sequence_snapshot = sequence_state
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
     let report = outcome.map_err(bridge_error)?;
     if let Some(backup_id) = &report.backup_id {
         let has_effect = report.batches_applied > 0
@@ -567,6 +624,7 @@ pub async fn silence_run(
                         | core_host::RunStatus::TimedOut
                         | core_host::RunStatus::MemoryStopped
                 ) && (report.batches_applied > 0 || report.restore_offered),
+                original_locks: sequence_snapshot.original_locks.clone(),
             });
         }
     }
@@ -614,12 +672,21 @@ pub async fn pending_restore(state: State<'_, AppState>) -> Result<Option<RunRec
     if demo_for(&state).await.is_some() {
         return Ok(None);
     }
-    Ok(state.runs.pending())
+    let pending = state.runs.pending();
+    if let Some(record) = pending.as_ref() {
+        // Crash recovery: put the journaled original lock state back as soon
+        // as the app asks for the journal. Restore/Dismiss also retry it.
+        let _ = restore_record_locks(&state, record).await;
+    }
+    Ok(pending)
 }
 
 /// Dismiss the pending crash-recovery entry without restoring.
 #[tauri::command]
 pub async fn dismiss_pending_restore(state: State<'_, AppState>) -> Result<(), AppError> {
+    if let Some(record) = state.runs.pending() {
+        restore_record_locks(&state, &record).await?;
+    }
     state.runs.clear_journal();
     Ok(())
 }

@@ -43,6 +43,9 @@ pub struct RunRecord {
     pub saved_ms: Option<u64>,
     /// Whether Restore is still available.
     pub restore_available: bool,
+    /// Original lock state of every track before any temporary cut lock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub original_locks: Vec<core_host::TrackLockState>,
 }
 
 /// Demo host state.
@@ -215,6 +218,7 @@ impl DemoHost {
                     .sum(),
             ),
             restore_available: true,
+            original_locks: Vec::new(),
         });
         ApplyReport {
             applied: valid.len() as u64,
@@ -240,6 +244,7 @@ impl DemoHost {
             at: iso8601_now(),
             saved_ms: None,
             restore_available: true,
+            original_locks: Vec::new(),
         });
         ApplyReport {
             applied: plan.chunks.len() as u64,

@@ -21,9 +21,10 @@ use crate::memory::{
 };
 use crate::planner::{plan_cut, verify_clips, ClipVerification, CutPlanInput, ScopeLimit};
 use crate::protocol::{
-    AudioRenderRequest, ClipInfo, ClipsReadRequest, CutBatchRequest, MarkerInfo,
-    MarkersApplyRequest, ScopeMode, Tick, TickRange, TrackConfig, TrackKind, TrackMode, TrackRef,
-    TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
+    lock_states_match, AudioRenderRequest, ClipInfo, ClipsReadRequest, CutBatchRequest,
+    LocksRestoreRequest, MarkerInfo, MarkersApplyRequest, ScopeMode, Tick, TickRange, TrackConfig,
+    TrackKind, TrackLockState, TrackMode, TrackRef, TransitionInfo, TransitionsApplyRequest,
+    TransitionsReadRequest,
 };
 
 static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -443,6 +444,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         })
         .await;
     let sequence = host.sequence_get().await?;
+    let original_locks: Vec<TrackLockState> = sequence.lock_states();
     runtime.callbacks.on_sequence(&sequence).await;
     report.sequence_id = sequence.id.clone();
     report.sequence_name = sequence.name.clone();
@@ -808,6 +810,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let inline_transition_plan =
         !plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty();
     let mut inline_transitions: Option<crate::protocol::BatchReport> = None;
+    let mut cut_attempted = false;
     for batch in &plan.batches {
         if runtime.cancel.is_cancelled() {
             stop_status = Some((
@@ -872,6 +875,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             },
             last_batch: is_last_batch,
         };
+        cut_attempted = true;
         match host.cut_batch(&cut_request).await {
             Ok(batch_report) => {
                 if is_last_batch && inline_transition_plan {
@@ -913,6 +917,43 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             "the run was cancelled after the last cut batch".to_string(),
             report.batches_applied > 0,
         ));
+    }
+    // Temporary sequence-razor locks are always released inside the CEP
+    // batch eval; restore the journaled original lock state again here so a
+    // leak on success, error, cancel or timeout cannot survive the run.
+    if cut_attempted {
+        let locks_started = Instant::now();
+        let locks_result = host
+            .locks_restore(&LocksRestoreRequest {
+                request_id: format!("{run_id}-locks"),
+                sequence_id: sequence.id.clone(),
+                sequence_name: sequence.name.clone(),
+                tracks: original_locks.clone(),
+            })
+            .await;
+        phases.push(PhaseTiming {
+            phase: "locksRestore".to_string(),
+            elapsed_ms: elapsed_ms(locks_started),
+        });
+        let lock_error = match locks_result {
+            Ok(response) if lock_states_match(&original_locks, &response.tracks) => None,
+            Ok(_) => Some(Error::Host {
+                code: "lock_restore_failed".to_string(),
+                message: "host track lock state did not match the original state".to_string(),
+            }),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = lock_error {
+            let (code, message) = match error {
+                Error::Host { code, message } => (code, message),
+                Error::Timeout => (
+                    "host_timeout".to_string(),
+                    "lock restore timed out".to_string(),
+                ),
+                other => ("lock_restore_failed".to_string(), other.to_string()),
+            };
+            stop_status = Some((RunStatus::Failed, code, message, true));
+        }
     }
     if let Some((status, code, message, restore)) = stop_status {
         phases.push(PhaseTiming {
