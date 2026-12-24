@@ -9,12 +9,12 @@ use crate::error::{Error, Result};
 use crate::protocol::{
     ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, BackupInfo, BatchReport,
     CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
-    MarkersApplyRequest, Range, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
-    ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse,
-    TransitionsApplyRequest, TransitionsReadRequest, TransitionsReadResponse, AUDIO_MAP,
-    AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, MARKERS_APPLY,
-    RESTORE, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE,
-    TRANSITIONS_APPLY, TRANSITIONS_READ,
+    LocksRestoreRequest, LocksRestoreResponse, MarkersApplyRequest, Range, RestoreBatchRequest,
+    RestorePrepareRequest, RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo,
+    SequenceUsageRequest, SequenceUsageResponse, TransitionsApplyRequest, TransitionsReadRequest,
+    TransitionsReadResponse, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ,
+    CUT_APPLY, CUT_BATCH, LOCKS_RESTORE, MARKERS_APPLY, RESTORE, RESTORE_BATCH, RESTORE_PREPARE,
+    SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY, TRANSITIONS_READ,
 };
 use crate::server::BridgeServer;
 
@@ -76,6 +76,9 @@ pub trait HostAdapter: Send + Sync {
 
     /// Move or delete sequence markers (UXP).
     async fn markers_apply(&self, request: &MarkersApplyRequest) -> Result<BatchReport>;
+
+    /// Restore the original locked state of sequence tracks (CEP).
+    async fn locks_restore(&self, request: &LocksRestoreRequest) -> Result<LocksRestoreResponse>;
 
     /// Read clips, markers and transitions back from the sequence (UXP).
     async fn clips_read(&self, request: &ClipsReadRequest) -> Result<ClipsReadResponse>;
@@ -181,6 +184,10 @@ impl HostAdapter for RemoteHost {
 
     async fn markers_apply(&self, request: &MarkersApplyRequest) -> Result<BatchReport> {
         self.server.call(MARKERS_APPLY, json!(request)).await
+    }
+
+    async fn locks_restore(&self, request: &LocksRestoreRequest) -> Result<LocksRestoreResponse> {
+        self.server.call(LOCKS_RESTORE, json!(request)).await
     }
 
     async fn clips_read(&self, request: &ClipsReadRequest) -> Result<ClipsReadResponse> {

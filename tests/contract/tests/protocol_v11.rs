@@ -854,3 +854,62 @@ fn track_config_wire_shape_uses_lowercase_modes() {
     assert_eq!(value["track"]["index"], 0);
     let _ = SCOPE_GET;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn locks_restore_round_trips_original_track_states_on_cep() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    let tracks = vec![
+        core_host::TrackLockState {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            locked: false,
+        },
+        core_host::TrackLockState {
+            track: TrackRef {
+                kind: TrackKind::Audio,
+                index: 1,
+            },
+            locked: true,
+        },
+    ];
+    let request = core_host::LocksRestoreRequest {
+        request_id: "locks-1".to_string(),
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        tracks: tracks.clone(),
+    };
+    let response = core_host::LocksRestoreResponse {
+        request_id: "locks-1".to_string(),
+        sequence_id: "seq-1".to_string(),
+        tracks: tracks.clone(),
+        changed: 1,
+        elapsed_ms: 4,
+    };
+    let request_future = server.call_to::<core_host::LocksRestoreResponse>(
+        BridgeComponent::Cep,
+        core_host::LOCKS_RESTORE,
+        json!(request),
+    );
+    let host_future = async {
+        let sent = cep.recv().await;
+        assert_eq!(sent.message_type, core_host::LOCKS_RESTORE);
+        assert_eq!(sent.payload["tracks"][1]["locked"], true);
+        let id = sent.id.clone().expect("id");
+        cep.send(&Envelope::response(
+            id,
+            core_host::LOCKS_RESTORE,
+            json!(response),
+        ))
+        .await;
+    };
+    let (parsed, ()) = tokio::join!(request_future, host_future);
+    let parsed = parsed.expect("locks restore");
+    assert_eq!(parsed.changed, 1);
+    assert!(core_host::lock_states_match(&tracks, &parsed.tracks));
+}

@@ -162,6 +162,7 @@
     "restore.prepare": true,
     "transitions.apply": true,
     "transitions.read": true,
+    "locks.restore": true,
     "sequence.usage": true
   };
   var wavPreset = "";

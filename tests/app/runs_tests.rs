@@ -28,6 +28,7 @@ fn record(id: &str, backup_id: &str) -> RunRecord {
         at: "2026-12-20T00:00:00Z".to_string(),
         saved_ms: Some(1200),
         restore_available: true,
+        original_locks: Vec::new(),
     }
 }
 
@@ -99,4 +100,36 @@ fn clearing_and_dismissing_the_journal_removes_the_file() {
     store.clear_journal();
     assert!(store.pending().is_none());
     assert!(!dir.join("run-journal.json").exists());
+}
+
+#[test]
+fn journal_persists_original_track_lock_states() {
+    let dir = temp_dir("journal-locks");
+    let store = RunStore::open(&dir);
+    let locks = vec![
+        core_host::TrackLockState {
+            track: core_host::TrackRef {
+                kind: core_host::TrackKind::Video,
+                index: 0,
+            },
+            locked: false,
+        },
+        core_host::TrackLockState {
+            track: core_host::TrackRef {
+                kind: core_host::TrackKind::Audio,
+                index: 1,
+            },
+            locked: true,
+        },
+    ];
+    let mut entry = record("journal-locks", "backup-locks");
+    entry.original_locks = locks.clone();
+    store.write_journal(entry);
+    let reopened = RunStore::open(&dir);
+    let pending = reopened.pending().expect("pending journal");
+    assert_eq!(pending.original_locks, locks);
+    assert!(core_host::lock_states_match(
+        &locks,
+        &pending.original_locks
+    ));
 }

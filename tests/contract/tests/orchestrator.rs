@@ -7,16 +7,16 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use core_host::{
-    execute_restore, execute_silence_run, ApplyReport, AudioMap, AudioRenderRequest,
-    AudioRenderResponse, AudioTrack, BackupInfo, BatchCounts, BatchReport, CancelToken,
-    CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation, Error,
-    HostAdapter, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, MemoryChoice,
-    MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks, RestoreBatchRequest,
-    RestorePrepareRequest, RestorePrepareResponse, RestoreRequest, RunCallbacks, RunProgress,
-    RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection, SequenceInfo,
-    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind, TrackModeChoice,
-    TrackRef, TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
-    TransitionsReadResponse, VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
+    lock_states_match, execute_restore, execute_silence_run, ApplyReport, AudioMap,
+    AudioRenderRequest, AudioRenderResponse, AudioTrack, BackupInfo, BatchCounts, BatchReport,
+    CancelToken, CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
+    Error, HostAdapter, LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo,
+    MarkerMove, MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler,
+    NoopCallbacks, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
+    RestoreRequest, RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode,
+    ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange,
+    TrackKind, TrackLockState, TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest,
+    TransitionsReadRequest, TransitionsReadResponse, VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
 };
 
 fn frames(count: u64) -> Tick {
@@ -76,6 +76,8 @@ struct FakeState {
     backup_clips: Vec<core_host::ClipInfo>,
     backup_markers: Vec<MarkerInfo>,
     backup_transitions: Vec<TransitionInfo>,
+    actual_locks: Vec<TrackLockState>,
+    lock_restore_calls: Vec<LocksRestoreRequest>,
 }
 
 struct FakeHost {
@@ -85,6 +87,8 @@ struct FakeHost {
     state: Mutex<FakeState>,
     fail_backup: AtomicBool,
     timeout_batch: Mutex<Option<u32>>,
+    error_batch: Mutex<Option<u32>>,
+    leak_lock: Mutex<Option<TrackLockState>>,
     corrupt_after_cut: AtomicBool,
     render_silent_middle: AtomicBool,
     render_error: AtomicBool,
@@ -189,6 +193,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             start: frames(35),
         });
     }
+    let actual_locks = sequence.lock_states();
     FakeHost {
         sequence,
         scope,
@@ -207,9 +212,13 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             backup_clips: Vec::new(),
             backup_markers: Vec::new(),
             backup_transitions: Vec::new(),
+            actual_locks,
+            lock_restore_calls: Vec::new(),
         }),
         fail_backup: AtomicBool::new(false),
         timeout_batch: Mutex::new(None),
+        error_batch: Mutex::new(None),
+        leak_lock: Mutex::new(None),
         corrupt_after_cut: AtomicBool::new(false),
         render_silent_middle: AtomicBool::new(true),
         render_error: AtomicBool::new(false),
@@ -346,6 +355,17 @@ impl HostAdapter for FakeHost {
     async fn cut_batch(&self, request: &CutBatchRequest) -> core_host::Result<BatchReport> {
         let mut state = self.state.lock().unwrap();
         state.cut_calls.push(request.clone());
+        if let Some(leaked) = self.leak_lock.lock().unwrap().take() {
+            if let Some(row) = state.actual_locks.iter_mut().find(|row| row.track == leaked.track) {
+                row.locked = leaked.locked;
+            }
+        }
+        if *self.error_batch.lock().unwrap() == Some(request.batch_index) {
+            return Err(Error::Host {
+                code: "batch_failed".to_string(),
+                message: "injected batch failure".to_string(),
+            });
+        }
         if *self.timeout_batch.lock().unwrap() == Some(request.batch_index) {
             return Err(Error::Timeout);
         }
@@ -543,6 +563,32 @@ impl HostAdapter for FakeHost {
             },
             elapsed_ms: 1,
             transitions: Vec::new(),
+        })
+    }
+
+    async fn locks_restore(
+        &self,
+        request: &LocksRestoreRequest,
+    ) -> core_host::Result<LocksRestoreResponse> {
+        let mut state = self.state.lock().unwrap();
+        state.lock_restore_calls.push(request.clone());
+        let before = state.actual_locks.clone();
+        for want in &request.tracks {
+            if let Some(row) = state.actual_locks.iter_mut().find(|row| row.track == want.track) {
+                row.locked = want.locked;
+            }
+        }
+        let changed = state
+            .actual_locks
+            .iter()
+            .filter(|row| !before.iter().any(|old| old == *row))
+            .count() as u32;
+        Ok(LocksRestoreResponse {
+            request_id: request.request_id.clone(),
+            sequence_id: request.sequence_id.clone(),
+            tracks: state.actual_locks.clone(),
+            changed,
+            elapsed_ms: 1,
         })
     }
 
@@ -1118,4 +1164,136 @@ async fn invalid_request_or_empty_scope_returns_error_before_backup() {
         },
         TICKS_PER_MS,
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn success_restores_original_track_locks_and_keeps_user_locked_tracks_locked() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    // The user had A2 locked before the run.
+    host.sequence.tracks[1].locked = true;
+    host.state.lock().unwrap().actual_locks = host.sequence.lock_states();
+    let original = host.sequence.lock_states();
+    assert!(original.iter().any(|row| row.locked));
+    // Simulate a temporary lock left on V1 by a batch.
+    let v1 = TrackRef {
+        kind: TrackKind::Video,
+        index: 0,
+    };
+    *host.leak_lock.lock().unwrap() = Some(TrackLockState {
+        track: v1,
+        locked: true,
+    });
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    let state = host.state.lock().unwrap();
+    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert_eq!(
+        state
+            .actual_locks
+            .iter()
+            .find(|row| row.track == v1)
+            .map(|row| row.locked),
+        Some(false)
+    );
+    assert_eq!(state.actual_locks.last().map(|row| row.locked), Some(true));
+    let last = state.lock_restore_calls.last().expect("locks restored");
+    assert!(lock_states_match(&original, &last.tracks));
+    assert!(!last.request_id.is_empty());
+    assert!(report.phases.iter().any(|phase| phase.phase == "locksRestore"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_between_batches_restores_original_track_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.sequence.tracks[1].locked = true;
+    host.state.lock().unwrap().actual_locks = host.sequence.lock_states();
+    let original = host.sequence.lock_states();
+    *host.leak_lock.lock().unwrap() = Some(TrackLockState {
+        track: TrackRef {
+            kind: TrackKind::Video,
+            index: 0,
+        },
+        locked: true,
+    });
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(
+        callbacks.clone(),
+        ScriptedSampler::new(Vec::new(), normal_sample()),
+    );
+    *callbacks.cancel_on_progress.lock().unwrap() = Some((run_time.cancel.clone(), 0));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Cancelled, "report: {report:?}");
+    let state = host.state.lock().unwrap();
+    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert_eq!(state.lock_restore_calls.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn timeout_restores_original_track_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.sequence.tracks[1].locked = true;
+    host.state.lock().unwrap().actual_locks = host.sequence.lock_states();
+    let original = host.sequence.lock_states();
+    *host.timeout_batch.lock().unwrap() = Some(0);
+    *host.leak_lock.lock().unwrap() = Some(TrackLockState {
+        track: TrackRef {
+            kind: TrackKind::Video,
+            index: 0,
+        },
+        locked: true,
+    });
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::TimedOut, "report: {report:?}");
+    let state = host.state.lock().unwrap();
+    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert_eq!(state.lock_restore_calls.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_error_restores_original_track_locks() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.sequence.tracks[1].locked = true;
+    host.state.lock().unwrap().actual_locks = host.sequence.lock_states();
+    let original = host.sequence.lock_states();
+    *host.error_batch.lock().unwrap() = Some(0);
+    *host.leak_lock.lock().unwrap() = Some(TrackLockState {
+        track: TrackRef {
+            kind: TrackKind::Video,
+            index: 0,
+        },
+        locked: true,
+    });
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Failed, "report: {report:?}");
+    assert_eq!(report.error_code.as_deref(), Some("batch_failed"));
+    assert!(report.restore_offered);
+    let state = host.state.lock().unwrap();
+    assert!(lock_states_match(&original, &state.actual_locks), "{:?}", state.actual_locks);
+    assert_eq!(state.lock_restore_calls.len(), 1);
 }

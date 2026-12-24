@@ -44,6 +44,8 @@ pub const TRANSITIONS_APPLY: &str = "transitions.apply";
 pub const TRANSITIONS_READ: &str = "transitions.read";
 /// `app -> bridge`: move or delete sequence markers in batches (UXP).
 pub const MARKERS_APPLY: &str = "markers.apply";
+/// `app -> bridge`: restore the original locked state of sequence tracks (CEP).
+pub const LOCKS_RESTORE: &str = "locks.restore";
 /// `app -> bridge`: read clips, markers and transitions back (UXP).
 pub const CLIPS_READ: &str = "clips.read";
 /// `app -> bridge`: render the sequence audio to a WAV file for the host-render fallback (CEP).
@@ -72,6 +74,7 @@ pub const MESSAGE_TYPES: &[&str] = &[
     TRANSITIONS_APPLY,
     TRANSITIONS_READ,
     MARKERS_APPLY,
+    LOCKS_RESTORE,
     CLIPS_READ,
     AUDIO_RENDER,
     SEQUENCE_USAGE,
@@ -381,6 +384,80 @@ pub struct SequenceInfo {
     /// Ticks per frame read from the sequence (`sequence.timebase`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticks_per_frame: Option<Tick>,
+}
+
+impl SequenceInfo {
+    /// Original lock state of every video and audio track in host order.
+    pub fn lock_states(&self) -> Vec<TrackLockState> {
+        let mut rows = Vec::with_capacity(self.video_tracks.len() + self.tracks.len());
+        for (index, track) in self.video_tracks.iter().enumerate() {
+            rows.push(TrackLockState {
+                track: TrackRef {
+                    kind: TrackKind::Video,
+                    index: index as u32,
+                },
+                locked: track.locked,
+            });
+        }
+        for (index, track) in self.tracks.iter().enumerate() {
+            rows.push(TrackLockState {
+                track: TrackRef {
+                    kind: TrackKind::Audio,
+                    index: index as u32,
+                },
+                locked: track.locked,
+            });
+        }
+        rows
+    }
+}
+
+/// One track's original or current lock state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackLockState {
+    /// Track reference.
+    pub track: TrackRef,
+    /// Whether the track is locked.
+    pub locked: bool,
+}
+
+/// True when every expected track exists with the same lock state.
+pub fn lock_states_match(expected: &[TrackLockState], actual: &[TrackLockState]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .all(|want| actual.iter().any(|got| got == want))
+}
+
+/// `locks.restore` request (CEP): restore original host track lock states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocksRestoreRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Original lock state of each track to restore.
+    pub tracks: Vec<TrackLockState>,
+}
+
+/// `locks.restore` response (CEP): actual lock state read back after restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocksRestoreResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Actual lock state of every sequence track after restore.
+    pub tracks: Vec<TrackLockState>,
+    /// Number of tracks whose lock flag changed.
+    pub changed: u32,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
 }
 
 /// How the user scoped the run.

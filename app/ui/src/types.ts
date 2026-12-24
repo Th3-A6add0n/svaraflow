@@ -325,6 +325,11 @@ export interface InstalledPack {
   totalBytes: number;
 }
 
+export interface TrackLockState {
+  track: { kind: 'video' | 'audio'; index: number };
+  locked: boolean;
+}
+
 export interface RunRecord {
   id: string;
   kind: 'silence' | 'captions';
@@ -333,6 +338,7 @@ export interface RunRecord {
   at: string;
   savedMs?: number;
   restoreAvailable: boolean;
+  originalLocks?: TrackLockState[];
 }
 
 export type RunStatus =
