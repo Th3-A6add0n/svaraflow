@@ -36,7 +36,7 @@ pub use installer::{
 pub use memory::{
     guard_ok, low_memory_text, projected_growth_mb, warning_needed, warning_text, MemoryChoice,
     MemoryPrompt, MemorySample, MemorySampler, SysInfoSampler, FREE_MIN_FRACTION,
-    FREE_PAUSE_FRACTION, MB_PER_CUT_PLACEHOLDER, PROJECTED_RSS_MAX_FRACTION, RSS_MAX_FRACTION,
+    FREE_PAUSE_FRACTION, MB_PER_CUT_MEASURED, PROJECTED_RSS_MAX_FRACTION, RSS_MAX_FRACTION,
     TARGET_PC_RAM_MB,
 };
 pub use orchestrator::{

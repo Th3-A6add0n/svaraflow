@@ -501,7 +501,7 @@ pub async fn sequence_usage(
 }
 
 fn memory_check_for(cuts: usize, sample: &core_host::MemorySample) -> MemoryCheck {
-    let projected = core_host::projected_growth_mb(cuts, core_host::MB_PER_CUT_PLACEHOLDER);
+    let projected = core_host::projected_growth_mb(cuts, core_host::MB_PER_CUT_MEASURED);
     MemoryCheck {
         warning_needed: core_host::warning_needed(sample, projected),
         premiere_rss_mb: sample.premiere_rss_mb,
@@ -563,8 +563,8 @@ pub async fn silence_run(
             }],
             memory_samples: Vec::new(),
             memory_prompts: 0,
-            mb_per_cut: core_host::MB_PER_CUT_PLACEHOLDER,
-            mb_per_cut_source: "placeholder-m1".to_string(),
+            mb_per_cut: core_host::MB_PER_CUT_MEASURED,
+            mb_per_cut_source: "measured-m5".to_string(),
             wall_ms: 0,
         });
     }
@@ -583,8 +583,8 @@ pub async fn silence_run(
         cancel,
         callbacks,
         sampler: Arc::new(core_host::SysInfoSampler::new()),
-        mb_per_cut: core_host::MB_PER_CUT_PLACEHOLDER,
-        mb_per_cut_source: "placeholder-m1".to_string(),
+        mb_per_cut: core_host::MB_PER_CUT_MEASURED,
+        mb_per_cut_source: "measured-m5".to_string(),
     };
     let run_request = core_host::RunRequest {
         scope: request.scope,

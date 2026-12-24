@@ -518,7 +518,7 @@ describe('Silences apply results', () => {
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     expect(await screen.findByText('Memory warning')).toBeInTheDocument();
     expect(
-      screen.getByText(/Premiere is using 12\.0 GB\. This run may need about 2\.5 GB more\. Save and restart Premiere first, or continue\./),
+      screen.getByText(/Premiere is using 12\.0 GB\. This run may need about 1\.1 GB more\. Save and restart Premiere first, or continue\./),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
