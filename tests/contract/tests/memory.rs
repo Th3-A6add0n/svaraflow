@@ -2,7 +2,7 @@
 
 use core_host::{
     guard_ok, low_memory_text, projected_growth_mb, warning_needed, warning_text, MemorySample,
-    MB_PER_CUT_PLACEHOLDER, PROJECTED_RSS_MAX_FRACTION, TARGET_PC_RAM_MB,
+    MB_PER_CUT_MEASURED, PROJECTED_RSS_MAX_FRACTION, TARGET_PC_RAM_MB,
 };
 
 fn sample(total: f64, available: f64, rss: Option<f64>) -> MemorySample {
@@ -17,7 +17,7 @@ fn sample(total: f64, available: f64, rss: Option<f64>) -> MemorySample {
 fn thresholds_match_the_author_decisions() {
     assert_eq!(TARGET_PC_RAM_MB, 16_384.0);
     assert!((TARGET_PC_RAM_MB * PROJECTED_RSS_MAX_FRACTION - 9_830.4).abs() < 0.01);
-    assert!((MB_PER_CUT_PLACEHOLDER - 2.57).abs() < 1e-9);
+    assert!((MB_PER_CUT_MEASURED - 1.17).abs() < 1e-9);
 }
 
 #[test]
@@ -47,13 +47,13 @@ fn free_memory_fractions_and_pause_threshold() {
 #[test]
 fn projection_uses_mb_per_cut_and_warns_above_60_percent() {
     let normal = sample(16_384.0, 12_000.0, Some(3_000.0));
-    // 1,000 cuts * placeholder 2.57 = 2,570 MB; 3,000 + 2,570 = 5,570 < 9,830.
-    let growth = projected_growth_mb(1_000, MB_PER_CUT_PLACEHOLDER);
-    assert!((growth - 2_570.0).abs() < 1e-6);
+    // 1,000 cuts * measured 1.17 = 1,170 MB; 3,000 + 1,170 = 4,170 < 9,830.
+    let growth = projected_growth_mb(1_000, MB_PER_CUT_MEASURED);
+    assert!((growth - 1_170.0).abs() < 1e-6);
     assert!(!warning_needed(&normal, growth));
 
-    // Starting at 8,000 MB + 2,570 = 10,570 > 9,830 -> warning.
-    let heavy = sample(16_384.0, 8_000.0, Some(8_000.0));
+    // Starting at 9,000 MB + 1,170 = 10,170 > 9,830 -> warning.
+    let heavy = sample(16_384.0, 7_000.0, Some(9_000.0));
     assert!(warning_needed(&heavy, growth));
     let text = warning_text(&heavy, growth);
     assert!(text.starts_with("Premiere is using "));

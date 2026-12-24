@@ -17,7 +17,7 @@ use crate::adapter::HostAdapter;
 use crate::error::{Error, Result};
 use crate::memory::{
     low_memory_text, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler, SysInfoSampler,
-    MB_PER_CUT_PLACEHOLDER,
+    MB_PER_CUT_MEASURED,
 };
 use crate::planner::{plan_cut, verify_clips, ClipVerification, CutPlanInput, ScopeLimit};
 use crate::protocol::{
@@ -132,21 +132,21 @@ pub struct RunRuntime {
     pub callbacks: Arc<dyn RunCallbacks>,
     /// Memory sampler.
     pub sampler: Arc<dyn MemorySampler>,
-    /// MB-per-cut factor used for memory projections (placeholder until M5).
+    /// MB-per-cut factor used for memory projections (measured in M5).
     pub mb_per_cut: f64,
     /// Source label of the factor.
     pub mb_per_cut_source: String,
 }
 
 impl RunRuntime {
-    /// Production runtime with the sysinfo sampler and placeholder factor.
+    /// Production runtime with the sysinfo sampler and measured MB-per-cut factor.
     pub fn production(callbacks: Arc<dyn RunCallbacks>) -> Self {
         Self {
             cancel: CancelToken::new(),
             callbacks,
             sampler: Arc::new(SysInfoSampler::new()),
-            mb_per_cut: MB_PER_CUT_PLACEHOLDER,
-            mb_per_cut_source: "placeholder-m1".to_string(),
+            mb_per_cut: MB_PER_CUT_MEASURED,
+            mb_per_cut_source: "measured-m5".to_string(),
         }
     }
 }
