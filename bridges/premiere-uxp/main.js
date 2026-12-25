@@ -656,26 +656,20 @@ async function runUxpCutBatchAttempt(payload, started) {
     }
     throw errorCodeError("trim_item_missing", "item missing before " + phase + " at " + item.clipStart);
   }
-  const itemCount = items.length;
-  items = null;
-  const freshItems = (await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
-  if (freshItems.length !== itemCount) {
-    throw errorCodeError(
-      "state_mismatch",
-      "track item count changed while preparing " + phase + ": " + itemCount + " -> " + freshItems.length
-    );
-  }
+  // Match targets to item objects from this single fetch and use those same
+  // handles synchronously inside the lock below. Re-fetching by index after
+  // the asynchronous start-time reads can return a different order.
   const prepared = phaseItems.map((item, position) => {
     const target = targets[position];
-    const freshItem = freshItems[target.index];
-    if (!freshItem) {
+    const matchedItem = items[target.index];
+    if (!matchedItem) {
       throw errorCodeError(
         "item_handle_invalid",
         "item missing for " + phase + " index " + target.index + " at " + target.start +
-          " (freshLen " + freshItems.length + ", valueType " + typeof freshItem + ")"
+          " (len " + items.length + ", valueType " + typeof matchedItem + ")"
       );
     }
-    const row = { item: freshItem, start: target.start };
+    const row = { item: matchedItem, start: target.start };
     if (phase === "clone") {
       return {
         kind: "clone",
