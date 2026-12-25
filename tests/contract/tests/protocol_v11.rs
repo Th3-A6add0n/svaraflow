@@ -569,6 +569,7 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
             index: 0,
         }],
         last_batch: true,
+        preserve_unsupported: false,
     };
     let prepare_response = RestorePrepareResponse {
         request_id: "restore-1".to_string(),
@@ -1101,11 +1102,14 @@ async fn fallback_reads_and_markers_route_to_cep_when_uxp_is_absent() {
     let decoded: BatchReport = decode(&response);
     assert_eq!(decoded.applied, 1);
 
-    // Once UXP is connected, the same shared requests route to UXP again.
+    // With the dev-only UXP routing switch on and UXP connected, the same
+    // shared requests route to UXP (the switch defaults off and never exists
+    // in release builds).
     let mut uxp = MockHost::connect(server.local_addr().port()).await;
     uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
         .await;
     wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+    server.set_uxp_dev_routing(true);
     let (request, _response) = exchange(
         &server,
         &mut uxp,
@@ -1158,6 +1162,7 @@ async fn uxp_cut_batch_routes_to_uxp_not_cep() {
     uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
         .await;
     wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+    server.set_uxp_dev_routing(true);
     let track = TrackRef {
         kind: TrackKind::Video,
         index: 0,
@@ -1212,4 +1217,151 @@ async fn uxp_cut_batch_routes_to_uxp_not_cep() {
     let decoded: BatchReport = decode(&response_envelope);
     assert_eq!(decoded.counts.trimmed, 1);
     assert!(core_host::MESSAGE_TYPES.contains(&UXP_CUT_BATCH));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn default_switch_off_routes_every_premiere_operation_to_cep_and_parks_uxp_cut() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    let mut uxp = MockHost::connect(server.local_addr().port()).await;
+    uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+
+    // Shared read routes to CEP even though UXP is connected.
+    let clips_payload = ClipsReadResponse {
+        request_id: "stable-read".to_string(),
+        batch_index: 0,
+        clips: Vec::new(),
+        markers: Vec::new(),
+        transitions: Vec::new(),
+        applied: 0,
+        counts: BatchCounts::default(),
+        elapsed_ms: 4,
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        CLIPS_READ,
+        json!({
+            "requestId": "stable-read",
+            "batchIndex": 0,
+            "sequenceId": "seq-1",
+            "sequenceName": "Podcast episode 12",
+            "tracks": []
+        }),
+        serde_json::to_value(&clips_payload).expect("clips response"),
+    )
+    .await;
+    assert_eq!(request.message_type, CLIPS_READ);
+    assert_eq!(decode::<ClipsReadResponse>(&response).applied, 0);
+    assert!(uxp.recv_timeout().await.is_none());
+
+    // Markers apply routes to CEP.
+    let markers_payload = BatchReport {
+        request_id: "stable-markers".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts::default(),
+        elapsed_ms: 2,
+        transitions: Vec::new(),
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        MARKERS_APPLY,
+        json!({
+            "requestId": "stable-markers",
+            "batchIndex": 0,
+            "sequenceId": "seq-1",
+            "sequenceName": "Podcast episode 12",
+            "moves": [],
+            "deletes": [],
+            "adds": [],
+            "lastBatch": true
+        }),
+        serde_json::to_value(&markers_payload).expect("markers response"),
+    )
+    .await;
+    assert_eq!(request.message_type, MARKERS_APPLY);
+    assert_eq!(decode::<BatchReport>(&response).applied, 1);
+    assert!(uxp.recv_timeout().await.is_none());
+
+    // Restore batch routes to the stable CEP executor.
+    let restore_payload = BatchReport {
+        request_id: "stable-restore".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts {
+            cloned: 1,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: 7,
+        transitions: Vec::new(),
+    };
+    let restore_request = RestoreBatchRequest {
+        request_id: "stable-restore".to_string(),
+        batch_index: 0,
+        batch_count: 1,
+        sequence_id: "seq-1".to_string(),
+        working_name: "Podcast episode 12".to_string(),
+        backup_name: "Podcast episode 12 backup".to_string(),
+        tracks: vec![TrackRef {
+            kind: TrackKind::Video,
+            index: 0,
+        }],
+        locked: Vec::new(),
+        last_batch: true,
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        RESTORE_BATCH,
+        json!(restore_request),
+        serde_json::to_value(&restore_payload).expect("restore response"),
+    )
+    .await;
+    assert_eq!(request.message_type, RESTORE_BATCH);
+    assert_eq!(decode::<BatchReport>(&response).counts.cloned, 1);
+    assert!(uxp.recv_timeout().await.is_none());
+
+    // The parked UXP cut is refused with a structured code and never reaches UXP.
+    let track = TrackRef {
+        kind: TrackKind::Video,
+        index: 0,
+    };
+    let cut_request = UxpCutBatchRequest {
+        request_id: "parked".to_string(),
+        batch_index: 0,
+        batch_count: 1,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        expected_before: vec![TrackExpectation {
+            track,
+            clip_count: 1,
+            first_start: Some(Tick(0)),
+            last_end: Some(Tick(25)),
+        }],
+        last_batch: true,
+        transaction: UxpCutTransaction::SetEnd {
+            track,
+            items: vec![UxpSetEndItem {
+                clip_start: Tick(0),
+                end: Tick(25),
+            }],
+        },
+    };
+    let error = server
+        .call::<BatchReport>(UXP_CUT_BATCH, json!(cut_request))
+        .await
+        .expect_err("parked UXP cut must be refused");
+    assert!(
+        matches!(&error, core_host::Error::Host { code, .. } if code == "uxp_parked"),
+        "unexpected error: {error:?}"
+    );
+    assert!(uxp.recv_timeout().await.is_none());
+    assert!(cep.recv_timeout().await.is_none());
 }

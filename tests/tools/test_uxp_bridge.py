@@ -65,6 +65,23 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn("function svfClipsRead(payload)", ops)
         self.assertIn("function svfMarkersApply(payload)", ops)
 
+    def test_cep_implements_stable_restore_batch(self) -> None:
+        main = CEP_MAIN.read_text(encoding="utf-8")
+        self.assertIn('"restore.batch": true', main)
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        self.assertIn('if (type === "restore.batch") return svfRestoreBatch(payload);', ops)
+        self.assertIn("function svfRestoreBatch(payload)", ops)
+        self.assertIn("preserveUnsupported", ops)
+        # Linked media is suppressed by zeroing the other media type's source marks.
+        self.assertIn("item.setInPoint(0, otherMediaType);", ops)
+        self.assertIn("item.setOutPoint(0, otherMediaType);", ops)
+        # Timeline keyframes need addKey(Time) before setValueAtKey(Time, value).
+        self.assertIn("newProp.addKey(keyTime);", ops)
+        self.assertIn("newProp.setValueAtKey(keyTime,", ops)
+        # Native graphics with no project item are retrimmed from a surviving piece.
+        self.assertIn("function svfRestoreRetrimGraphic(", ops)
+        self.assertIn("svfRestoreRemoveOtherTrackGhosts(", ops)
+
 
 if __name__ == "__main__":
     unittest.main()

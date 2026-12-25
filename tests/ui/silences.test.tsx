@@ -560,7 +560,7 @@ describe('Silences apply results', () => {
     ).toBeGreaterThan(0);
   });
 
-  it('shows a slower-path notice when the UXP companion is not connected', async () => {
+  it('offers the stable cut with no UXP or fast-cut option when only CEP is connected', async () => {
     class NoUxpBridge extends MockBridge {
       override async hostConnection() {
         return {
@@ -583,23 +583,40 @@ describe('Silences apply results', () => {
     await user.click(screen.getByRole('button', { name: 'Validate sections' }));
     await screen.findByRole('heading', { name: /Silences/ });
     await screen.findByText(/will be removed/);
-    expect(screen.getByText('Slower cut path')).toBeInTheDocument();
-    expect(
-      screen.getByText(/UXP companion is not connected, so this run uses the slower Quick Edit fallback/),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/Slower cut path/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/UXP|fast cut|faster cut|Quick Edit fallback/i)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Cut silences' })).toBeEnabled();
   });
 
-  it('hides the slower-path notice when UXP is connected', async () => {
+  it('offers the same stable cut and shows no fast-cut option when UXP is connected', async () => {
+    class WithUxpBridge extends MockBridge {
+      override async hostConnection() {
+        return {
+          connected: true,
+          host: {
+            id: 'premiere' as const,
+            name: 'Adobe Premiere Pro',
+            version: '26.5.2',
+            status: 'ready' as const,
+            note: '',
+          },
+          capabilities: { qe: true, razor: true, addTransition: true, hostRender: true },
+          components: ['cep' as const, 'uxp' as const],
+        };
+      }
+    }
+    setBridge(new WithUxpBridge({ instant: true }));
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     await user.click(screen.getByRole('button', { name: 'Validate sections' }));
     await screen.findByRole('heading', { name: /Silences/ });
     await screen.findByText(/will be removed/);
-    expect(screen.queryByText('Slower cut path')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Slower cut path/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/UXP|fast cut|faster cut|Quick Edit fallback/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cut silences' })).toBeEnabled();
   });
 
-  it('shows the slower-path notice in the finish dialog after a fallback run', async () => {
+  it('shows no fast or slower path notice in the finish dialog after a completed run', async () => {
     class FallbackReportBridge extends MockBridge {
       override async silenceRun(): Promise<RunReport> {
         return {
@@ -616,10 +633,8 @@ describe('Silences apply results', () => {
     await screen.findByText(/will be removed/);
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     expect(await screen.findByRole('heading', { name: 'Finished' })).toBeInTheDocument();
-    expect(screen.getByText('Slower cut path')).toBeInTheDocument();
-    expect(
-      screen.getByText(/UXP companion is not connected, so this run uses the slower Quick Edit fallback/),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/Slower cut path/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/UXP|fast cut|faster cut|Quick Edit fallback/i)).not.toBeInTheDocument();
   }, 15_000);
 
   it('restores the backup automatically when the bridge returns after a lost bridge', async () => {

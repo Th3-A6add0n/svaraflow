@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::orchestrator::PhaseTiming;
 use crate::planner::{track_order, verify_clips};
 use crate::protocol::{
-    BatchReport, ClipsReadRequest, MarkerDelete, MarkerInfo, MarkersApplyRequest,
+    BatchReport, BridgeComponent, ClipsReadRequest, MarkerDelete, MarkerInfo, MarkersApplyRequest,
     RestoreBatchRequest, RestorePrepareRequest, TransitionInfo, TransitionReAdd,
     TransitionsApplyRequest,
 };
@@ -136,6 +136,10 @@ pub async fn execute_restore<H: HostAdapter + ?Sized>(
 ) -> Result<RestoreReport> {
     let started = Instant::now();
     let mut phases = Vec::new();
+    let components = host.connected_components().await;
+    let use_uxp_restore = cfg!(feature = "uxp-dev")
+        && crate::dev_switch::uxp_dev_enabled()
+        && components.contains(&BridgeComponent::Uxp);
 
     let prepare_started = Instant::now();
     let prepare = host
@@ -147,6 +151,7 @@ pub async fn execute_restore<H: HostAdapter + ?Sized>(
             backup_name: request.backup_name.clone(),
             tracks: Vec::new(),
             last_batch: true,
+            preserve_unsupported: !use_uxp_restore,
         })
         .await?;
     phases.push(PhaseTiming {

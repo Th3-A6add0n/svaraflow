@@ -556,7 +556,7 @@ pub async fn silence_run(
             detected_db: 0.0,
             threshold_fallback: false,
             decode_source: "decode".to_string(),
-            cut_path: core_host::CutPath::Uxp,
+            cut_path: core_host::CutPath::Fallback,
             operations: 0,
             batches_total: 0,
             batches_applied: 0,
@@ -597,6 +597,7 @@ pub async fn silence_run(
         mb_per_cut: core_host::MB_PER_CUT_MEASURED,
         mb_per_cut_source: "measured-m5".to_string(),
         uxp_retry_delay_ms: 5_000,
+        uxp_dev: false,
     };
     let run_request = core_host::RunRequest {
         scope: request.scope,

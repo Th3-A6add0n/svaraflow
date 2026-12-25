@@ -81,6 +81,7 @@ struct FakeState {
     backup_transitions: Vec<TransitionInfo>,
     actual_locks: Vec<TrackLockState>,
     lock_restore_calls: Vec<LocksRestoreRequest>,
+    restore_prepare_requests: Vec<RestorePrepareRequest>,
 }
 
 struct FakeHost {
@@ -224,6 +225,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             backup_transitions: Vec::new(),
             actual_locks,
             lock_restore_calls: Vec::new(),
+            restore_prepare_requests: Vec::new(),
         }),
         components: vec![BridgeComponent::Cep],
         fail_backup: AtomicBool::new(false),
@@ -599,7 +601,8 @@ impl HostAdapter for FakeHost {
         &self,
         request: &RestorePrepareRequest,
     ) -> core_host::Result<RestorePrepareResponse> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.restore_prepare_requests.push(request.clone());
         let mut tracks = Vec::new();
         let mut locked = Vec::new();
         for (index, track) in self.sequence.video_tracks.iter().enumerate() {
@@ -955,7 +958,14 @@ fn runtime(callbacks: Arc<RecordingCallbacks>, sampler: ScriptedSampler) -> RunR
         mb_per_cut: 2.57,
         mb_per_cut_source: "placeholder-m1".to_string(),
         uxp_retry_delay_ms: 0,
+        uxp_dev: false,
     }
+}
+
+fn runtime_uxp_dev(callbacks: Arc<RecordingCallbacks>, sampler: ScriptedSampler) -> RunRuntime {
+    let mut run_time = runtime(callbacks, sampler);
+    run_time.uxp_dev = true;
+    run_time
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1030,7 +1040,7 @@ async fn completed_run_does_all_phases_and_verifies() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn uxp_path_uses_uxp_batches_and_keeps_lock_check() {
+async fn uxp_component_alone_does_not_select_the_parked_uxp_cut() {
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("audio.wav");
     write_audio(&wav, true);
@@ -1038,6 +1048,29 @@ async fn uxp_path_uses_uxp_batches_and_keeps_lock_check() {
     host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
     let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    assert!(!run_time.uxp_dev, "dev switch defaults off");
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.cut_path, CutPath::Fallback);
+    let state = host.state.lock().unwrap();
+    assert!(
+        state.uxp_cut_calls.is_empty(),
+        "the parked UXP cut must not run when the dev switch is off"
+    );
+    assert_eq!(state.cut_calls.len(), report.batches_total as usize);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uxp_path_uses_uxp_batches_and_keeps_lock_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), true);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime_uxp_dev(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
     let report = execute_silence_run(&host, &request(dir.path()), &run_time)
         .await
         .expect("run");
@@ -1117,7 +1150,7 @@ async fn uxp_path_timeout_stops_at_boundary_and_keeps_lock_check() {
     host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
     *host.uxp_timeout_batch.lock().unwrap() = Some(1);
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
-    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run_time = runtime_uxp_dev(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
     let report = execute_silence_run(&host, &request(dir.path()), &run_time)
         .await
         .expect("run");
@@ -1140,7 +1173,7 @@ async fn uxp_path_retries_intermittent_invalid_action_handle() {
     host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
     host.uxp_fail_once.store(true, Ordering::SeqCst);
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
-    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run_time = runtime_uxp_dev(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
     let report = execute_silence_run(&host, &request(dir.path()), &run_time)
         .await
         .expect("run");
@@ -1174,7 +1207,7 @@ async fn uxp_path_batch_error_reports_structured_code_and_offers_restore() {
     host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
     *host.uxp_error_batch.lock().unwrap() = Some(0);
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
-    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run_time = runtime_uxp_dev(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
     let report = execute_silence_run(&host, &request(dir.path()), &run_time)
         .await
         .expect("run");
@@ -1390,6 +1423,11 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
     assert_eq!(state.clips, before_clips);
     assert_eq!(state.markers, before_markers);
     assert_eq!(state.transitions, before_transitions);
+    assert_eq!(state.restore_prepare_requests.len(), 1);
+    assert!(
+        state.restore_prepare_requests[0].preserve_unsupported,
+        "the stable CEP restore preserves non-insertable clips for retrimming"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1734,7 +1772,7 @@ async fn uxp_unchanged_transition_verifies_from_transitions_read() {
     // verified the unchanged transition and must be kept as the readback.
     host.hide_readback_transitions.store(true, Ordering::SeqCst);
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
-    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run_time = runtime_uxp_dev(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
     let report = execute_silence_run(&host, &request(dir.path()), &run_time)
         .await
         .expect("run");
@@ -1770,7 +1808,7 @@ async fn missing_transition_readback_fails_verification() {
     // exists and verification must fail.
     host.hide_readback_transitions.store(true, Ordering::SeqCst);
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
-    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run_time = runtime_uxp_dev(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
     let report = execute_silence_run(&host, &request(dir.path()), &run_time)
         .await
         .expect("run");

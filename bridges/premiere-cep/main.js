@@ -160,6 +160,7 @@
     "backup.create": true,
     "cut.batch": true,
     "restore.prepare": true,
+    "restore.batch": true,
     "transitions.apply": true,
     "transitions.read": true,
     "locks.restore": true,

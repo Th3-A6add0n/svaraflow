@@ -478,8 +478,6 @@ export const COPY = {
     theCutFailedAndTheBackup: "The cut failed and the backup could not be restored.",
     cancelledDuringCuttingTheBackupWas: "Cancelled during cutting: the backup was restored.",
     cutDisabledNoQe: "The connected Premiere build does not expose Quick Edit. Cutting is disabled; reading and restore still work.",
-    slowerPathTitle: "Slower cut path",
-    slowerPathNotice: "The UXP companion is not connected, so this run uses the slower Quick Edit fallback. Connect the SvaraFlow UXP companion for the faster cut.",
     preparingTheCut: "Checking the host before cutting.",
     prepareCutFailed: "Could not prepare the cut: ",
     scopeCheckFailed: "Scope check failed: ",
