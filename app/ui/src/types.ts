@@ -86,6 +86,7 @@ export interface HostConnection {
   connected: boolean;
   host: DetectedHost | null;
   capabilities?: HostCapabilities | null;
+  components?: Array<'cep' | 'uxp'>;
 }
 
 export interface SilenceSettings {
@@ -401,9 +402,11 @@ export interface RunReport {
   detectedDb: number;
   thresholdFallback: boolean;
   decodeSource: string;
+  cutPath?: 'uxp' | 'fallback';
   operations: number;
   batchesTotal: number;
   batchesApplied: number;
+  uxpBatchRetries?: number;
   batchReports: unknown[];
   transitionsReport?: unknown;
   markersReport?: unknown;

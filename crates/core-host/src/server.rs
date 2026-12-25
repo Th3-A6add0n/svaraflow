@@ -27,7 +27,7 @@ use tokio_tungstenite::{accept_async_with_config, WebSocketStream};
 use crate::error::{Error, Result};
 use crate::protocol::{
     BridgeComponent, Envelope, ErrorPayload, Hello, HelloInfo, CLIPS_READ, ERROR, HELLO,
-    MARKERS_APPLY, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE_BATCH,
+    MARKERS_APPLY, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE_BATCH, UXP_CUT_BATCH,
 };
 use crate::security::{constant_time_eq, generate_token};
 
@@ -75,7 +75,7 @@ pub struct BridgeServer {
 
 fn component_for_message(message_type: &str) -> BridgeComponent {
     match message_type {
-        RESTORE_BATCH | MARKERS_APPLY | CLIPS_READ => BridgeComponent::Uxp,
+        RESTORE_BATCH | MARKERS_APPLY | CLIPS_READ | UXP_CUT_BATCH => BridgeComponent::Uxp,
         _ => BridgeComponent::Cep,
     }
 }

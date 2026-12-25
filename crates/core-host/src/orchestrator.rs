@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -21,10 +21,10 @@ use crate::memory::{
 };
 use crate::planner::{plan_cut, verify_clips, ClipVerification, CutPlanInput, ScopeLimit};
 use crate::protocol::{
-    lock_states_match, AudioRenderRequest, ClipInfo, ClipsReadRequest, CutBatchRequest,
-    LocksRestoreRequest, MarkerInfo, MarkersApplyRequest, ScopeMode, Tick, TickRange, TrackConfig,
-    TrackKind, TrackLockState, TrackMode, TrackRef, TransitionInfo, TransitionsApplyRequest,
-    TransitionsReadRequest,
+    lock_states_match, AudioRenderRequest, BridgeComponent, ClipInfo, ClipsReadRequest,
+    CutBatchRequest, LocksRestoreRequest, MarkerInfo, MarkersApplyRequest, ScopeMode, Tick,
+    TickRange, TrackConfig, TrackKind, TrackLockState, TrackMode, TrackRef, TransitionInfo,
+    TransitionReAdd, TransitionsApplyRequest, TransitionsReadRequest, UxpCutBatchRequest,
 };
 
 static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -136,6 +136,9 @@ pub struct RunRuntime {
     pub mb_per_cut: f64,
     /// Source label of the factor.
     pub mb_per_cut_source: String,
+    /// Delay before retrying a UXP batch after the host's intermittent
+    /// invalid-action-handle error (milliseconds).
+    pub uxp_retry_delay_ms: u64,
 }
 
 impl RunRuntime {
@@ -147,6 +150,7 @@ impl RunRuntime {
             sampler: Arc::new(SysInfoSampler::new()),
             mb_per_cut: MB_PER_CUT_MEASURED,
             mb_per_cut_source: "measured-m5".to_string(),
+            uxp_retry_delay_ms: 5_000,
         }
     }
 }
@@ -177,6 +181,26 @@ pub struct PhaseTiming {
     pub phase: String,
     /// Elapsed milliseconds.
     pub elapsed_ms: u64,
+}
+
+/// Cut path used by a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CutPath {
+    /// UXP clone/trim/move cut (primary Premiere path).
+    Uxp,
+    /// Sequence-razor hybrid executed by CEP when UXP is not connected.
+    Fallback,
+}
+
+impl CutPath {
+    /// Stable report label.
+    pub fn label(self) -> &'static str {
+        match self {
+            CutPath::Uxp => "uxp",
+            CutPath::Fallback => "fallback",
+        }
+    }
 }
 
 /// Complete run report.
@@ -215,12 +239,18 @@ pub struct RunReport {
     pub threshold_fallback: bool,
     /// `decode` or `hostRender` (or `mixed` when only some ranges fell back).
     pub decode_source: String,
+    /// Cut path selected for the run (`uxp` or `fallback`).
+    pub cut_path: CutPath,
     /// Planned operation count.
     pub operations: u32,
     /// Total batches planned.
     pub batches_total: u32,
     /// Batches applied successfully.
     pub batches_applied: u32,
+    /// Retry attempts made after the host's intermittent UXP action-handle
+    /// error (`item_handle_invalid`).
+    #[serde(default)]
+    pub uxp_batch_retries: u32,
     /// Results of applied cut batches.
     pub batch_reports: Vec<crate::protocol::BatchReport>,
     /// Transition step report when it ran.
@@ -413,9 +443,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         detected_db: 0.0,
         threshold_fallback: false,
         decode_source: "decode".to_string(),
+        cut_path: CutPath::Fallback,
         operations: 0,
         batches_total: 0,
         batches_applied: 0,
+        uxp_batch_retries: 0,
         batch_reports: Vec::new(),
         transitions_report: None,
         markers_report: None,
@@ -726,11 +758,28 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         },
         batch_range_limit: request.batch_range_limit,
     })?;
+    let components = host.connected_components().await;
+    let use_uxp = components.contains(&BridgeComponent::Uxp);
+    let cut_path = if use_uxp {
+        CutPath::Uxp
+    } else {
+        CutPath::Fallback
+    };
+    let selected_batch_count = if use_uxp {
+        plan.uxp_batches.len()
+    } else {
+        plan.batches.len()
+    };
+    report.cut_path = cut_path;
     report.ranges = plan.ranges.clone();
-    report.operations = plan.operation_count;
+    report.operations = if use_uxp {
+        plan.uxp_action_count
+    } else {
+        plan.operation_count
+    };
     report.expected_clips = plan.expected_clips.len();
-    report.batches_total = plan.batches.len() as u32;
-    if plan.ranges.is_empty() || plan.batches.is_empty() {
+    report.batches_total = selected_batch_count as u32;
+    if plan.ranges.is_empty() || selected_batch_count == 0 {
         report.status = RunStatus::NoChanges;
         report.verification = Some(verify_clips(&initial.clips, &initial.clips));
         phases.push(PhaseTiming {
@@ -806,12 +855,13 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     report.memory_samples.push(initial_sample.clone());
     let mut last_sample = initial_sample;
     let mut stop_status: Option<(RunStatus, String, String, bool)> = None;
-    let total_batches = plan.batches.len();
+    let total_batches = selected_batch_count;
     let inline_transition_plan =
-        !plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty();
+        !use_uxp && (!plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty());
     let mut inline_transitions: Option<crate::protocol::BatchReport> = None;
     let mut cut_attempted = false;
-    for batch in &plan.batches {
+    for index in 0..total_batches {
+        let batch_index = index as u32;
         if runtime.cancel.is_cancelled() {
             stop_status = Some((
                 RunStatus::Cancelled,
@@ -825,7 +875,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             report.memory_prompts += 1;
             let prompt = MemoryPrompt {
                 sample: last_sample.clone(),
-                next_batch_index: batch.index,
+                next_batch_index: batch_index,
                 message: low_memory_text(&last_sample),
             };
             let choice = runtime.callbacks.on_low_memory(prompt).await;
@@ -839,44 +889,104 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 break;
             }
         }
-        let percent = 50 + (((batch.index as usize) * 35) / total_batches.max(1)) as u8;
+        let percent = 50 + (((index * 35) / total_batches.max(1)) as u8);
         runtime
             .callbacks
             .on_progress(RunProgress {
                 stage: "cutting".to_string(),
                 percent,
-                message: Some(format!(
-                    "Cutting batch {} of {}",
-                    batch.index + 1,
-                    total_batches
-                )),
-                batch_index: Some(batch.index),
+                message: Some(format!("Cutting batch {} of {}", index + 1, total_batches)),
+                batch_index: Some(batch_index),
                 backup_id: Some(backup.backup_id.clone()),
             })
             .await;
-        let is_last_batch = batch.index as usize + 1 == total_batches;
-        let cut_request = CutBatchRequest {
-            request_id: run_id.clone(),
-            batch_index: batch.index,
-            batch_count: total_batches as u32,
-            sequence_id: sequence.id.clone(),
-            sequence_name: sequence.name.clone(),
-            operations: batch.operations.clone(),
-            expected_before: batch.expected_before.clone(),
-            transition_remove: if is_last_batch && inline_transition_plan {
-                plan.transitions.remove.clone()
-            } else {
-                Vec::new()
-            },
-            transition_add: if is_last_batch && inline_transition_plan {
-                plan.transitions.add.clone()
-            } else {
-                Vec::new()
-            },
-            last_batch: is_last_batch,
+        let is_last_batch = index + 1 == total_batches;
+        let batch_result = if use_uxp {
+            let batch = &plan.uxp_batches[index];
+            let request = UxpCutBatchRequest {
+                request_id: run_id.clone(),
+                batch_index: batch.index,
+                batch_count: total_batches as u32,
+                sequence_id: sequence.id.clone(),
+                sequence_name: sequence.name.clone(),
+                expected_before: batch.expected_before.clone(),
+                last_batch: is_last_batch,
+                transaction: batch.transaction.clone(),
+            };
+            cut_attempted = true;
+            let mut outcome = Err(Error::Host {
+                code: "uxp_retry_exhausted".to_string(),
+                message: "UXP cut batch did not complete".to_string(),
+            });
+            for attempt in 1..=6_u32 {
+                match host.uxp_cut_batch(&request).await {
+                    Ok(batch_report) => {
+                        if batch_report.applied == batch.action_count as u64
+                            && batch_report.batch_index == batch.index
+                        {
+                            outcome = Ok(batch_report);
+                        } else {
+                            outcome = Err(Error::Host {
+                                code: "batch_action_mismatch".to_string(),
+                                message: format!(
+                                    "UXP batch {} applied {} actions (index {}), expected {} actions (index {})",
+                                    batch.index,
+                                    batch_report.applied,
+                                    batch_report.batch_index,
+                                    batch.action_count,
+                                    batch.index
+                                ),
+                            });
+                        }
+                        break;
+                    }
+                    Err(error) => {
+                        let retry = attempt < 6
+                            && matches!(&error, Error::Host { code, .. } if code == "item_handle_invalid");
+                        if retry {
+                            // Premiere 26.5.2 intermittently throws
+                            // "script object is no longer valid" from native
+                            // action constructors under load. The UXP plugin
+                            // constructs every action before adding any, so a
+                            // failed request leaves the timeline untouched and
+                            // a fresh request after a short settle succeeds.
+                            report.uxp_batch_retries += 1;
+                            tokio::time::sleep(Duration::from_millis(runtime.uxp_retry_delay_ms))
+                                .await;
+                            continue;
+                        }
+                        outcome = Err(error);
+                        break;
+                    }
+                }
+            }
+            outcome
+        } else {
+            let batch = &plan.batches[index];
+            let cut_request = CutBatchRequest {
+                request_id: run_id.clone(),
+                batch_index: batch.index,
+                batch_count: total_batches as u32,
+                sequence_id: sequence.id.clone(),
+                sequence_name: sequence.name.clone(),
+                operations: batch.operations.clone(),
+                expected_before: batch.expected_before.clone(),
+                transition_remove: if is_last_batch && inline_transition_plan {
+                    plan.transitions.remove.clone()
+                } else {
+                    Vec::new()
+                },
+                transition_add: if is_last_batch && inline_transition_plan {
+                    plan.transitions.add.clone()
+                } else {
+                    Vec::new()
+                },
+                last_batch: is_last_batch,
+            };
+            cut_attempted = true;
+            host.cut_batch(&cut_request).await
         };
-        cut_attempted = true;
-        match host.cut_batch(&cut_request).await {
+        match batch_result {
             Ok(batch_report) => {
                 if is_last_batch && inline_transition_plan {
                     inline_transitions = Some(batch_report.clone());
@@ -918,10 +1028,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             report.batches_applied > 0,
         ));
     }
-    // Temporary sequence-razor locks are held across batches and released by
-    // the final batch, an error path or this restore call; restore the
-    // journaled original lock state again here so a leak on success, error,
-    // cancel, timeout or crash recovery cannot survive the run.
+    // The fallback CEP path holds temporary razor locks across batches and
+    // releases them in its final batch/error path; the UXP cut path takes no
+    // temporary locks. Keep the lock-state check and restore for both so a
+    // leak or external lock change on success, error, cancel, timeout or
+    // crash recovery cannot survive the run.
     if cut_attempted {
         let locks_started = Instant::now();
         let locks_result = host
@@ -966,9 +1077,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         return Ok(failure_report(report, status, &code, message, restore).await);
     }
 
-    // Transitions and markers steps. The final cut batch applies transitions
-    // in the same host eval when present, so the executor does not pay a
-    // second CEP round trip after the cut.
+    // Transitions and markers steps. The fallback CEP final cut batch applies
+    // transitions in the same host eval when present. After the UXP moves,
+    // read the track transitions first and re-add every mapped transition with
+    // QE only when the host state differs from the plan (removing whatever the
+    // moves left behind, including in-range drops).
     let mut transitions_report: Option<crate::protocol::BatchReport> = None;
     if inline_transition_plan {
         runtime
@@ -992,6 +1105,125 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             phase: "transitions".to_string(),
             elapsed_ms: 0,
         });
+    } else if use_uxp {
+        if !initial_transitions.transitions.is_empty() || !plan.expected_transitions.is_empty() {
+            runtime
+                .callbacks
+                .on_progress(RunProgress {
+                    stage: "transitions".to_string(),
+                    percent: 88,
+                    message: Some("Restoring transitions".to_string()),
+                    batch_index: None,
+                    backup_id: Some(backup.backup_id.clone()),
+                })
+                .await;
+            let transitions_started = Instant::now();
+            let read = host
+                .transitions_read(&TransitionsReadRequest {
+                    request_id: format!("{run_id}-transitions-read"),
+                    sequence_id: sequence.id.clone(),
+                    sequence_name: sequence.name.clone(),
+                })
+                .await;
+            let actual = match read {
+                Ok(response) => response.transitions,
+                Err(error) => {
+                    let code = match &error {
+                        Error::Host { code, .. } => code.clone(),
+                        Error::Timeout => "host_timeout".to_string(),
+                        _ => "transitions_failed".to_string(),
+                    };
+                    phases.push(PhaseTiming {
+                        phase: "transitions".to_string(),
+                        elapsed_ms: elapsed_ms(transitions_started),
+                    });
+                    phases.push(PhaseTiming {
+                        phase: "report".to_string(),
+                        elapsed_ms: elapsed_ms(started),
+                    });
+                    report.phases = phases;
+                    report.wall_ms = elapsed_ms(started);
+                    return Ok(failure_report(
+                        report,
+                        if matches!(error, Error::Timeout) {
+                            RunStatus::TimedOut
+                        } else {
+                            RunStatus::Failed
+                        },
+                        &code,
+                        error.to_string(),
+                        true,
+                    )
+                    .await);
+                }
+            };
+            let mut phase_ms = elapsed_ms(transitions_started);
+            if !transitions_match(&plan.expected_transitions, &actual) {
+                let add: Vec<TransitionReAdd> = plan
+                    .expected_transitions
+                    .iter()
+                    .map(|transition| TransitionReAdd {
+                        track: transition.track,
+                        name: transition.name.clone(),
+                        start: transition.start,
+                        end: transition.end,
+                        target_start: transition.end,
+                    })
+                    .collect();
+                let result = host
+                    .transitions_apply(&TransitionsApplyRequest {
+                        request_id: format!("{run_id}-transitions"),
+                        batch_index: 0,
+                        sequence_id: sequence.id.clone(),
+                        sequence_name: sequence.name.clone(),
+                        remove: actual,
+                        add,
+                    })
+                    .await;
+                phase_ms = elapsed_ms(transitions_started);
+                match result {
+                    Ok(batch_report) => {
+                        transitions_report = Some(batch_report.clone());
+                        report.transitions_report = Some(batch_report);
+                    }
+                    Err(error) => {
+                        let code = match &error {
+                            Error::Host { code, .. } => code.clone(),
+                            Error::Timeout => "host_timeout".to_string(),
+                            _ => "transitions_failed".to_string(),
+                        };
+                        phases.push(PhaseTiming {
+                            phase: "transitions".to_string(),
+                            elapsed_ms: phase_ms,
+                        });
+                        phases.push(PhaseTiming {
+                            phase: "report".to_string(),
+                            elapsed_ms: elapsed_ms(started),
+                        });
+                        report.phases = phases;
+                        report.wall_ms = elapsed_ms(started);
+                        return Ok(failure_report(
+                            report,
+                            if matches!(error, Error::Timeout) {
+                                RunStatus::TimedOut
+                            } else {
+                                RunStatus::Failed
+                            },
+                            &code,
+                            error.to_string(),
+                            true,
+                        )
+                        .await);
+                    }
+                }
+            } else {
+                report.transitions_match = Some(true);
+            }
+            phases.push(PhaseTiming {
+                phase: "transitions".to_string(),
+                elapsed_ms: phase_ms,
+            });
+        }
     } else if !plan.transitions.remove.is_empty() || !plan.transitions.add.is_empty() {
         runtime
             .callbacks

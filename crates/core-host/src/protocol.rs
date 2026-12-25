@@ -32,6 +32,8 @@ pub const BACKUP_CREATE: &str = "backup.create";
 pub const CUT_APPLY: &str = "cut.apply";
 /// `app -> bridge`: one bounded batch of QE razor, remove and move operations (CEP).
 pub const CUT_BATCH: &str = "cut.batch";
+/// `app -> bridge`: one bounded UXP clone, trim and move transaction (UXP).
+pub const UXP_CUT_BATCH: &str = "uxp.cut.batch";
 /// `app -> bridge`: restore a backup (legacy v1.0).
 pub const RESTORE: &str = "restore";
 /// `app -> bridge`: clear working tracks and read backup state before restore (CEP).
@@ -68,6 +70,7 @@ pub const MESSAGE_TYPES: &[&str] = &[
     BACKUP_CREATE,
     CUT_APPLY,
     CUT_BATCH,
+    UXP_CUT_BATCH,
     RESTORE,
     RESTORE_PREPARE,
     RESTORE_BATCH,
@@ -843,6 +846,141 @@ pub struct CutBatchRequest {
     pub last_batch: bool,
 }
 
+/// One bounded `uxp.cut.batch` request: one transaction of at most 100
+/// same-phase UXP actions on one track.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpCutBatchRequest {
+    /// Request id shared by all batches of one plan.
+    pub request_id: String,
+    /// Zero-based batch index.
+    pub batch_index: u32,
+    /// Total number of UXP batches in the plan.
+    pub batch_count: u32,
+    /// Target sequence id (addressed by id, never by the active tab).
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Clip counts expected on the touched tracks before the transaction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_before: Vec<TrackExpectation>,
+    /// True for the final UXP batch of the plan.
+    pub last_batch: bool,
+    /// Homogeneous transaction executed by the UXP plugin.
+    pub transaction: UxpCutTransaction,
+}
+
+/// One bounded UXP transaction. Every variant holds only same-phase actions:
+/// dependent item edits (clone, tail trim, source out, head trim, move) never
+/// share a transaction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "camelCase")]
+pub enum UxpCutTransaction {
+    /// Clone original items at scratch positions (extra kept pieces only).
+    Clone {
+        /// Target track.
+        track: TrackRef,
+        /// Clone actions in execution order.
+        items: Vec<UxpCloneItem>,
+    },
+    /// Remove original clips that were fully inside a removed range.
+    RemoveOriginals {
+        /// Target track.
+        track: TrackRef,
+        /// Original clip spans to remove.
+        items: Vec<UxpRemoveItem>,
+    },
+    /// Set timeline end on track items (tail trim, first transaction step).
+    SetEnd {
+        /// Target track.
+        track: TrackRef,
+        /// End edits matched by the item's current start.
+        items: Vec<UxpSetEndItem>,
+    },
+    /// Set source out point on track items (tail trim, second step).
+    SetOut {
+        /// Target track.
+        track: TrackRef,
+        /// Out-point edits matched by the item's current start.
+        items: Vec<UxpSetOutItem>,
+    },
+    /// Set source in point on track items (head trim; shifts the item start).
+    SetIn {
+        /// Target track.
+        track: TrackRef,
+        /// In-point edits matched by the item's current start.
+        items: Vec<UxpSetInItem>,
+    },
+    /// Move trimmed track items into their final layout slots.
+    Move {
+        /// Target track.
+        track: TrackRef,
+        /// Moves matched by the item's current start.
+        items: Vec<UxpMoveItem>,
+    },
+}
+
+/// Clone action for one extra kept piece.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpCloneItem {
+    /// Current timeline start of the source original item.
+    pub source_start: Tick,
+    /// Scratch timeline start where the clone is placed.
+    pub scratch_start: Tick,
+}
+
+/// Removal of an original clip with no kept pieces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpRemoveItem {
+    /// Original clip start tick.
+    pub start: Tick,
+    /// Original clip end tick.
+    pub end: Tick,
+}
+
+/// `setEnd` action on one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpSetEndItem {
+    /// Current timeline start tick of the item.
+    pub clip_start: Tick,
+    /// New timeline end tick.
+    pub end: Tick,
+}
+
+/// `setOutPoint` action on one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpSetOutItem {
+    /// Current timeline start tick of the item.
+    pub clip_start: Tick,
+    /// New source out-point tick.
+    pub out_point: Tick,
+}
+
+/// `setInPoint` action on one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpSetInItem {
+    /// Current timeline start tick of the item before the in-point shift.
+    pub clip_start: Tick,
+    /// New source in-point tick.
+    pub in_point: Tick,
+}
+
+/// Move action on one item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UxpMoveItem {
+    /// Current timeline start tick of the item before the move.
+    pub clip_start: Tick,
+    /// Signed tick delta serialized as a decimal string.
+    #[serde(with = "signed_tick_string")]
+    pub delta: i64,
+}
+
 /// Numeric counters reported by batched host calls.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -856,6 +994,9 @@ pub struct BatchCounts {
     /// Clip moves applied.
     #[serde(default)]
     pub moves: u64,
+    /// Track-item trims applied (set end/out/in actions).
+    #[serde(default)]
+    pub trimmed: u64,
     /// Transitions removed.
     #[serde(default)]
     pub transitions_removed: u64,

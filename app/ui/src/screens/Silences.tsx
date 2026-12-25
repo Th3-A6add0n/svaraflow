@@ -745,6 +745,10 @@ function SettingsStep() {
     hostConnection.host?.id === 'premiere' &&
     capabilities != null &&
     (!capabilities.qe || !capabilities.razor || !capabilities.addTransition);
+  const uxpMissing =
+    hostConnection.connected &&
+    hostConnection.host?.id === 'premiere' &&
+    !(hostConnection.components ?? []).includes('uxp');
   const runRequest: SilenceRunRequest = {
     scope: selection.scope,
     trackModes: (sequence?.tracks ?? []).map((track) => ({
@@ -808,6 +812,12 @@ function SettingsStep() {
       {lockedSelected ? (
         <Banner kind="warning" title={COPY.silences.lockedTrackSelected}>
           {stateCopy('lockedTracks')}</Banner>
+      ) : null}
+
+      {uxpMissing ? (
+        <Banner kind="warning" title={COPY.silences.slowerPathTitle}>
+          {COPY.silences.slowerPathNotice}
+        </Banner>
       ) : null}
 
       <Card title={COPY.silences.preview} help={COPY.silences.silencesAreRedTheGreenEdges}>
@@ -1008,6 +1018,7 @@ function SettingsStep() {
         request={runRequest}
         settings={settings}
         result={result}
+        slowerPathNotice={uxpMissing ? COPY.silences.slowerPathNotice : ''}
         onClose={() => setRunOpen(false)}
         onCancelled={() => {
           setRunOpen(false);
@@ -1152,6 +1163,7 @@ function RunDialog({
   request,
   settings,
   result,
+  slowerPathNotice,
   onClose,
   onCancelled,
   onFinished,
@@ -1161,6 +1173,7 @@ function RunDialog({
   request: SilenceRunRequest;
   settings: SilenceSettings;
   result: SilenceResult | null;
+  slowerPathNotice: string;
   onClose: () => void;
   onCancelled: () => void;
   onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
@@ -1509,6 +1522,9 @@ function RunDialog({
         >
           {promptText}
         </Banner>
+      ) : null}
+      {slowerPathNotice ? (
+        <p className="flow-warning" role="status">{slowerPathNotice}</p>
       ) : null}
       {failed ? (
         <Banner kind="error" title={COPY.silences.theRunStopped} action={failedAction}>

@@ -1,7 +1,9 @@
 /* SvaraFlow UXP companion bridge (development-loaded through UXP Developer
  * Tool; UPIA packaging is T7). Connects to the local app WebSocket server and
- * serves restore.batch, markers.apply and clips.read. No third-party code. */
+ * serves uxp.cut.batch, restore.batch, markers.apply and clips.read. No
+ * third-party code. */
 const TICKS_PER_SECOND = 254016000000;
+const TICK_TOLERANCE = "508032000"; // 2 ms tolerance for matching host item starts
 
 let ppro = null;
 let uxp = null;
@@ -25,20 +27,84 @@ function setStatus(text, detail) {
 function ticksOf(time) {
   if (time === null || time === undefined) return "0";
   try {
-    const ticks = Number(time.ticks);
-    if (Number.isFinite(ticks)) return String(Math.round(ticks));
+    const rawTicks = time.ticks;
+    if (rawTicks !== undefined && rawTicks !== null) {
+      const text = String(rawTicks);
+      if (/^-?[0-9]+$/.test(text)) return text;
+    }
   } catch (ignoredTicks) {}
+  try {
+    const rawNumber = Number(time.ticksNumber);
+    if (Number.isFinite(rawNumber)) return String(Math.round(rawNumber));
+  } catch (ignoredTicksNumber) {}
   const seconds = Number(time.seconds);
   if (!Number.isFinite(seconds)) return "0";
   return String(Math.round(seconds * TICKS_PER_SECOND));
 }
 
-function secondsOfTicks(value) {
-  return Number(value) / TICKS_PER_SECOND;
+function ticksBig(value) {
+  const text = String(value);
+  try {
+    if (typeof BigInt === "function") return BigInt(text);
+  } catch (ignoredBigInt) {}
+  return Number(text);
+}
+
+function tickAbsDiff(left, right) {
+  const a = ticksBig(left);
+  const b = ticksBig(right);
+  try {
+    if (typeof a === "bigint" && typeof b === "bigint") {
+      const diff = a - b;
+      const zero = BigInt(0);
+      return diff < zero ? -diff : diff;
+    }
+  } catch (ignoredDiff) {}
+  return Math.abs(Number(a) - Number(b));
+}
+
+function sameTicks(left, right) {
+  return tickAbsDiff(left, right) <= ticksBig(TICK_TOLERANCE);
+}
+
+function subtractTicks(left, right) {
+  try {
+    if (typeof BigInt === "function") {
+      return (BigInt(String(left)) - BigInt(String(right))).toString();
+    }
+  } catch (ignoredSubtract) {}
+  return String(Number(left) - Number(right));
 }
 
 function tick(value) {
-  return ppro.TickTime.createWithSeconds(Number(value));
+  const text = String(value);
+  if (!ppro || !ppro.TickTime) {
+    throw errorCodeError("tick_time_missing", "TickTime is unavailable");
+  }
+  const TT = ppro.TickTime;
+  if (typeof TT.createWithTicks === "function") {
+    try {
+      return TT.createWithTicks(text);
+    } catch (error) {
+      if (text.charAt(0) === "-" && text.length > 1) {
+        try {
+          const positive = TT.createWithTicks(text.slice(1));
+          if (positive && typeof positive.multiply === "function") {
+            return positive.multiply(-1);
+          }
+        } catch (ignoredNegative) {}
+      }
+      throw errorCodeError(
+        "tick_time_invalid",
+        "could not create TickTime for ticks " + text + ": " +
+          String(error && error.message ? error.message : error)
+      );
+    }
+  }
+  if (typeof TT.createWithSeconds === "function") {
+    return TT.createWithSeconds(Number(text) / TICKS_PER_SECOND);
+  }
+  throw errorCodeError("tick_time_missing", "TickTime factory is unavailable");
 }
 
 function sleep(ms) {
@@ -49,6 +115,21 @@ function errorCodeError(code, message) {
   const error = new Error(message);
   error.svfCode = code;
   return error;
+}
+
+function errorPayload(error) {
+  let code = "host_error";
+  try {
+    if (error && typeof error.svfCode === "string" && error.svfCode) code = error.svfCode;
+    else if (error && typeof error.code === "string" && error.code) code = error.code;
+  } catch (ignoredCode) {}
+  let message;
+  try {
+    message = String(error && error.message ? error.message : error);
+  } catch (ignoredMessage) {
+    message = "unknown host error";
+  }
+  return { code, message };
 }
 
 async function bridgeFilePath() {
@@ -96,23 +177,52 @@ async function readBridgeFile() {
   return null;
 }
 
-async function activateWorkingSequence(project, sequenceId, sequenceName) {
+async function activateSequenceById(project, sequenceId) {
+  const wanted = String(sequenceId || "");
+  if (!wanted) {
+    throw errorCodeError("sequence_id_missing", "target sequence id is missing");
+  }
   let active = await project.getActiveSequence();
-  if (active && String(active.guid) === String(sequenceId)) return active;
-  if (active && String(active.name) === String(sequenceName)) return active;
+  if (active && String(active.guid) === wanted) return active;
   const sequences = await project.getSequences();
-  const target = sequences.find(
-    (item) => String(item.guid) === String(sequenceId) || String(item.name) === String(sequenceName)
-  );
-  if (!target) throw errorCodeError("sequence_missing", "sequence " + sequenceName + " is missing");
-  try {
-    project.setActiveSequence(target);
-    active = await project.getActiveSequence();
-  } catch (ignoredActivate) {}
-  if (!active || (String(active.guid) !== String(sequenceId) && String(active.name) !== String(sequenceName))) {
-    throw errorCodeError("active_sequence_mismatch", "could not activate sequence " + sequenceName);
+  const target = (sequences || []).find((item) => String(item.guid) === wanted);
+  if (!target) {
+    throw errorCodeError("sequence_missing", "sequence " + wanted + " is missing");
+  }
+  project.setActiveSequence(target);
+  active = await project.getActiveSequence();
+  if (!active || String(active.guid) !== wanted) {
+    throw errorCodeError(
+      "active_sequence_mismatch",
+      "could not activate sequence " + wanted
+    );
   }
   return active;
+}
+
+async function activateWorkingSequence(project, sequenceId, sequenceName) {
+  if (sequenceId) return await activateSequenceById(project, sequenceId);
+  // Legacy callers without an id may still address a sequence by name.
+  const active = await project.getActiveSequence();
+  if (active && (!sequenceName || String(active.name) === String(sequenceName))) {
+    return active;
+  }
+  const sequences = await project.getSequences();
+  const target = (sequences || []).find(
+    (item) => !sequenceName || String(item.name) === String(sequenceName)
+  );
+  if (!target) {
+    throw errorCodeError("sequence_missing", "sequence " + sequenceName + " is missing");
+  }
+  project.setActiveSequence(target);
+  const refreshed = await project.getActiveSequence();
+  if (!refreshed || String(refreshed.name) !== String(sequenceName)) {
+    throw errorCodeError(
+      "active_sequence_mismatch",
+      "could not activate sequence " + sequenceName
+    );
+  }
+  return refreshed;
 }
 
 async function findBackup(project, backupName) {
@@ -215,13 +325,13 @@ async function handleMarkersApply(payload) {
       marker,
       name: String(await marker.getName()),
       comments: String(await marker.getComments()),
-      start: Number(ticksOf(await marker.getStart()))
+      start: ticksOf(await marker.getStart())
     });
   }
   for (const del of payload.deletes || []) {
-    const from = Number(del.from);
+    const from = String(del.from === undefined ? "0" : del.from);
     const match = resolved.find(
-      (row) => row.name === String(del.name) && row.comments === String(del.comments) && Math.abs(row.start - from) <= 1
+      (row) => row.name === String(del.name) && row.comments === String(del.comments) && sameTicks(row.start, from)
     );
     if (match) {
       actions.push({ kind: "remove", marker: match.marker });
@@ -230,9 +340,9 @@ async function handleMarkersApply(payload) {
     }
   }
   for (const move of payload.moves || []) {
-    const from = Number(move.from);
+    const from = String(move.from === undefined ? "0" : move.from);
     const match = resolved.find(
-      (row) => row.name === String(move.name) && row.comments === String(move.comments) && Math.abs(row.start - from) <= 1
+      (row) => row.name === String(move.name) && row.comments === String(move.comments) && sameTicks(row.start, from)
     );
     if (!match) throw errorCodeError("marker_missing", "marker " + move.name + " at " + move.from + " was not found");
     actions.push({ kind: "remove", marker: match.marker });
@@ -240,7 +350,7 @@ async function handleMarkersApply(payload) {
       kind: "add",
       name: String(move.name),
       comments: String(move.comments),
-      seconds: secondsOfTicks(move.to)
+      ticks: String(move.to)
     });
     resolved.splice(resolved.indexOf(match), 1);
     moved += 1;
@@ -251,7 +361,7 @@ async function handleMarkersApply(payload) {
       kind: "add",
       name: String(item.name),
       comments: String(item.comments),
-      seconds: secondsOfTicks(item.start)
+      ticks: String(item.start)
     });
     added += 1;
   }
@@ -267,8 +377,8 @@ async function handleMarkersApply(payload) {
               markers.createAddMarkerAction(
                 action.name,
                 "Comment",
-                tick(action.seconds),
-                tick(0),
+                tick(action.ticks),
+                tick("0"),
                 action.comments
               )
             );
@@ -316,7 +426,7 @@ async function tryCloneBatch(context, slice, videoOffset, audioOffset, label) {
           compound.addAction(
             context.editor.createCloneTrackItemAction(
               item,
-              tick(0),
+              tick("0"),
               videoOffset,
               audioOffset,
               true,
@@ -412,28 +522,314 @@ async function handleRestoreBatch(payload) {
   };
 }
 
+async function handleUxpCutBatch(payload) {
+  const started = performance.now();
+  try {
+    return await runUxpCutBatchAttempt(payload, started);
+  } catch (error) {
+    const message = String((error && error.message) || error);
+    if (/no longer valid/i.test(message)) {
+      throw errorCodeError("item_handle_invalid", message);
+    }
+    throw error;
+  }
+}
+
+async function runUxpCutBatchAttempt(payload, started) {
+  const project = await ppro.Project.getActiveProject();
+  if (!project) throw errorCodeError("no_project", "no active project");
+  const sequenceId = String(payload.sequenceId || "");
+  if (!sequenceId) throw errorCodeError("sequence_id_missing", "sequence id is missing");
+  const sequence = await activateSequenceById(project, sequenceId);
+  const txn = payload.transaction || {};
+  const phase = String(txn.phase || "");
+  const trackRef = txn.track || {};
+  const kind = String(trackRef.kind || "");
+  const index = Number(trackRef.index);
+  if (kind !== "video" && kind !== "audio") {
+    throw errorCodeError("track_kind_invalid", "invalid track kind " + kind);
+  }
+  if (!Number.isInteger(index) || index < 0) {
+    throw errorCodeError("track_index_invalid", "invalid track index " + trackRef.index);
+  }
+  const track =
+    kind === "video" ? await sequence.getVideoTrack(index) : await sequence.getAudioTrack(index);
+  if (!track) {
+    throw errorCodeError("track_missing", "track " + kind + " " + index + " is missing");
+  }
+  let items = (await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+  const starts = [];
+  const ends = phase === "removeOriginals" ? [] : null;
+  for (const item of items) {
+    starts.push(item ? ticksOf(await item.getStartTime()) : "");
+    if (ends) ends.push(item ? ticksOf(await item.getEndTime()) : "");
+  }
+  for (const expected of payload.expectedBefore || []) {
+    const ref = (expected && expected.track) || {};
+    const ekind = String(ref.kind || "");
+    const eindex = Number(ref.index);
+    let count;
+    if (ekind === kind && eindex === index) {
+      count = items.length;
+    } else if (ekind === "video" || ekind === "audio") {
+      const otherTrack =
+        ekind === "video" ? await sequence.getVideoTrack(eindex) : await sequence.getAudioTrack(eindex);
+      if (!otherTrack) {
+        throw errorCodeError("track_missing", "track " + ekind + " " + eindex + " is missing");
+      }
+      const otherItems =
+        (await otherTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+      count = otherItems.length;
+    } else {
+      throw errorCodeError("track_kind_invalid", "invalid expected track kind " + ekind);
+    }
+    if (count !== Number(expected.clipCount)) {
+      throw errorCodeError(
+        "state_mismatch",
+        "clip count changed on " + ekind + " " + eindex + ": expected " + expected.clipCount + ", found " + count
+      );
+    }
+  }
+  const phaseItems = Array.isArray(txn.items) ? txn.items : [];
+  if (phaseItems.length === 0) {
+    throw errorCodeError("empty_batch", "UXP cut batch has no operations");
+  }
+  if (phaseItems.length > 100) {
+    throw errorCodeError("too_many_actions", "UXP cut batch has " + phaseItems.length + " actions (limit 100)");
+  }
+  if (
+    phase !== "clone" &&
+    phase !== "removeOriginals" &&
+    phase !== "setEnd" &&
+    phase !== "setOut" &&
+    phase !== "setIn" &&
+    phase !== "move"
+  ) {
+    throw errorCodeError("unknown_phase", "unknown UXP cut phase " + phase);
+  }
+  const targetField =
+    phase === "clone"
+      ? "sourceStart"
+      : phase === "removeOriginals"
+        ? "start"
+        : "clipStart";
+  const targets = phaseItems.map((item) => ({
+    start: String(item[targetField]),
+    end: phase === "removeOriginals" ? String(item.end) : null,
+    index: -1
+  }));
+  let remaining = targets.length;
+  for (let itemIndex = 0; itemIndex < starts.length && remaining > 0; itemIndex += 1) {
+    if (!starts[itemIndex]) continue;
+    for (let t = 0; t < targets.length; t += 1) {
+      if (targets[t].index !== -1) continue;
+      if (!sameTicks(starts[itemIndex], targets[t].start)) continue;
+      if (phase === "removeOriginals" && !sameTicks(ends[itemIndex], targets[t].end)) continue;
+      targets[t].index = itemIndex;
+      remaining -= 1;
+    }
+  }
+  const missingTarget = targets.findIndex((target) => target.index === -1);
+  if (missingTarget !== -1) {
+    const item = phaseItems[missingTarget];
+    if (phase === "clone") {
+      throw errorCodeError("source_missing", "source clip missing at " + item.sourceStart);
+    }
+    if (phase === "removeOriginals") {
+      throw errorCodeError(
+        "remove_piece_missing",
+        "original clip missing [" + item.start + ", " + item.end + ")"
+      );
+    }
+    throw errorCodeError("trim_item_missing", "item missing before " + phase + " at " + item.clipStart);
+  }
+  const itemCount = items.length;
+  items = null;
+  const freshItems = (await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+  if (freshItems.length !== itemCount) {
+    throw errorCodeError(
+      "state_mismatch",
+      "track item count changed while preparing " + phase + ": " + itemCount + " -> " + freshItems.length
+    );
+  }
+  const prepared = phaseItems.map((item, position) => {
+    const target = targets[position];
+    const freshItem = freshItems[target.index];
+    if (!freshItem) {
+      throw errorCodeError(
+        "item_handle_invalid",
+        "item missing for " + phase + " index " + target.index + " at " + target.start +
+          " (freshLen " + freshItems.length + ", valueType " + typeof freshItem + ")"
+      );
+    }
+    const row = { item: freshItem, start: target.start };
+    if (phase === "clone") {
+      return {
+        kind: "clone",
+        row,
+        deltaTicks: subtractTicks(item.scratchStart, item.sourceStart)
+      };
+    }
+    if (phase === "removeOriginals") {
+      return { kind: "removeOriginals", row };
+    }
+    if (phase === "setEnd") {
+      return { kind: "setEnd", row, end: String(item.end) };
+    }
+    if (phase === "setOut") {
+      return { kind: "setOut", row, outPoint: String(item.outPoint) };
+    }
+    if (phase === "setIn") {
+      return { kind: "setIn", row, inPoint: String(item.inPoint) };
+    }
+    return { kind: "move", row, delta: String(item.delta) };
+  });
+  const editor = ppro.SequenceEditor.getEditor(sequence);
+  if (!editor) throw errorCodeError("editor_missing", "sequence editor is unavailable");
+  const media =
+    kind === "video" ? ppro.Constants.MediaType.VIDEO : ppro.Constants.MediaType.AUDIO;
+  const buildAction = (entry) => {
+    if (entry.kind === "clone") {
+      return editor.createCloneTrackItemAction(
+        entry.row.item,
+        tick(entry.deltaTicks),
+        kind === "video" ? 0 : -1,
+        kind === "audio" ? 0 : -1,
+        true,
+        false
+      );
+    }
+    if (entry.kind === "removeOriginals") {
+      return editor.createRemoveItemsAction(entry.selection, false, media, false);
+    }
+    if (entry.kind === "setEnd") {
+      return entry.row.item.createSetEndAction(tick(entry.end));
+    }
+    if (entry.kind === "setOut") {
+      return entry.row.item.createSetOutPointAction(tick(entry.outPoint));
+    }
+    if (entry.kind === "setIn") {
+      return entry.row.item.createSetInPointAction(tick(entry.inPoint));
+    }
+    return entry.row.item.createMoveAction(tick(entry.delta));
+  };
+  let ok = false;
+  let constructionError = null;
+  project.lockedAccess(() => {
+    for (const entry of prepared) {
+      if (entry.kind === "removeOriginals") {
+        let selection = null;
+        ppro.TrackItemSelection.createEmptySelection((candidate) => {
+          candidate.addItem(entry.row.item, true);
+          selection = candidate;
+        });
+        if (!selection) {
+          constructionError = errorCodeError(
+            "selection_failed",
+            "could not select original clip for removal"
+          );
+          return;
+        }
+        entry.selection = selection;
+      }
+    }
+    // Construct every action before adding any of them to the compound: a
+    // failed constructor leaves the timeline untouched so the host can retry
+    // the whole batch after Premiere's intermittent script-object failure.
+    ok = project.executeTransaction((compound) => {
+      const actions = [];
+      for (let actionIndex = 0; actionIndex < prepared.length; actionIndex += 1) {
+        const entry = prepared[actionIndex];
+        let action = null;
+        let lastMessage = "";
+        for (let tryIndex = 1; tryIndex <= 4 && !action; tryIndex += 1) {
+          try {
+            action = buildAction(entry);
+          } catch (error) {
+            lastMessage = String((error && error.message) || error);
+          }
+        }
+        if (!action) {
+          constructionError = errorCodeError(
+            /no longer valid|invalid parameter|illegal parameter/i.test(lastMessage)
+              ? "item_handle_invalid"
+              : "cut_action_failed",
+            "UXP cut " + phase + " on " + kind + " " + index + " action " + actionIndex +
+              " at " + entry.row.start +
+              (entry.deltaTicks !== undefined ? " (delta " + entry.deltaTicks + ")" : "") +
+              ": " + lastMessage
+          );
+          return;
+        }
+        actions.push(action);
+      }
+      for (const action of actions) {
+        compound.addAction(action);
+      }
+    }, "SvaraFlow UXP cut " + phase);
+  });
+  if (constructionError) {
+    throw constructionError;
+  }
+  if (!ok) {
+    throw errorCodeError("cut_transaction_failed", "UXP cut transaction returned false for " + phase);
+  }
+  const counts = {};
+  if (phase === "clone") {
+    counts.cloned = prepared.length;
+  } else if (phase === "removeOriginals") {
+    counts.removes = prepared.length;
+  } else if (phase === "setEnd" || phase === "setOut" || phase === "setIn") {
+    counts.trimmed = prepared.length;
+  } else if (phase === "move") {
+    counts.moves = prepared.length;
+  }
+  if (payload.lastBatch) {
+    let saved = false;
+    let saveError = null;
+    for (let attempt = 1; attempt <= 3 && !saved; attempt += 1) {
+      try {
+        await project.save();
+        saved = true;
+      } catch (error) {
+        saveError = error;
+        if (attempt < 3) await sleep(30);
+      }
+    }
+    if (!saved) {
+      throw errorCodeError(
+        "project_save_failed",
+        "could not save project: " + String(saveError && saveError.message ? saveError.message : saveError)
+      );
+    }
+  }
+  return {
+    requestId: String(payload.requestId || ""),
+    batchIndex: Number(payload.batchIndex || 0),
+    applied: prepared.length,
+    counts,
+    elapsedMs: Math.round(performance.now() - started)
+  };
+}
+
 const ALLOWED_TYPES = {
+  "uxp.cut.batch": handleUxpCutBatch,
   "restore.batch": handleRestoreBatch,
   "markers.apply": handleMarkersApply,
   "clips.read": handleClipsRead
 };
 
 async function handleRequest(message) {
-  const type = String(message.type || "");
-  const handler = ALLOWED_TYPES[type];
-  if (!handler) {
-    return { error: { code: "unsupported_message", message: "UXP bridge does not handle " + type } };
-  }
   try {
-    const payload = await handler(message.payload || {});
+    const type = String((message && message.type) || "");
+    const handler = ALLOWED_TYPES[type];
+    if (!handler) {
+      return { error: { code: "unsupported_message", message: "UXP bridge does not handle " + type } };
+    }
+    const payload = await handler((message && message.payload) || {});
     return { payload };
   } catch (error) {
-    return {
-      error: {
-        code: (error && error.svfCode) || "host_error",
-        message: String((error && error.message) || error)
-      }
-    };
+    return { error: errorPayload(error) };
   }
 }
 
@@ -446,109 +842,187 @@ function scheduleConnect(delay) {
   if (connectTimer) return;
   connectTimer = setTimeout(() => {
     connectTimer = null;
-    connect();
+    try {
+      connect().catch((error) => {
+        setStatus("SvaraFlow UXP bridge: reconnect failed " + String(error));
+        scheduleConnect(1000);
+      });
+    } catch (error) {
+      setStatus("SvaraFlow UXP bridge: reconnect failed " + String(error));
+      scheduleConnect(1000);
+    }
   }, delay);
 }
 
 async function connect() {
-  if (socket && (socket.readyState === 0 || socket.readyState === 1)) return;
-  const info = await readBridgeFile();
-  if (!info) {
-    setStatus("SvaraFlow UXP bridge: waiting for app bridge file");
-    scheduleConnect(500);
-    return;
-  }
-  let nextSocket;
   try {
-    nextSocket = new WebSocket("ws://127.0.0.1:" + info.port);
-  } catch (error) {
-    scheduleConnect(500);
-    return;
-  }
-  socket = nextSocket;
-  nextSocket.onopen = () => {
-    if (socket !== nextSocket) return;
-    setStatus("SvaraFlow UXP bridge: connected");
-    let hostVersion = "";
+    if (socket && (socket.readyState === 0 || socket.readyState === 1)) return;
+    const info = await readBridgeFile();
+    if (!info) {
+      setStatus("SvaraFlow UXP bridge: waiting for app bridge file");
+      scheduleConnect(500);
+      return;
+    }
+    let nextSocket;
     try {
-      hostVersion = String((uxp.host && uxp.host.version) || "");
-    } catch (ignoredHost) {}
-    try {
-      nextSocket.send(
-        JSON.stringify({
-          protocolVersion: "1.1",
-          id: "hello-uxp",
-          type: "hello",
-          payload: {
-            token: info.token,
-            host: "Premiere Pro",
-            hostVersion,
-            bridgeVersion: "0.1.0",
-            component: "uxp"
+      nextSocket = new WebSocket("ws://127.0.0.1:" + info.port);
+    } catch (error) {
+      scheduleConnect(500);
+      return;
+    }
+    socket = nextSocket;
+    nextSocket.onopen = () => {
+      try {
+        if (socket !== nextSocket) return;
+        setStatus("SvaraFlow UXP bridge: connected");
+        let hostVersion = "";
+        try {
+          hostVersion = String((uxp && uxp.host && uxp.host.version) || "");
+        } catch (ignoredHost) {}
+        try {
+          nextSocket.send(
+            JSON.stringify({
+              protocolVersion: "1.1",
+              id: "hello-uxp",
+              type: "hello",
+              payload: {
+                token: info.token,
+                host: "Premiere Pro",
+                hostVersion,
+                bridgeVersion: "0.1.0",
+                component: "uxp"
+              }
+            })
+          );
+        } catch (ignoredSend) {}
+      } catch (ignoredOpen) {}
+    };
+    nextSocket.onmessage = (event) => {
+      try {
+        if (socket !== nextSocket) return;
+        let message;
+        try {
+          message = JSON.parse(String(event.data));
+        } catch (ignoredParse) {
+          return;
+        }
+        if (!message || !message.id) return;
+        if (message.type === "error") {
+          if (message.id === "hello-uxp") {
+            try { nextSocket.close(); } catch (ignoredClose) {}
           }
-        })
-      );
-    } catch (ignoredSend) {}
-  };
-  nextSocket.onmessage = (event) => {
-    if (socket !== nextSocket) return;
-    let message;
+          return;
+        }
+        queue.push(message);
+        pump(nextSocket);
+      } catch (ignoredMessage) {}
+    };
+    nextSocket.onclose = () => {
+      try {
+        if (socket === nextSocket) socket = null;
+        queue = [];
+        busy = false;
+        setStatus("SvaraFlow UXP bridge: reconnecting");
+        scheduleConnect(500);
+      } catch (ignoredOnClose) {}
+    };
+    nextSocket.onerror = () => {
+      try { nextSocket.close(); } catch (ignoredError) {}
+    };
+  } catch (error) {
+    setStatus("SvaraFlow UXP bridge: reconnect failed " + String(error));
+    scheduleConnect(1000);
+  }
+}
+
+function sendOutcome(activeSocket, message, outcome) {
+  try {
+    if (!socket || socket !== activeSocket || activeSocket.readyState !== 1) return;
+    let envelope;
+    if (outcome && outcome.error) {
+      envelope = {
+        protocolVersion: "1.1",
+        id: message.id,
+        type: "error",
+        payload: errorPayload(outcome.error)
+      };
+    } else {
+      envelope = {
+        protocolVersion: "1.1",
+        id: message.id,
+        type: message.type,
+        payload: outcome ? outcome.payload : null
+      };
+    }
+    activeSocket.send(JSON.stringify(envelope));
+  } catch (ignoredRespond) {}
+}
+
+function sendUnhandled(activeSocket, message, error) {
+  const code = error && error.code ? String(error.code) : "unhandled_error";
+  const text = error && error.message ? String(error.message) : String(error);
+  sendOutcome(activeSocket, message, { error: { code, message: text } });
+}
+
+async function drain(activeSocket, message) {
+  try {
+    let outcome;
     try {
-      message = JSON.parse(String(event.data));
-    } catch (ignoredParse) {
-      return;
+      outcome = await handleRequest(message);
+    } catch (error) {
+      outcome = { error: errorPayload(error) };
     }
-    if (!message || !message.id) return;
-    if (message.type === "error") {
-      if (message.id === "hello-uxp") {
-        try { nextSocket.close(); } catch (ignoredClose) {}
-      }
-      return;
-    }
-    queue.push(message);
-    pump(nextSocket);
-  };
-  nextSocket.onclose = () => {
-    if (socket === nextSocket) socket = null;
-    queue = [];
+    sendOutcome(activeSocket, message, outcome);
+  } catch (error) {
+    sendUnhandled(activeSocket, message, { code: "unhandled_error", message: String(error) });
+  } finally {
     busy = false;
-    setStatus("SvaraFlow UXP bridge: reconnecting");
-    scheduleConnect(500);
-  };
-  nextSocket.onerror = () => {
-    try { nextSocket.close(); } catch (ignoredError) {}
-  };
+    try {
+      pump(activeSocket);
+    } catch (ignoredPump) {}
+  }
 }
 
 function pump(activeSocket) {
   if (busy || queue.length === 0) return;
   busy = true;
-  const message = queue.shift();
-  handleRequest(message).then((outcome) => {
-    if (socket === activeSocket && activeSocket.readyState === 1) {
-      let envelope;
-      if (outcome.error) {
-        envelope = {
-          protocolVersion: "1.1",
-          id: message.id,
-          type: "error",
-          payload: outcome.error
-        };
-      } else {
-        envelope = {
-          protocolVersion: "1.1",
-          id: message.id,
-          type: message.type,
-          payload: outcome.payload
-        };
-      }
-      try {
-        activeSocket.send(JSON.stringify(envelope));
-      } catch (ignoredRespond) {}
-    }
+  let message = null;
+  try {
+    message = queue.shift();
+  } catch (ignoredShift) {
     busy = false;
-    pump(activeSocket);
-  });
+    return;
+  }
+  if (!message) {
+    busy = false;
+    return;
+  }
+  try {
+    drain(activeSocket, message).catch((error) => {
+      busy = false;
+      sendUnhandled(activeSocket, message, { code: "unhandled_error", message: String(error) });
+      try {
+        pump(activeSocket);
+      } catch (ignoredPump) {}
+    });
+  } catch (error) {
+    busy = false;
+    sendUnhandled(activeSocket, message, { code: "unhandled_error", message: String(error) });
+    try {
+      pump(activeSocket);
+    } catch (ignoredPump) {}
+  }
 }
+
+try {
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("unhandledrejection", (event) => {
+      try {
+        if (event && typeof event.preventDefault === "function") event.preventDefault();
+      } catch (ignoredPrevent) {}
+      setStatus("SvaraFlow UXP bridge: internal error handled");
+    });
+  }
+} catch (ignoredListener) {}
 
 scheduleConnect(300);

@@ -15,10 +15,18 @@ use crate::error::{Error, Result};
 use crate::protocol::{
     ClipInfo, CutOperation, MarkerDelete, MarkerInfo, MarkerMove, ScopeMode, Tick, TickRange,
     TrackConfig, TrackExpectation, TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd,
+    UxpCloneItem, UxpCutTransaction, UxpMoveItem, UxpRemoveItem, UxpSetEndItem, UxpSetInItem,
+    UxpSetOutItem, TICKS_PER_SECOND,
 };
 
-/// Default cap on removal ranges in one `cut.batch` message.
+/// Maximum cap on removal ranges in one `cut.batch` message.
 pub const DEFAULT_BATCH_RANGE_LIMIT: u32 = 25;
+
+/// Maximum UXP actions in one transaction.
+pub const UXP_CUT_ACTION_LIMIT: u32 = 100;
+
+/// Maximum clones from one source clip in one UXP transaction.
+const UXP_CLONE_GROUP_LIMIT: usize = 10;
 
 /// Scope limitation for removal ranges.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +60,19 @@ pub struct CutPlanInput {
     pub scope: ScopeLimit,
     /// Maximum removal ranges per batch (0 selects [`DEFAULT_BATCH_RANGE_LIMIT`]).
     pub batch_range_limit: u32,
+}
+
+/// One bounded UXP clone/trim/move transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UxpPlanBatch {
+    /// Zero-based UXP batch index.
+    pub index: u32,
+    /// Number of actions executed in the transaction.
+    pub action_count: u32,
+    /// Track clip count expected before the transaction.
+    pub expected_before: Vec<TrackExpectation>,
+    /// Homogeneous transaction payload.
+    pub transaction: UxpCutTransaction,
 }
 
 /// One bounded batch of cut operations.
@@ -110,10 +131,24 @@ pub struct CutPlan {
     pub transitions: TransitionPlan,
     /// Marker operations.
     pub markers: MarkerPlan,
-    /// Bounded operation batches.
+    /// Bounded CEP razor/remove/move operation batches.
     pub batches: Vec<PlanBatch>,
-    /// Total operation count before batching.
+    /// Total CEP operation count before batching.
     pub operation_count: u32,
+    /// Bounded UXP clone/trim/move batches (mitigation (a)).
+    pub uxp_batches: Vec<UxpPlanBatch>,
+    /// Total UXP actions before batching.
+    pub uxp_action_count: u32,
+    /// Original clips kept as their first kept piece.
+    pub uxp_kept_originals: u32,
+    /// Extra kept pieces cloned from their original clip.
+    pub uxp_cloned_pieces: u32,
+    /// Original clips fully inside removed ranges and removed.
+    pub uxp_removed_originals: u32,
+    /// Scratch timeline base tick for clones.
+    pub uxp_scratch_base: Tick,
+    /// Scratch spacing tick between cloned pieces on one track.
+    pub uxp_scratch_spacing: Tick,
 }
 
 /// Canonical track sort key: video before audio, then index.
@@ -241,10 +276,24 @@ fn piece_from_interval(clip: &ClipInfo, start: u64, end: u64, final_start: u64) 
 
 type PendingMove = (usize, u64, u64, u64, i64);
 
+#[derive(Debug, Clone)]
+struct KeptSegment {
+    original_start: u64,
+    original_end: u64,
+    original_in: u64,
+    original_out: u64,
+    from: u64,
+    to: u64,
+    layout_start: u64,
+    first: bool,
+}
+
 struct TrackPieces {
     kept: Vec<ClipInfo>,
     removed: Vec<ClipInfo>,
     moves: Vec<PendingMove>,
+    segments: Vec<KeptSegment>,
+    fully_removed: Vec<(u64, u64)>,
 }
 
 fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<TrackPieces> {
@@ -253,6 +302,8 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
             kept: clips.to_vec(),
             removed: Vec::new(),
             moves: Vec::new(),
+            segments: Vec::new(),
+            fully_removed: Vec::new(),
         });
     }
     let mut sorted_clips: Vec<&ClipInfo> = clips.iter().collect();
@@ -262,7 +313,12 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
             .cmp(&right.start.0)
             .then(left.end.0.cmp(&right.end.0))
     });
-    let mut kept: Vec<(&ClipInfo, u64, u64)> = Vec::new();
+    let originals: Vec<(u64, u64)> = sorted_clips
+        .iter()
+        .map(|clip| (clip.start.0, clip.end.0))
+        .collect();
+    let mut seen_kept = vec![false; sorted_clips.len()];
+    let mut kept: Vec<(&ClipInfo, usize, u64, u64)> = Vec::new();
     let mut removed = Vec::new();
     let mut moves = Vec::new();
     let range_starts: Vec<u64> = ranges.iter().map(|range| range.start.0).collect();
@@ -285,7 +341,7 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
             .saturating_sub(range_starts[index]);
         full.saturating_add(partial)
     };
-    for clip in sorted_clips {
+    for (clip_index, clip) in sorted_clips.into_iter().enumerate() {
         let start = clip.start.0;
         let end = clip.end.0;
         if end <= start {
@@ -305,7 +361,7 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
                 continue;
             }
             if cut_start > cursor {
-                kept.push((clip, cursor, cut_start));
+                kept.push((clip, clip_index, cursor, cut_start));
             }
             let offset = cut_start - start;
             let in_point = Tick(clip.in_point.0.saturating_add(offset));
@@ -332,16 +388,31 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
             cursor = cut_end;
         }
         if cursor < end {
-            kept.push((clip, cursor, end));
+            kept.push((clip, clip_index, cursor, end));
         }
     }
-    kept.sort_by_key(|(_, start, end)| (*start, *end));
+    kept.sort_by_key(|(_, _, start, end)| (*start, *end));
     let mut kept_final = Vec::with_capacity(kept.len());
-    for (clip, start, end) in kept {
+    let mut segments = Vec::with_capacity(kept.len());
+    for (clip, clip_index, start, end) in kept {
         // Ripple edit: every kept piece maps through the whole timeline's
         // removed time before its start, so Follow tracks keep the same cut
         // times as Analyse tracks even where a range falls in a track gap.
         let final_start = start.saturating_sub(removed_before_at(start));
+        let first = !seen_kept[clip_index];
+        if first {
+            seen_kept[clip_index] = true;
+        }
+        segments.push(KeptSegment {
+            original_start: clip.start.0,
+            original_end: clip.end.0,
+            original_in: clip.in_point.0,
+            original_out: clip.out_point.0,
+            from: start,
+            to: end,
+            layout_start: final_start,
+            first,
+        });
         let piece = piece_from_interval(clip, start, end, final_start);
         if final_start != start {
             let delta = final_start as i128 - start as i128;
@@ -378,10 +449,454 @@ fn plan_track(clips: &[ClipInfo], ranges: &[TickRange], active: bool) -> Result<
         kept_final.push(piece);
     }
     sort_clips(&mut kept_final);
+    let fully_removed = originals
+        .iter()
+        .enumerate()
+        .filter(|(index, (start, end))| end > start && !seen_kept[*index])
+        .map(|(_, span)| *span)
+        .collect();
     Ok(TrackPieces {
         kept: kept_final,
         removed,
         moves,
+        segments,
+        fully_removed,
+    })
+}
+
+fn signed_delta(target: u64, current: u64) -> Result<i64> {
+    let delta = target as i128 - current as i128;
+    i64::try_from(delta).map_err(|_| Error::Plan("UXP move delta out of range".to_string()))
+}
+
+fn uxp_transaction_actions(transaction: &UxpCutTransaction) -> usize {
+    match transaction {
+        UxpCutTransaction::Clone { items, .. } => items.len(),
+        UxpCutTransaction::RemoveOriginals { items, .. } => items.len(),
+        UxpCutTransaction::SetEnd { items, .. } => items.len(),
+        UxpCutTransaction::SetOut { items, .. } => items.len(),
+        UxpCutTransaction::SetIn { items, .. } => items.len(),
+        UxpCutTransaction::Move { items, .. } => items.len(),
+    }
+}
+
+fn push_uxp_transaction(
+    batches: &mut Vec<UxpPlanBatch>,
+    action_count: &mut u32,
+    track: TrackRef,
+    clip_count: u32,
+    transaction: UxpCutTransaction,
+) -> Result<usize> {
+    let actions = uxp_transaction_actions(&transaction);
+    if actions == 0 || actions > UXP_CUT_ACTION_LIMIT as usize {
+        return Err(Error::Plan(format!(
+            "UXP cut batch has {actions} actions (allowed 1..={UXP_CUT_ACTION_LIMIT})"
+        )));
+    }
+    let index = batches.len() as u32;
+    let expected_before = vec![TrackExpectation { track, clip_count }];
+    batches.push(UxpPlanBatch {
+        index,
+        action_count: actions as u32,
+        expected_before,
+        transaction,
+    });
+    *action_count = action_count
+        .checked_add(actions as u32)
+        .ok_or_else(|| Error::Plan("UXP action count overflow".to_string()))?;
+    Ok(actions)
+}
+
+fn push_uxp_item_chunks<T>(
+    mut items: Vec<T>,
+    batches: &mut Vec<UxpPlanBatch>,
+    action_count: &mut u32,
+    track: TrackRef,
+    clip_count: u32,
+    make: impl Fn(Vec<T>) -> UxpCutTransaction,
+) -> Result<()> {
+    let limit = UXP_CUT_ACTION_LIMIT as usize;
+    while !items.is_empty() {
+        let take = items.len().min(limit);
+        let chunk: Vec<T> = items.drain(..take).collect();
+        push_uxp_transaction(batches, action_count, track, clip_count, make(chunk))?;
+    }
+    Ok(())
+}
+
+struct UxpBuild {
+    batches: Vec<UxpPlanBatch>,
+    action_count: u32,
+    kept_originals: u32,
+    cloned_pieces: u32,
+    removed_originals: u32,
+    scratch_base: Tick,
+    scratch_spacing: Tick,
+}
+
+fn ceil_to_frame_ticks(ticks: u64, ticks_per_frame: u64) -> u64 {
+    let rounded = ticks.saturating_add(ticks_per_frame.saturating_sub(1));
+    (rounded / ticks_per_frame).saturating_mul(ticks_per_frame)
+}
+
+fn build_uxp_plan(
+    input: &CutPlanInput,
+    track_list: &[TrackRef],
+    active: &BTreeMap<(u8, u32), bool>,
+    clips_by_track: &BTreeMap<(u8, u32), Vec<ClipInfo>>,
+    track_results: &BTreeMap<(u8, u32), TrackPieces>,
+) -> Result<UxpBuild> {
+    let tpf = input.ticks_per_frame;
+    let timeline_end = input.clips.iter().map(|clip| clip.end.0).max().unwrap_or(0);
+    let max_duration = input
+        .clips
+        .iter()
+        .map(|clip| clip.end.0.saturating_sub(clip.start.0))
+        .max()
+        .unwrap_or(0);
+    // Scratch positions stay past the timeline end and one clip duration apart,
+    // rounded up to frame boundaries like the host edit positions.
+    let scratch_base = ceil_to_frame_ticks(
+        timeline_end.saturating_add(60_u64.saturating_mul(TICKS_PER_SECOND)),
+        tpf,
+    );
+    let scratch_spacing =
+        ceil_to_frame_ticks(max_duration.saturating_add(TICKS_PER_SECOND), tpf).max(tpf);
+
+    let mut batches: Vec<UxpPlanBatch> = Vec::new();
+    let mut action_count = 0_u32;
+    let mut kept_originals = 0_u32;
+    let mut cloned_pieces = 0_u32;
+    let mut removed_originals = 0_u32;
+
+    for track in track_list {
+        let key = track_order(*track);
+        if !active.get(&key).copied().unwrap_or(false) {
+            continue;
+        }
+        let result = track_results
+            .get(&key)
+            .ok_or_else(|| Error::Plan(format!("missing track plan for {track:?}")))?;
+        if result.segments.is_empty() && result.fully_removed.is_empty() {
+            continue;
+        }
+        let mut track_count = clips_by_track
+            .get(&key)
+            .map(|clips| clips.len())
+            .unwrap_or(0) as u32;
+
+        let mut ordered: Vec<(KeptSegment, u64)> = result
+            .segments
+            .iter()
+            .cloned()
+            .map(|segment| (segment, 0_u64))
+            .collect();
+        ordered.sort_by_key(|(segment, _)| {
+            (
+                segment.layout_start,
+                segment
+                    .layout_start
+                    .saturating_add(segment.to.saturating_sub(segment.from)),
+                segment.original_start,
+                segment.from,
+            )
+        });
+        for (index, slot) in ordered.iter_mut().enumerate() {
+            let offset = (index as u64)
+                .checked_mul(scratch_spacing)
+                .ok_or_else(|| Error::Plan("UXP scratch offset overflow".to_string()))?;
+            slot.1 = scratch_base
+                .checked_add(offset)
+                .ok_or_else(|| Error::Plan("UXP scratch start overflow".to_string()))?;
+        }
+        let firsts_count = ordered.iter().filter(|(segment, _)| segment.first).count();
+        let extras_count = ordered.len().saturating_sub(firsts_count);
+        kept_originals = kept_originals.saturating_add(firsts_count as u32);
+        cloned_pieces = cloned_pieces.saturating_add(extras_count as u32);
+        removed_originals = removed_originals.saturating_add(result.fully_removed.len() as u32);
+
+        // 1. Clone extra kept pieces at scratch positions. Originals stay as
+        // their first kept piece (mitigation (a)).
+        let mut extras_by_source: BTreeMap<u64, Vec<&(KeptSegment, u64)>> = BTreeMap::new();
+        for item in ordered.iter().filter(|(segment, _)| !segment.first) {
+            extras_by_source
+                .entry(item.0.original_start)
+                .or_default()
+                .push(item);
+        }
+        let mut pending: Vec<UxpCloneItem> = Vec::new();
+        for (source_start, group) in &extras_by_source {
+            for group_chunk in group.chunks(UXP_CLONE_GROUP_LIMIT) {
+                if !pending.is_empty()
+                    && pending.len() + group_chunk.len() > UXP_CUT_ACTION_LIMIT as usize
+                {
+                    let items = std::mem::take(&mut pending);
+                    let applied = push_uxp_transaction(
+                        &mut batches,
+                        &mut action_count,
+                        *track,
+                        track_count,
+                        UxpCutTransaction::Clone {
+                            track: *track,
+                            items,
+                        },
+                    )?;
+                    track_count = track_count.saturating_add(applied as u32);
+                }
+                for (segment, scratch_start) in group_chunk {
+                    pending.push(UxpCloneItem {
+                        source_start: Tick(*source_start),
+                        scratch_start: Tick(*scratch_start),
+                    });
+                    let _ = segment;
+                }
+            }
+        }
+        if !pending.is_empty() {
+            let applied = push_uxp_transaction(
+                &mut batches,
+                &mut action_count,
+                *track,
+                track_count,
+                UxpCutTransaction::Clone {
+                    track: *track,
+                    items: pending,
+                },
+            )?;
+            track_count = track_count.saturating_add(applied as u32);
+        }
+
+        // 2. Remove original clips that were fully inside removed ranges.
+        if !result.fully_removed.is_empty() {
+            let mut remaining: Vec<UxpRemoveItem> = result
+                .fully_removed
+                .iter()
+                .map(|(start, end)| UxpRemoveItem {
+                    start: Tick(*start),
+                    end: Tick(*end),
+                })
+                .collect();
+            let limit = UXP_CUT_ACTION_LIMIT as usize;
+            while !remaining.is_empty() {
+                let take = remaining.len().min(limit);
+                let items: Vec<UxpRemoveItem> = remaining.drain(..take).collect();
+                let applied = push_uxp_transaction(
+                    &mut batches,
+                    &mut action_count,
+                    *track,
+                    track_count,
+                    UxpCutTransaction::RemoveOriginals {
+                        track: *track,
+                        items,
+                    },
+                )?;
+                track_count = track_count.checked_sub(applied as u32).ok_or_else(|| {
+                    Error::Plan("UXP remove-originals count underflow".to_string())
+                })?;
+            }
+        }
+
+        // 3. Trim original first kept pieces at their original positions.
+        let mut firsts: Vec<&(KeptSegment, u64)> = ordered
+            .iter()
+            .filter(|(segment, _)| segment.first)
+            .collect();
+        firsts.sort_by_key(|(segment, _)| (segment.original_start, segment.from));
+        let mut orig_end = Vec::new();
+        let mut orig_out = Vec::new();
+        let mut orig_in = Vec::new();
+        let mut orig_move = Vec::new();
+        for (segment, _) in &firsts {
+            let has_in = segment.from > segment.original_start;
+            let has_out = segment.to < segment.original_end;
+            if has_out {
+                orig_end.push(UxpSetEndItem {
+                    clip_start: Tick(segment.original_start),
+                    end: Tick(segment.to),
+                });
+                orig_out.push(UxpSetOutItem {
+                    clip_start: Tick(segment.original_start),
+                    out_point: Tick(
+                        segment
+                            .original_out
+                            .saturating_sub(segment.original_end.saturating_sub(segment.to)),
+                    ),
+                });
+            }
+            if has_in {
+                orig_in.push(UxpSetInItem {
+                    clip_start: Tick(segment.original_start),
+                    in_point: Tick(
+                        segment
+                            .original_in
+                            .saturating_add(segment.from.saturating_sub(segment.original_start)),
+                    ),
+                });
+            }
+            let current = if has_in {
+                segment.from
+            } else {
+                segment.original_start
+            };
+            if segment.layout_start != current {
+                orig_move.push(UxpMoveItem {
+                    clip_start: Tick(current),
+                    delta: signed_delta(segment.layout_start, current)?,
+                });
+            }
+        }
+        push_uxp_item_chunks(
+            orig_end,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::SetEnd {
+                track: *track,
+                items,
+            },
+        )?;
+        push_uxp_item_chunks(
+            orig_out,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::SetOut {
+                track: *track,
+                items,
+            },
+        )?;
+        push_uxp_item_chunks(
+            orig_in,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::SetIn {
+                track: *track,
+                items,
+            },
+        )?;
+        push_uxp_item_chunks(
+            orig_move,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::Move {
+                track: *track,
+                items,
+            },
+        )?;
+
+        // 4. Trim the extra clones at their scratch positions, then move them
+        // into their layout slots in ascending layout order.
+        let mut extras: Vec<&(KeptSegment, u64)> = ordered
+            .iter()
+            .filter(|(segment, _)| !segment.first)
+            .collect();
+        extras.sort_by_key(|(segment, _)| (segment.layout_start, segment.from));
+        let mut extra_end = Vec::new();
+        let mut extra_out = Vec::new();
+        let mut extra_in = Vec::new();
+        let mut extra_move = Vec::new();
+        for (segment, scratch_start) in &extras {
+            let scratch = *scratch_start;
+            let has_in = segment.from > segment.original_start;
+            let has_out = segment.to < segment.original_end;
+            if has_out {
+                extra_end.push(UxpSetEndItem {
+                    clip_start: Tick(scratch),
+                    end: Tick(
+                        scratch.saturating_add(segment.to.saturating_sub(segment.original_start)),
+                    ),
+                });
+                extra_out.push(UxpSetOutItem {
+                    clip_start: Tick(scratch),
+                    out_point: Tick(
+                        segment
+                            .original_out
+                            .saturating_sub(segment.original_end.saturating_sub(segment.to)),
+                    ),
+                });
+            }
+            if has_in {
+                extra_in.push(UxpSetInItem {
+                    clip_start: Tick(scratch),
+                    in_point: Tick(
+                        segment
+                            .original_in
+                            .saturating_add(segment.from.saturating_sub(segment.original_start)),
+                    ),
+                });
+            }
+            let current = scratch.saturating_add(if has_in {
+                segment.from.saturating_sub(segment.original_start)
+            } else {
+                0
+            });
+            if segment.layout_start != current {
+                extra_move.push(UxpMoveItem {
+                    clip_start: Tick(current),
+                    delta: signed_delta(segment.layout_start, current)?,
+                });
+            }
+        }
+        push_uxp_item_chunks(
+            extra_end,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::SetEnd {
+                track: *track,
+                items,
+            },
+        )?;
+        push_uxp_item_chunks(
+            extra_out,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::SetOut {
+                track: *track,
+                items,
+            },
+        )?;
+        push_uxp_item_chunks(
+            extra_in,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::SetIn {
+                track: *track,
+                items,
+            },
+        )?;
+        push_uxp_item_chunks(
+            extra_move,
+            &mut batches,
+            &mut action_count,
+            *track,
+            track_count,
+            |items| UxpCutTransaction::Move {
+                track: *track,
+                items,
+            },
+        )?;
+    }
+
+    Ok(UxpBuild {
+        batches,
+        action_count,
+        kept_originals,
+        cloned_pieces,
+        removed_originals,
+        scratch_base: Tick(scratch_base),
+        scratch_spacing: Tick(scratch_spacing),
     })
 }
 
@@ -892,6 +1407,8 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         ))
     });
 
+    let uxp = build_uxp_plan(input, &track_list, &active, &clips_by_track, &track_results)?;
+
     Ok(CutPlan {
         sequence_id: input.sequence_id.clone(),
         ranges,
@@ -904,6 +1421,13 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         markers: marker_plan,
         batches,
         operation_count,
+        uxp_batches: uxp.batches,
+        uxp_action_count: uxp.action_count,
+        uxp_kept_originals: uxp.kept_originals,
+        uxp_cloned_pieces: uxp.cloned_pieces,
+        uxp_removed_originals: uxp.removed_originals,
+        uxp_scratch_base: uxp.scratch_base,
+        uxp_scratch_spacing: uxp.scratch_spacing,
     })
 }
 

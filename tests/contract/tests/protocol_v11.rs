@@ -11,9 +11,11 @@ use core_host::{
     MarkersApplyRequest, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
     SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackConfig, TrackExpectation,
     TrackKind, TrackMode, TrackRef, TransitionInfo, TransitionReAdd, TransitionsApplyRequest,
-    TransitionsReadRequest, TransitionsReadResponse, AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR,
-    HELLO, MARKERS_APPLY, RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE,
-    TRANSITIONS_APPLY, TRANSITIONS_READ,
+    TransitionsReadRequest, TransitionsReadResponse, UxpCloneItem, UxpCutBatchRequest,
+    UxpCutTransaction, UxpMoveItem, UxpRemoveItem, UxpSetEndItem, UxpSetInItem, UxpSetOutItem,
+    AUDIO_RENDER, CLIPS_READ, CUT_BATCH, ERROR, HELLO, MARKERS_APPLY, RESTORE_BATCH,
+    RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY, TRANSITIONS_READ,
+    UXP_CUT_BATCH,
 };
 use serde_json::{json, Value};
 use support::{decode, sequence, MockHost};
@@ -912,4 +914,203 @@ async fn locks_restore_round_trips_original_track_states_on_cep() {
     let parsed = parsed.expect("locks restore");
     assert_eq!(parsed.changed, 1);
     assert!(core_host::lock_states_match(&tracks, &parsed.tracks));
+}
+
+#[test]
+fn uxp_cut_batch_wire_round_trips_all_transactions_with_tick_strings() {
+    let track = TrackRef {
+        kind: TrackKind::Audio,
+        index: 1,
+    };
+    let transactions = vec![
+        (
+            UxpCutTransaction::Clone {
+                track,
+                items: vec![UxpCloneItem {
+                    source_start: Tick(100),
+                    scratch_start: Tick(9_000),
+                }],
+            },
+            vec!["sourceStart", "scratchStart"],
+            "clone",
+        ),
+        (
+            UxpCutTransaction::RemoveOriginals {
+                track,
+                items: vec![UxpRemoveItem {
+                    start: Tick(100),
+                    end: Tick(200),
+                }],
+            },
+            vec!["start", "end"],
+            "removeOriginals",
+        ),
+        (
+            UxpCutTransaction::SetEnd {
+                track,
+                items: vec![UxpSetEndItem {
+                    clip_start: Tick(100),
+                    end: Tick(200),
+                }],
+            },
+            vec!["clipStart", "end"],
+            "setEnd",
+        ),
+        (
+            UxpCutTransaction::SetOut {
+                track,
+                items: vec![UxpSetOutItem {
+                    clip_start: Tick(100),
+                    out_point: Tick(250),
+                }],
+            },
+            vec!["clipStart", "outPoint"],
+            "setOut",
+        ),
+        (
+            UxpCutTransaction::SetIn {
+                track,
+                items: vec![UxpSetInItem {
+                    clip_start: Tick(100),
+                    in_point: Tick(20),
+                }],
+            },
+            vec!["clipStart", "inPoint"],
+            "setIn",
+        ),
+        (
+            UxpCutTransaction::Move {
+                track,
+                items: vec![UxpMoveItem {
+                    clip_start: Tick(100),
+                    delta: -10_160_640_000,
+                }],
+            },
+            vec!["clipStart", "delta"],
+            "move",
+        ),
+    ];
+    for (transaction, tick_fields, phase) in transactions {
+        let request = UxpCutBatchRequest {
+            request_id: "plan-uxp".to_string(),
+            batch_index: 3,
+            batch_count: 9,
+            sequence_id: "seq-1".to_string(),
+            sequence_name: "Podcast episode 12".to_string(),
+            expected_before: vec![TrackExpectation {
+                track,
+                clip_count: 2,
+            }],
+            last_batch: false,
+            transaction,
+        };
+        let value = serde_json::to_value(&request).expect("uxp request json");
+        assert_eq!(value["transaction"]["phase"], phase);
+        for field in &tick_fields {
+            assert!(
+                value["transaction"]["items"][0][*field].is_string(),
+                "{phase} field {field} must be a decimal tick string"
+            );
+        }
+        assert_eq!(value["expectedBefore"][0]["clipCount"], 2);
+        assert_no_floats(&value);
+        let back: UxpCutBatchRequest =
+            serde_json::from_value(value).expect("uxp request round trip");
+        assert_eq!(back, request);
+    }
+    let move_value = serde_json::to_value(UxpCutTransaction::Move {
+        track,
+        items: vec![UxpMoveItem {
+            clip_start: Tick(100),
+            delta: -10_160_640_000,
+        }],
+    })
+    .expect("move json");
+    assert_eq!(move_value["items"][0]["delta"], "-10160640000");
+    assert_eq!(move_value["items"][0]["clipStart"], "100");
+}
+
+fn assert_no_floats(value: &Value) {
+    match value {
+        Value::Number(number) => assert!(
+            number.is_u64() || number.is_i64(),
+            "wire number {number} must be an integer, not a float"
+        ),
+        Value::Array(items) => {
+            for item in items {
+                assert_no_floats(item);
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values() {
+                assert_no_floats(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uxp_cut_batch_routes_to_uxp_not_cep() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    let mut uxp = MockHost::connect(server.local_addr().port()).await;
+    uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+    let track = TrackRef {
+        kind: TrackKind::Video,
+        index: 0,
+    };
+    let request = UxpCutBatchRequest {
+        request_id: "plan-uxp".to_string(),
+        batch_index: 0,
+        batch_count: 1,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        expected_before: vec![TrackExpectation {
+            track,
+            clip_count: 1,
+        }],
+        last_batch: true,
+        transaction: UxpCutTransaction::SetEnd {
+            track,
+            items: vec![UxpSetEndItem {
+                clip_start: Tick(0),
+                end: Tick(25),
+            }],
+        },
+    };
+    let response = BatchReport {
+        request_id: "plan-uxp".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts {
+            trimmed: 1,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: 4,
+        transitions: Vec::new(),
+    };
+    let (sent, response_envelope) = exchange(
+        &server,
+        &mut uxp,
+        UXP_CUT_BATCH,
+        json!(request),
+        json!(response),
+    )
+    .await;
+    assert_eq!(sent.message_type, UXP_CUT_BATCH);
+    assert_eq!(sent.payload["transaction"]["phase"], "setEnd");
+    assert_eq!(sent.payload["transaction"]["items"][0]["end"], "25");
+    assert!(
+        cep.recv_timeout().await.is_none(),
+        "CEP must not see UXP cut batches"
+    );
+    let decoded: BatchReport = decode(&response_envelope);
+    assert_eq!(decoded.counts.trimmed, 1);
+    assert!(core_host::MESSAGE_TYPES.contains(&UXP_CUT_BATCH));
 }

@@ -6,7 +6,7 @@ use std::time::Instant;
 use core_host::{
     plan_cut, verify_clips, ClipInfo, CutOperation, CutPlanInput, MarkerInfo, ScopeLimit,
     ScopeMode, Tick, TickRange, TrackConfig, TrackKind, TrackMode, TrackRef, TransitionInfo,
-    TICKS_PER_SECOND,
+    UxpCutTransaction, TICKS_PER_SECOND, UXP_CUT_ACTION_LIMIT,
 };
 
 const TPF25: u64 = 10_160_640_000;
@@ -648,6 +648,308 @@ fn existing_gaps_are_preserved_and_cut_gaps_are_closed() {
     }
 }
 
+fn uxp_transaction_track(transaction: &UxpCutTransaction) -> TrackRef {
+    match transaction {
+        UxpCutTransaction::Clone { track, .. }
+        | UxpCutTransaction::RemoveOriginals { track, .. }
+        | UxpCutTransaction::SetEnd { track, .. }
+        | UxpCutTransaction::SetOut { track, .. }
+        | UxpCutTransaction::SetIn { track, .. }
+        | UxpCutTransaction::Move { track, .. } => *track,
+    }
+}
+
+fn uxp_transaction_len(transaction: &UxpCutTransaction) -> usize {
+    match transaction {
+        UxpCutTransaction::Clone { items, .. } => items.len(),
+        UxpCutTransaction::RemoveOriginals { items, .. } => items.len(),
+        UxpCutTransaction::SetEnd { items, .. } => items.len(),
+        UxpCutTransaction::SetOut { items, .. } => items.len(),
+        UxpCutTransaction::SetIn { items, .. } => items.len(),
+        UxpCutTransaction::Move { items, .. } => items.len(),
+    }
+}
+
+/// Simulate one UXP transaction with the host's item-edit semantics.
+fn apply_uxp_transaction(clips: &mut Vec<ClipInfo>, transaction: &UxpCutTransaction) {
+    let find_start = |clips: &Vec<ClipInfo>, track: TrackRef, start: Tick| -> usize {
+        clips
+            .iter()
+            .position(|clip| clip.track == track && clip.start == start)
+            .unwrap_or_else(|| panic!("missing item at {start:?} on {track:?}"))
+    };
+    match transaction {
+        UxpCutTransaction::Clone { track, items } => {
+            for item in items {
+                let source = clips
+                    .iter()
+                    .find(|clip| clip.track == *track && clip.start == item.source_start)
+                    .cloned()
+                    .unwrap_or_else(|| panic!("missing clone source at {:?}", item.source_start));
+                let delta = item.scratch_start.0 as i128 - item.source_start.0 as i128;
+                let mut cloned = source;
+                cloned.start = item.scratch_start;
+                cloned.end = Tick((cloned.end.0 as i128 + delta) as u64);
+                clips.push(cloned);
+            }
+        }
+        UxpCutTransaction::RemoveOriginals { track, items } => {
+            for item in items {
+                let index = clips
+                    .iter()
+                    .position(|clip| {
+                        clip.track == *track && clip.start == item.start && clip.end == item.end
+                    })
+                    .unwrap_or_else(|| panic!("missing original {:?} on {track:?}", item.start));
+                clips.remove(index);
+            }
+        }
+        UxpCutTransaction::SetEnd { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                clips[index].end = item.end;
+            }
+        }
+        UxpCutTransaction::SetOut { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                let clip = &mut clips[index];
+                clip.out_point = item.out_point;
+                let length = clip.out_point.0.saturating_sub(clip.in_point.0);
+                clip.end = Tick(clip.start.0.saturating_add(length));
+            }
+        }
+        UxpCutTransaction::SetIn { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                let clip = &mut clips[index];
+                let shift = item
+                    .in_point
+                    .0
+                    .checked_sub(clip.in_point.0)
+                    .unwrap_or_else(|| panic!("negative setIn shift on {track:?}"));
+                clip.in_point = item.in_point;
+                clip.start = Tick(clip.start.0.saturating_add(shift));
+            }
+        }
+        UxpCutTransaction::Move { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                let clip = &mut clips[index];
+                clip.start = Tick((clip.start.0 as i128 + item.delta as i128) as u64);
+                clip.end = Tick((clip.end.0 as i128 + item.delta as i128) as u64);
+            }
+        }
+    }
+}
+
+fn assert_uxp_plan_matches(plan: &core_host::CutPlan, original_clips: &[ClipInfo]) {
+    let mut clips = original_clips.to_vec();
+    for (expected_index, batch) in plan.uxp_batches.iter().enumerate() {
+        assert_eq!(batch.index, expected_index as u32);
+        assert_eq!(
+            batch.action_count as usize,
+            uxp_transaction_len(&batch.transaction)
+        );
+        assert!(batch.action_count >= 1);
+        assert!(
+            batch.action_count <= UXP_CUT_ACTION_LIMIT,
+            "batch {} has {} actions (limit {})",
+            batch.index,
+            batch.action_count,
+            UXP_CUT_ACTION_LIMIT
+        );
+        let track = uxp_transaction_track(&batch.transaction);
+        assert_eq!(batch.expected_before.len(), 1);
+        assert_eq!(batch.expected_before[0].track, track);
+        let actual_count = clips.iter().filter(|clip| clip.track == track).count() as u32;
+        assert_eq!(
+            actual_count, batch.expected_before[0].clip_count,
+            "expected_before mismatch on batch {}",
+            batch.index
+        );
+        apply_uxp_transaction(&mut clips, &batch.transaction);
+    }
+    let verification = verify_clips(&plan.expected_clips, &clips);
+    assert!(
+        verification.passed,
+        "UXP simulation did not match expected clips: {} differences: {:?}",
+        verification.difference_count, verification.sample_diffs
+    );
+    assert_eq!(clips.len(), plan.expected_clips.len());
+    assert_eq!(
+        plan.uxp_action_count as usize,
+        plan.uxp_batches
+            .iter()
+            .map(|batch| batch.action_count as usize)
+            .sum::<usize>()
+    );
+}
+
+#[test]
+fn uxp_plan_keeps_originals_and_clones_only_extras() {
+    let clips = vec![
+        clip(v(0), "v1", 0, 100, 0, TPF25),
+        clip(a(0), "a1", 0, 100, 10, TPF25),
+        clip(a(1), "a2", 0, 100, 20, TPF25),
+    ];
+    let tracks = vec![
+        config(v(0), "Main", false, TrackMode::Follow),
+        config(a(0), "Dialogue", false, TrackMode::Analyse),
+        config(a(1), "Music", false, TrackMode::Untouched),
+    ];
+    let plan = plan_cut(&input(
+        clips.clone(),
+        tracks,
+        vec![TickRange {
+            start: frames(20, TPF25),
+            end: frames(30, TPF25),
+        }],
+    ))
+    .expect("plan");
+    // Two active tracks, each original split into two kept pieces: one
+    // original first piece + one extra clone per track.
+    assert_eq!(plan.uxp_kept_originals, 2);
+    assert_eq!(plan.uxp_cloned_pieces, 2);
+    assert_eq!(plan.uxp_removed_originals, 0);
+    assert!(plan.uxp_batches.len() >= 2);
+    for batch in &plan.uxp_batches {
+        let track = uxp_transaction_track(&batch.transaction);
+        let expected_track = match track.kind {
+            TrackKind::Video => v(0),
+            TrackKind::Audio => a(0),
+        };
+        assert_eq!(track, expected_track);
+    }
+    assert_uxp_plan_matches(&plan, &clips);
+
+    // No clone transaction may name an original as a clone target source other
+    // than a source clip; exactly one clone per extra piece.
+    let cloned: Vec<_> = plan
+        .uxp_batches
+        .iter()
+        .filter_map(|batch| match &batch.transaction {
+            UxpCutTransaction::Clone { items, track } => Some(
+                items
+                    .iter()
+                    .map(|item| (*track, item.clone()))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(cloned.len(), plan.uxp_cloned_pieces as usize);
+}
+
+#[test]
+fn uxp_plan_chunks_every_transaction_at_hundred_actions() {
+    // 1 clip split by 230 small ranges: one original kept piece plus 230
+    // extra clones, so clone, trim and move phases each need multiple <=100
+    // action transactions.
+    let tpf = TPF25;
+    let ranges: Vec<TickRange> = (0..230_u64)
+        .map(|index| {
+            let start = 30 + index * 20;
+            TickRange {
+                start: frames(start, tpf),
+                end: frames(start + 5, tpf),
+            }
+        })
+        .collect();
+    let clips = vec![clip(v(0), "v1", 0, 5000, 0, tpf)];
+    let tracks = vec![
+        config(v(0), "Main", false, TrackMode::Follow),
+        config(a(0), "Dialogue", false, TrackMode::Analyse),
+    ];
+    let mut clips = clips;
+    clips.push(clip(a(0), "a1", 0, 5000, 0, tpf));
+    let plan = plan_cut(&input(clips.clone(), tracks, ranges)).expect("plan");
+    assert_eq!(plan.uxp_kept_originals, 2);
+    assert_eq!(plan.uxp_cloned_pieces, 230 * 2);
+    let mut by_kind_actions: Vec<(String, u32)> = plan
+        .uxp_batches
+        .iter()
+        .map(|batch| {
+            let kind = match &batch.transaction {
+                UxpCutTransaction::Clone { .. } => "clone",
+                UxpCutTransaction::RemoveOriginals { .. } => "removeOriginals",
+                UxpCutTransaction::SetEnd { .. } => "setEnd",
+                UxpCutTransaction::SetOut { .. } => "setOut",
+                UxpCutTransaction::SetIn { .. } => "setIn",
+                UxpCutTransaction::Move { .. } => "move",
+            };
+            (kind.to_string(), batch.action_count)
+        })
+        .collect();
+    by_kind_actions.sort();
+    assert!(
+        plan.uxp_batches
+            .iter()
+            .all(|batch| batch.action_count <= UXP_CUT_ACTION_LIMIT),
+        "every transaction must be capped at 100 actions"
+    );
+    // 230 extras on each of two tracks produce multi-chunk clone phases.
+    let clone_batches = plan
+        .uxp_batches
+        .iter()
+        .filter(|batch| matches!(batch.transaction, UxpCutTransaction::Clone { .. }))
+        .count();
+    assert!(
+        clone_batches >= 6,
+        "expected multi-chunk clones, got {clone_batches}"
+    );
+    // Dependent trims and moves are separate transactions per track.
+    let first_transaction = &plan.uxp_batches[0].transaction;
+    assert!(matches!(first_transaction, UxpCutTransaction::Clone { .. }));
+    assert_uxp_plan_matches(&plan, &clips);
+}
+
+#[test]
+fn uxp_plan_removes_fully_removed_originals_and_trims_heads() {
+    let clips = vec![
+        clip(v(0), "head", 0, 100, 0, TPF25),
+        clip(a(0), "closed", 10, 20, 0, TPF25),
+        clip(a(1), "a1", 0, 100, 0, TPF25),
+    ];
+    let tracks = vec![
+        config(v(0), "Main", false, TrackMode::Follow),
+        config(a(0), "Closed", false, TrackMode::Analyse),
+        config(a(1), "Dialogue", false, TrackMode::Analyse),
+    ];
+    let plan = plan_cut(&input(
+        clips.clone(),
+        tracks,
+        vec![
+            TickRange {
+                start: frames(0, TPF25),
+                end: frames(30, TPF25),
+            },
+            TickRange {
+                start: frames(60, TPF25),
+                end: frames(70, TPF25),
+            },
+        ],
+    ))
+    .expect("plan");
+    assert_eq!(plan.uxp_removed_originals, 1);
+    assert!(plan.uxp_batches.iter().any(|batch| matches!(
+        &batch.transaction,
+        UxpCutTransaction::RemoveOriginals { track, items }
+            if *track == a(0)
+                && items.len() == 1
+                && items[0].start == frames(10, TPF25)
+                && items[0].end == frames(20, TPF25)
+    )));
+    // The head clip keeps its original as the first kept piece and head-trims it.
+    assert!(plan.uxp_batches.iter().any(|batch| matches!(
+        &batch.transaction,
+        UxpCutTransaction::SetIn { track, items }
+            if *track == v(0) && items.iter().any(|item| item.clip_start == frames(0, TPF25))
+    )));
+    assert_uxp_plan_matches(&plan, &clips);
+}
+
 #[test]
 fn random_plans_keep_invariants() {
     let mut seed = 0x1234_5678_u64;
@@ -772,6 +1074,16 @@ fn random_plans_keep_invariants() {
                 "cut added a gap on {target:?}: {gap_after} > {gap_before}"
             );
         }
+        // Every generated UXP plan simulates to the same expected clip list,
+        // caps every transaction at 100 actions and guards the touched track.
+        assert_uxp_plan_matches(&plan, &clips);
+        for batch in &plan.uxp_batches {
+            let target = uxp_transaction_track(&batch.transaction);
+            assert!(
+                target == v(0) || target == a(0),
+                "UXP batch touched inactive {target:?}"
+            );
+        }
     }
 }
 
@@ -804,6 +1116,12 @@ fn three_thousand_ranges_plan_within_200_ms() {
     assert!(plan.operation_count > 10_000);
     assert!(plan.expected_clips.len() > 5_000);
     assert_eq!(plan.batches.len(), 30);
+    assert!(plan.uxp_action_count > 10_000);
+    assert!(!plan.uxp_batches.is_empty());
+    assert!(plan
+        .uxp_batches
+        .iter()
+        .all(|batch| batch.action_count <= UXP_CUT_ACTION_LIMIT));
     assert!(
         elapsed.as_millis() <= 200,
         "3,000 ranges planned in {} ms (limit 200 ms)",
