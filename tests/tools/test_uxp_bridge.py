@@ -19,5 +19,17 @@ class UxpSequenceActivationTests(unittest.TestCase):
                 self.assertIn("await ", line, line.strip())
 
 
+    def test_cut_actions_are_added_one_at_a_time_not_buffered(self) -> None:
+        source = MAIN.read_text(encoding="utf-8")
+        self.assertIn("compound.addAction(action);", source)
+        self.assertNotIn("actions.push(action)", source)
+        self.assertIn("throw constructionError;", source)
+
+    def test_cut_batch_errors_are_structured(self) -> None:
+        source = MAIN.read_text(encoding="utf-8")
+        self.assertIn('errorCodeError("cut_transaction_failed"', source)
+        self.assertIn('errorCodeError("item_handle_invalid", message)', source)
+
+
 if __name__ == "__main__":
     unittest.main()
