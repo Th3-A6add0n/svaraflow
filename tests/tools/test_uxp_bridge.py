@@ -1,0 +1,23 @@
+"""Source contract checks for the UXP bridge host operations."""
+
+from __future__ import annotations
+
+import re
+import unittest
+from pathlib import Path
+
+MAIN = Path(__file__).resolve().parents[2] / "bridges" / "premiere-uxp" / "main.js"
+
+
+class UxpSequenceActivationTests(unittest.TestCase):
+    def test_sequence_switch_awaits_and_falls_back_to_open_sequence(self) -> None:
+        source = MAIN.read_text(encoding="utf-8")
+        self.assertRegex(source, r"await project\.setActiveSequence\(target\)")
+        self.assertRegex(source, r"await project\.openSequence\(target\)")
+        for line in source.splitlines():
+            if re.search(r"project\.(?:setActiveSequence|openSequence)\(", line):
+                self.assertIn("await ", line, line.strip())
+
+
+if __name__ == "__main__":
+    unittest.main()

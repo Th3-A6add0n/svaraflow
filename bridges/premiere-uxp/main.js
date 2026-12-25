@@ -177,6 +177,21 @@ async function readBridgeFile() {
   return null;
 }
 
+async function switchActiveSequence(project, target) {
+  let active = null;
+  try {
+    await project.setActiveSequence(target);
+  } catch (ignoredSet) {}
+  active = await project.getActiveSequence();
+  if (!active || String(active.guid) !== String(target.guid)) {
+    try {
+      await project.openSequence(target);
+    } catch (ignoredOpen) {}
+    active = await project.getActiveSequence();
+  }
+  return active;
+}
+
 async function activateSequenceById(project, sequenceId) {
   const wanted = String(sequenceId || "");
   if (!wanted) {
@@ -189,8 +204,7 @@ async function activateSequenceById(project, sequenceId) {
   if (!target) {
     throw errorCodeError("sequence_missing", "sequence " + wanted + " is missing");
   }
-  project.setActiveSequence(target);
-  active = await project.getActiveSequence();
+  active = await switchActiveSequence(project, target);
   if (!active || String(active.guid) !== wanted) {
     throw errorCodeError(
       "active_sequence_mismatch",
@@ -214,8 +228,7 @@ async function activateWorkingSequence(project, sequenceId, sequenceName) {
   if (!target) {
     throw errorCodeError("sequence_missing", "sequence " + sequenceName + " is missing");
   }
-  project.setActiveSequence(target);
-  const refreshed = await project.getActiveSequence();
+  const refreshed = await switchActiveSequence(project, target);
   if (!refreshed || String(refreshed.name) !== String(sequenceName)) {
     throw errorCodeError(
       "active_sequence_mismatch",
