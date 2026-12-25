@@ -8,13 +8,14 @@ use serde_json::json;
 use crate::error::{Error, Result};
 use crate::protocol::{
     ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, BackupInfo, BatchReport,
-    CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
+    BridgeComponent, CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
     LocksRestoreRequest, LocksRestoreResponse, MarkersApplyRequest, Range, RestoreBatchRequest,
     RestorePrepareRequest, RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo,
     SequenceUsageRequest, SequenceUsageResponse, TransitionsApplyRequest, TransitionsReadRequest,
-    TransitionsReadResponse, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ,
-    CUT_APPLY, CUT_BATCH, LOCKS_RESTORE, MARKERS_APPLY, RESTORE, RESTORE_BATCH, RESTORE_PREPARE,
-    SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY, TRANSITIONS_READ,
+    TransitionsReadResponse, UxpCutBatchRequest, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE,
+    CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, LOCKS_RESTORE, MARKERS_APPLY, RESTORE,
+    RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY,
+    TRANSITIONS_READ, UXP_CUT_BATCH,
 };
 use crate::server::BridgeServer;
 
@@ -51,6 +52,15 @@ pub trait HostAdapter: Send + Sync {
 
     /// One bounded batch of cut operations (CEP).
     async fn cut_batch(&self, request: &CutBatchRequest) -> Result<BatchReport>;
+
+    /// One bounded UXP clone/trim/move cut transaction (UXP).
+    async fn uxp_cut_batch(&self, request: &UxpCutBatchRequest) -> Result<BatchReport>;
+
+    /// Currently connected bridge components. Legacy adapters report one CEP
+    /// component, selecting the sequence-razor fallback cut.
+    async fn connected_components(&self) -> Vec<BridgeComponent> {
+        vec![BridgeComponent::Cep]
+    }
 
     /// Clear working tracks and read the backup state before a restore (CEP).
     async fn restore_prepare(
@@ -151,6 +161,14 @@ impl HostAdapter for RemoteHost {
 
     async fn cut_batch(&self, request: &CutBatchRequest) -> Result<BatchReport> {
         self.server.call(CUT_BATCH, json!(request)).await
+    }
+
+    async fn uxp_cut_batch(&self, request: &UxpCutBatchRequest) -> Result<BatchReport> {
+        self.server.call(UXP_CUT_BATCH, json!(request)).await
+    }
+
+    async fn connected_components(&self) -> Vec<BridgeComponent> {
+        self.server.connected_components().await
     }
 
     async fn restore_prepare(

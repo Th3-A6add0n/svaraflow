@@ -9,14 +9,16 @@ use async_trait::async_trait;
 use core_host::{
     execute_restore, execute_silence_run, lock_states_match, ApplyReport, AudioMap,
     AudioRenderRequest, AudioRenderResponse, AudioTrack, BackupInfo, BatchCounts, BatchReport,
-    CancelToken, CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
-    Error, HostAdapter, LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo,
-    MarkerMove, MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler,
-    NoopCallbacks, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
-    RestoreRequest, RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode,
-    ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange,
-    TrackKind, TrackLockState, TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest,
-    TransitionsReadRequest, TransitionsReadResponse, VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
+    BridgeComponent, CancelToken, CaptionPlan, ClipsReadRequest, ClipsReadResponse,
+    CutBatchRequest, CutOperation, CutPath, Error, HostAdapter, LocksRestoreRequest,
+    LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, MemoryChoice,
+    MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks, RestoreBatchRequest,
+    RestorePrepareRequest, RestorePrepareResponse, RestoreRequest, RunCallbacks, RunProgress,
+    RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection, SequenceInfo,
+    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind, TrackLockState,
+    TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
+    TransitionsReadResponse, UxpCutBatchRequest, UxpCutTransaction, VideoTrack, TICKS_PER_MS,
+    TICKS_PER_SECOND,
 };
 
 fn frames(count: u64) -> Tick {
@@ -71,6 +73,7 @@ struct FakeState {
     markers: Vec<MarkerInfo>,
     transitions: Vec<TransitionInfo>,
     cut_calls: Vec<CutBatchRequest>,
+    uxp_cut_calls: Vec<UxpCutBatchRequest>,
     backup_calls: u32,
     render_calls: u32,
     backup_clips: Vec<core_host::ClipInfo>,
@@ -85,9 +88,12 @@ struct FakeHost {
     scope: ScopeSelection,
     audio_map: AudioMap,
     state: Mutex<FakeState>,
+    components: Vec<BridgeComponent>,
     fail_backup: AtomicBool,
     timeout_batch: Mutex<Option<u32>>,
     error_batch: Mutex<Option<u32>>,
+    uxp_timeout_batch: Mutex<Option<u32>>,
+    uxp_error_batch: Mutex<Option<u32>>,
     leak_lock: Mutex<Option<TrackLockState>>,
     corrupt_after_cut: AtomicBool,
     render_silent_middle: AtomicBool,
@@ -207,6 +213,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             markers,
             transitions,
             cut_calls: Vec::new(),
+            uxp_cut_calls: Vec::new(),
             backup_calls: 0,
             render_calls: 0,
             backup_clips: Vec::new(),
@@ -215,9 +222,12 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             actual_locks,
             lock_restore_calls: Vec::new(),
         }),
+        components: vec![BridgeComponent::Cep],
         fail_backup: AtomicBool::new(false),
         timeout_batch: Mutex::new(None),
         error_batch: Mutex::new(None),
+        uxp_timeout_batch: Mutex::new(None),
+        uxp_error_batch: Mutex::new(None),
         leak_lock: Mutex::new(None),
         corrupt_after_cut: AtomicBool::new(false),
         render_silent_middle: AtomicBool::new(true),
@@ -284,6 +294,99 @@ fn apply_fake_operation(clips: &mut Vec<core_host::ClipInfo>, operation: &CutOpe
             }) {
                 clip.start = Tick((clip.start.0 as i128 + *delta as i128) as u64);
                 clip.end = Tick((clip.end.0 as i128 + *delta as i128) as u64);
+            }
+        }
+    }
+}
+
+fn uxp_fake_track(transaction: &UxpCutTransaction) -> TrackRef {
+    match transaction {
+        UxpCutTransaction::Clone { track, .. }
+        | UxpCutTransaction::RemoveOriginals { track, .. }
+        | UxpCutTransaction::SetEnd { track, .. }
+        | UxpCutTransaction::SetOut { track, .. }
+        | UxpCutTransaction::SetIn { track, .. }
+        | UxpCutTransaction::Move { track, .. } => *track,
+    }
+}
+
+fn uxp_fake_actions(transaction: &UxpCutTransaction) -> usize {
+    match transaction {
+        UxpCutTransaction::Clone { items, .. } => items.len(),
+        UxpCutTransaction::RemoveOriginals { items, .. } => items.len(),
+        UxpCutTransaction::SetEnd { items, .. } => items.len(),
+        UxpCutTransaction::SetOut { items, .. } => items.len(),
+        UxpCutTransaction::SetIn { items, .. } => items.len(),
+        UxpCutTransaction::Move { items, .. } => items.len(),
+    }
+}
+
+fn apply_fake_uxp_transaction(
+    clips: &mut Vec<core_host::ClipInfo>,
+    transaction: &UxpCutTransaction,
+) {
+    let find_start = |clips: &Vec<core_host::ClipInfo>, track: TrackRef, start: Tick| -> usize {
+        clips
+            .iter()
+            .position(|clip| clip.track == track && clip.start == start)
+            .expect("fake UXP item at start")
+    };
+    match transaction {
+        UxpCutTransaction::Clone { track, items } => {
+            for item in items {
+                let source = clips
+                    .iter()
+                    .find(|clip| clip.track == *track && clip.start == item.source_start)
+                    .cloned()
+                    .expect("fake clone source");
+                let delta = item.scratch_start.0 as i128 - item.source_start.0 as i128;
+                let mut cloned = source;
+                cloned.start = item.scratch_start;
+                cloned.end = Tick((cloned.end.0 as i128 + delta) as u64);
+                clips.push(cloned);
+            }
+        }
+        UxpCutTransaction::RemoveOriginals { track, items } => {
+            for item in items {
+                let index = clips
+                    .iter()
+                    .position(|clip| {
+                        clip.track == *track && clip.start == item.start && clip.end == item.end
+                    })
+                    .expect("fake original to remove");
+                clips.remove(index);
+            }
+        }
+        UxpCutTransaction::SetEnd { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                clips[index].end = item.end;
+            }
+        }
+        UxpCutTransaction::SetOut { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                let clip = &mut clips[index];
+                clip.out_point = item.out_point;
+                let length = clip.out_point.0.saturating_sub(clip.in_point.0);
+                clip.end = Tick(clip.start.0.saturating_add(length));
+            }
+        }
+        UxpCutTransaction::SetIn { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                let clip = &mut clips[index];
+                let shift = item.in_point.0 - clip.in_point.0;
+                clip.in_point = item.in_point;
+                clip.start = Tick(clip.start.0 + shift);
+            }
+        }
+        UxpCutTransaction::Move { track, items } => {
+            for item in items {
+                let index = find_start(clips, *track, item.clip_start);
+                let clip = &mut clips[index];
+                clip.start = Tick((clip.start.0 as i128 + item.delta as i128) as u64);
+                clip.end = Tick((clip.end.0 as i128 + item.delta as i128) as u64);
             }
         }
     }
@@ -414,6 +517,64 @@ impl HostAdapter for FakeHost {
             elapsed_ms: 1,
             transitions: transitions_readback,
         })
+    }
+
+    async fn uxp_cut_batch(&self, request: &UxpCutBatchRequest) -> core_host::Result<BatchReport> {
+        let mut state = self.state.lock().unwrap();
+        state.uxp_cut_calls.push(request.clone());
+        if *self.uxp_error_batch.lock().unwrap() == Some(request.batch_index) {
+            return Err(Error::Host {
+                code: "uxp_batch_failed".to_string(),
+                message: "injected UXP batch failure".to_string(),
+            });
+        }
+        if *self.uxp_timeout_batch.lock().unwrap() == Some(request.batch_index) {
+            return Err(Error::Timeout);
+        }
+        for expectation in &request.expected_before {
+            let actual = state
+                .clips
+                .iter()
+                .filter(|clip| clip.track == expectation.track)
+                .count() as u32;
+            if actual != expectation.clip_count {
+                return Err(Error::Host {
+                    code: "state_mismatch".to_string(),
+                    message: format!(
+                        "clip count changed on {:?}: expected {}, found {}",
+                        expectation.track, expectation.clip_count, actual
+                    ),
+                });
+            }
+        }
+        let actions = uxp_fake_actions(&request.transaction);
+        let mut counts = BatchCounts::default();
+        match &request.transaction {
+            UxpCutTransaction::Clone { .. } => counts.cloned = actions as u64,
+            UxpCutTransaction::RemoveOriginals { .. } => counts.removes = actions as u64,
+            UxpCutTransaction::SetEnd { .. }
+            | UxpCutTransaction::SetOut { .. }
+            | UxpCutTransaction::SetIn { .. } => counts.trimmed = actions as u64,
+            UxpCutTransaction::Move { .. } => counts.moves = actions as u64,
+        }
+        apply_fake_uxp_transaction(&mut state.clips, &request.transaction);
+        if request.last_batch && self.corrupt_after_cut.load(Ordering::SeqCst) {
+            if let Some(first) = state.clips.first_mut() {
+                first.name = "corrupted".to_string();
+            }
+        }
+        Ok(BatchReport {
+            request_id: request.request_id.clone(),
+            batch_index: request.batch_index,
+            applied: uxp_fake_actions(&request.transaction) as u64,
+            counts,
+            elapsed_ms: 1,
+            transitions: Vec::new(),
+        })
+    }
+
+    async fn connected_components(&self) -> Vec<BridgeComponent> {
+        self.components.clone()
     }
 
     async fn restore_prepare(
@@ -785,6 +946,7 @@ async fn completed_run_does_all_phases_and_verifies() {
         .await
         .expect("run");
     assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.cut_path, CutPath::Fallback);
     assert_eq!(report.backup_id.as_deref(), Some("backup-1"));
     assert!(!report.restore_offered);
     assert!(!report.ranges.is_empty());
@@ -833,10 +995,136 @@ async fn completed_run_does_all_phases_and_verifies() {
     let state = host.state.lock().unwrap();
     assert_eq!(state.backup_calls, 1);
     assert_eq!(state.cut_calls.len(), report.batches_total as usize);
+    assert!(state.uxp_cut_calls.is_empty());
     assert!(state
         .cut_calls
         .iter()
         .all(|call| !call.operations.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uxp_path_uses_uxp_batches_and_keeps_lock_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), true);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.cut_path, CutPath::Uxp);
+    assert!(!report.restore_offered);
+    assert_eq!(report.batches_total, report.batches_applied);
+    assert!(report.batches_applied > 0);
+    let verification = report.verification.as_ref().expect("verification");
+    assert!(verification.passed, "verification: {verification:?}");
+    assert_eq!(report.markers_match, Some(true));
+    assert_eq!(report.transitions_match, Some(true));
+    assert!(report.transitions_report.is_some());
+    assert!(report.markers_report.is_some());
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.backup_calls, 1);
+    assert!(
+        state.cut_calls.is_empty(),
+        "CEP cut.batch must not run on the UXP path"
+    );
+    assert_eq!(state.uxp_cut_calls.len(), report.batches_total as usize);
+    let mut saw_clone = false;
+    let mut saw_set_end = false;
+    let mut saw_set_out = false;
+    let mut saw_set_in = false;
+    let mut saw_move = false;
+    let mut action_total = 0_u32;
+    for (index, call) in state.uxp_cut_calls.iter().enumerate() {
+        assert!(call.request_id.starts_with("svf-run-"));
+        assert_eq!(call.request_id, state.uxp_cut_calls[0].request_id);
+        assert_eq!(call.batch_index, index as u32);
+        assert_eq!(call.batch_count, report.batches_total);
+        assert_eq!(call.sequence_id, "seq-1");
+        assert_eq!(call.expected_before.len(), 1);
+        assert_eq!(
+            call.expected_before[0].track,
+            uxp_fake_track(&call.transaction)
+        );
+        let actions = uxp_fake_actions(&call.transaction);
+        assert!((1..=100).contains(&actions));
+        assert_eq!(call.last_batch, index + 1 == state.uxp_cut_calls.len());
+        action_total += actions as u32;
+        match &call.transaction {
+            UxpCutTransaction::Clone { .. } => saw_clone = true,
+            UxpCutTransaction::SetEnd { .. } => saw_set_end = true,
+            UxpCutTransaction::SetOut { .. } => saw_set_out = true,
+            UxpCutTransaction::SetIn { .. } => saw_set_in = true,
+            UxpCutTransaction::Move { .. } => saw_move = true,
+            UxpCutTransaction::RemoveOriginals { .. } => {}
+        }
+    }
+    assert!(saw_clone && saw_set_end && saw_set_out && saw_set_in && saw_move);
+    assert_eq!(report.operations, action_total);
+    // The UXP path takes no temporary locks but still checks/restores the
+    // original lock state after the cut.
+    assert_eq!(state.lock_restore_calls.len(), 1);
+    assert_eq!(
+        state.lock_restore_calls[0].tracks,
+        host.sequence.lock_states()
+    );
+    assert_eq!(
+        report
+            .phases
+            .iter()
+            .filter(|phase| phase.phase == "locksRestore")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uxp_path_timeout_stops_at_boundary_and_keeps_lock_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    *host.uxp_timeout_batch.lock().unwrap() = Some(1);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::TimedOut, "report: {report:?}");
+    assert_eq!(report.error_code.as_deref(), Some("host_timeout"));
+    assert!(report.restore_offered);
+    assert_eq!(report.batches_applied, 1);
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.uxp_cut_calls.len(), 2);
+    assert!(state.cut_calls.is_empty());
+    assert_eq!(state.lock_restore_calls.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uxp_path_batch_error_reports_structured_code_and_offers_restore() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    *host.uxp_error_batch.lock().unwrap() = Some(0);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Failed, "report: {report:?}");
+    assert_eq!(report.error_code.as_deref(), Some("uxp_batch_failed"));
+    assert!(report.restore_offered);
+    assert_eq!(report.batches_applied, 0);
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.uxp_cut_calls.len(), 1);
+    assert!(state.cut_calls.is_empty());
+    assert_eq!(state.lock_restore_calls.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
