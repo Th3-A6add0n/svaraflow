@@ -473,7 +473,6 @@ function SettingsStep() {
     savedMs: number;
     elapsedMs: number;
     backupId: string;
-    slowerPath: boolean;
   } | null>(null);
   const [restored, setRestored] = useState(false);
   const [analysedKey, setAnalysedKey] = useState('');
@@ -824,10 +823,6 @@ function SettingsStep() {
     hostConnection.host?.id === 'premiere' &&
     capabilities != null &&
     (!capabilities.qe || !capabilities.razor || !capabilities.addTransition);
-  const uxpMissing =
-    hostConnection.connected &&
-    hostConnection.host?.id === 'premiere' &&
-    !(hostConnection.components ?? []).includes('uxp');
   const modeMap: Record<string, TrackModeChoice> = {};
   for (const entry of selection.trackModes ?? []) {
     modeMap[entry.trackId] = entry.mode;
@@ -892,12 +887,6 @@ function SettingsStep() {
       {lockedSelected ? (
         <Banner kind="warning" title={COPY.silences.lockedTrackSelected}>
           {stateCopy('lockedTracks')}</Banner>
-      ) : null}
-
-      {uxpMissing ? (
-        <Banner kind="warning" title={COPY.silences.slowerPathTitle}>
-          {COPY.silences.slowerPathNotice}
-        </Banner>
       ) : null}
 
       <Card title={COPY.silences.preview} help={COPY.silences.silencesAreRedTheGreenEdges}>
@@ -1098,8 +1087,6 @@ function SettingsStep() {
         request={runRequest}
         settings={settings}
         result={result}
-        slowerPathTitle={uxpMissing ? COPY.silences.slowerPathTitle : ''}
-        slowerPathNotice={uxpMissing ? COPY.silences.slowerPathNotice : ''}
         onClose={() => setRunOpen(false)}
         onCancelled={(restored) => {
           setRunOpen(false);
@@ -1185,12 +1172,6 @@ function SettingsStep() {
               {COPY.silences.finishedIn}<strong>{formatDuration(finished.elapsedMs)}</strong>{COPY.silences.savedYou}<strong>{formatSaved(finished.savedMs)}</strong>.
             </p>
             <p>{COPY.silences.backupsStayInTheHostBin}</p>
-            {finished.slowerPath ? (
-              <p className="flow-warning" role="status">
-                <strong>{COPY.silences.slowerPathTitle}</strong>{' '}
-                {COPY.silences.slowerPathNotice}
-              </p>
-            ) : null}
             <div className="flow-row">
               <Button
                 variant="secondary"
@@ -1250,8 +1231,6 @@ function RunDialog({
   request,
   settings,
   result,
-  slowerPathTitle,
-  slowerPathNotice,
   onClose,
   onCancelled,
   onFinished,
@@ -1261,15 +1240,12 @@ function RunDialog({
   request: SilenceRunRequest;
   settings: SilenceSettings;
   result: SilenceResult | null;
-  slowerPathTitle: string;
-  slowerPathNotice: string;
   onClose: () => void;
   onCancelled: (restored: boolean) => void;
   onFinished: (info: {
     savedMs: number;
     elapsedMs: number;
     backupId: string;
-    slowerPath: boolean;
   }) => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
@@ -1277,7 +1253,6 @@ function RunDialog({
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [failed, setFailed] = useState<{ code?: string; message: string } | null>(null);
-  const [fallbackReported, setFallbackReported] = useState(false);
   const [prompt, setPrompt] = useState<MemoryPrompt | null>(null);
   const jobRef = useRef('');
   const backupRef = useRef<string | null>(null);
@@ -1347,7 +1322,6 @@ function RunDialog({
         onMemoryPrompt: (nextPrompt) => setPrompt(nextPrompt),
       });
       if (report.backupId) backupRef.current = report.backupId;
-      if (report.cutPath === 'fallback') setFallbackReported(true);
       stopTimer();
       if (report.status === 'completed') {
         setStage('done');
@@ -1357,7 +1331,6 @@ function RunDialog({
           savedMs: report.savedMs,
           elapsedMs: report.wallMs,
           backupId: report.backupId ?? '',
-          slowerPath: Boolean(slowerPathNotice) || report.cutPath === 'fallback',
         });
         return;
       }
@@ -1473,7 +1446,6 @@ function RunDialog({
       setPercent(0);
       setElapsed(0);
       setFailed(null);
-      setFallbackReported(false);
       setPrompt(null);
       backupRef.current = null;
       return;
@@ -1571,8 +1543,6 @@ function RunDialog({
       ) : null}
     </>
   ) : undefined;
-  const showSlowerPath = Boolean(slowerPathNotice) || fallbackReported;
-
   return (
     <Modal
       open={open}
@@ -1623,12 +1593,6 @@ function RunDialog({
         >
           {promptText}
         </Banner>
-      ) : null}
-      {showSlowerPath ? (
-        <p className="flow-warning" role="status">
-          <strong>{slowerPathTitle || COPY.silences.slowerPathTitle}</strong>{' '}
-          {slowerPathNotice || COPY.silences.slowerPathNotice}
-        </p>
       ) : null}
       {failed ? (
         <Banner kind="error" title={COPY.silences.theRunStopped} action={failedAction}>

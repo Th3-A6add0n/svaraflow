@@ -139,6 +139,9 @@ pub struct RunRuntime {
     /// Delay before retrying a UXP batch after the host's intermittent
     /// invalid-action-handle error (milliseconds).
     pub uxp_retry_delay_ms: u64,
+    /// Dev-only UXP cut switch. Ignored unless the `uxp-dev` feature was
+    /// compiled in; product release builds always run the stable CEP path.
+    pub uxp_dev: bool,
 }
 
 impl RunRuntime {
@@ -151,6 +154,7 @@ impl RunRuntime {
             mb_per_cut: MB_PER_CUT_MEASURED,
             mb_per_cut_source: "measured-m5".to_string(),
             uxp_retry_delay_ms: 5_000,
+            uxp_dev: crate::dev_switch::uxp_dev_enabled(),
         }
     }
 }
@@ -187,9 +191,9 @@ pub struct PhaseTiming {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CutPath {
-    /// UXP clone/trim/move cut (primary Premiere path).
+    /// Dev-only UXP clone/trim/move cut (parked; never reachable in release).
     Uxp,
-    /// Sequence-razor hybrid executed by CEP when UXP is not connected.
+    /// Stable sequence-razor path executed by CEP (always used in release).
     Fallback,
 }
 
@@ -768,7 +772,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         batch_range_limit: request.batch_range_limit,
     })?;
     let components = host.connected_components().await;
-    let use_uxp = components.contains(&BridgeComponent::Uxp);
+    let use_uxp =
+        cfg!(feature = "uxp-dev") && runtime.uxp_dev && components.contains(&BridgeComponent::Uxp);
     let cut_path = if use_uxp {
         CutPath::Uxp
     } else {

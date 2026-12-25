@@ -1064,6 +1064,11 @@ pub struct RestorePrepareRequest {
     /// True for the final prepare batch.
     #[serde(default)]
     pub last_batch: bool,
+    /// Keep non-insertable clips (native graphics) that have a surviving
+    /// piece in the working sequence so the CEP `restore.batch` can retrim
+    /// them back to the backup state.
+    #[serde(default)]
+    pub preserve_unsupported: bool,
 }
 
 /// `restore.prepare` response.

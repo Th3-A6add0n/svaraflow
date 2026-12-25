@@ -11,6 +11,7 @@
 
 mod adapter;
 mod audio_decode;
+mod dev_switch;
 mod error;
 mod hosts;
 mod installer;
@@ -24,6 +25,7 @@ mod server;
 
 pub use adapter::{HostAdapter, RemoteHost};
 pub use audio_decode::{decode_mono_16k, decode_quicktime_pcm_mono};
+pub use dev_switch::{uxp_dev_compiled, uxp_dev_enabled};
 pub use error::{Error, Result};
 pub use hosts::{
     detect_hosts, detect_installed, DetectedHost, HostRule, HostStatus, HostsConfig, InstalledApp,

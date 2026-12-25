@@ -20,3 +20,10 @@ sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+
+[features]
+default = []
+# Development-only UXP routing switch (parked UXP cut/restore recheck).
+# Product release builds never enable this feature; with it off the UXP path
+# is not compiled and all host operations use the stable CEP executor.
+uxp-dev = []

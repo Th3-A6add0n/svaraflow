@@ -60,6 +60,7 @@ function svfHandle(type, payloadJson) {
         if (type === "backup.create") return svfBackupCreate(payload);
         if (type === "cut.batch") return svfCutBatch(payload);
         if (type === "restore.prepare") return svfRestorePrepare(payload);
+        if (type === "restore.batch") return svfRestoreBatch(payload);
         if (type === "transitions.apply") return svfTransitionsApply(payload);
         if (type === "transitions.read") return svfTransitionsRead(payload);
         if (type === "locks.restore") return svfLocksRestore(payload);
@@ -990,12 +991,414 @@ function svfMarkersApply(payload) {
     };
 }
 
+function svfRestoreClipItem(clip) {
+    try {
+        return clip.projectItem || null;
+    } catch (ignoredItem) {
+        return null;
+    }
+}
+
+function svfRestoreBackupMatch(track, backupClip) {
+    var wantName = String(backupClip.name);
+    var wantIn = Number(svfClipInTicks(backupClip));
+    var wantOut = Number(svfClipOutTicks(backupClip));
+    for (var i = 0; i < track.clips.numItems; i++) {
+        var candidate = track.clips[i];
+        if (svfRestoreClipItem(candidate)) continue;
+        if (String(candidate.name) !== wantName) continue;
+        var cIn = Number(svfClipInTicks(candidate));
+        var cOut = Number(svfClipOutTicks(candidate));
+        if (cOut <= wantIn || cIn >= wantOut) continue;
+        return candidate;
+    }
+    return null;
+}
+
+function svfRestoreFindWorkingClip(track, startTicks, requireItem) {
+    var want = String(startTicks);
+    for (var i = 0; i < track.clips.numItems; i++) {
+        var clip = track.clips[i];
+        if (svfClipStartTicks(clip) !== want) continue;
+        var item = svfRestoreClipItem(clip);
+        if (requireItem && !item) continue;
+        return clip;
+    }
+    return null;
+}
+
+function svfRestoreQeItem(kind, index, clip) {
+    if (typeof qe === "undefined" || !qe || !qe.project) return null;
+    var qeSeq = qe.project.getActiveSequence();
+    if (!qeSeq) return null;
+    var qeTrack = kind === "video" ? qeSeq.getVideoTrackAt(index) : qeSeq.getAudioTrackAt(index);
+    if (!qeTrack) return null;
+    var want = Number(svfClipStartTicks(clip));
+    for (var i = 0; i < qeTrack.numItems; i++) {
+        var item = qeTrack.getItemAt(i);
+        if (!item) continue;
+        try {
+            if (String(item.type) === "Empty") continue;
+        } catch (ignoredType) {}
+        var start = null;
+        try {
+            start = Number(item.start.ticks);
+        } catch (ignoredTicks) {
+            try {
+                start = Math.round(Number(item.start.secs) * SVF_TPS);
+            } catch (ignoredSecs) {}
+        }
+        if (start !== null && Math.abs(start - want) <= 2) return item;
+    }
+    return null;
+}
+
+function svfRestoreComponentSnapshot(clip) {
+    var rows = [];
+    for (var c = 0; c < clip.components.numItems; c++) {
+        var comp = clip.components[c];
+        var props = [];
+        for (var p = 0; p < comp.properties.numItems; p++) {
+            var prop = comp.properties[p];
+            var entry = {
+                timeVarying: false,
+                keys: [],
+                hasValue: false,
+                value: null
+            };
+            try {
+                entry.timeVarying = prop.isTimeVarying();
+            } catch (ignoredTv) {}
+            if (entry.timeVarying) {
+                try {
+                    var keys = prop.getKeys();
+                    for (var k = 0; k < keys.length; k++) {
+                        var sec = Number(keys[k].seconds);
+                        var val = prop.getValueAtKey(sec);
+                        if (typeof val === "number" || typeof val === "string" || typeof val === "boolean") {
+                            entry.keys.push({ seconds: sec, value: val });
+                        }
+                    }
+                } catch (ignoredKeys) {}
+            } else {
+                try {
+                    var staticVal = prop.getValue();
+                    if (typeof staticVal === "number" || typeof staticVal === "string" || typeof staticVal === "boolean") {
+                        entry.value = staticVal;
+                        entry.hasValue = true;
+                    }
+                } catch (ignoredValue) {}
+            }
+            props.push(entry);
+        }
+        rows.push({
+            matchName: String(comp.matchName),
+            displayName: String(comp.displayName),
+            props: props
+        });
+    }
+    return rows;
+}
+
+function svfRestoreCopyComponents(srcClip, dstClip, kind, ref) {
+    var snapshots = svfRestoreComponentSnapshot(srcClip);
+    var s;
+    var c;
+    for (s = 0; s < snapshots.length; s++) {
+        var present = false;
+        for (c = 0; c < dstClip.components.numItems; c++) {
+            if (String(dstClip.components[c].matchName) === snapshots[s].matchName) {
+                present = true;
+                break;
+            }
+        }
+        if (present) continue;
+        var qitem = svfRestoreQeItem(kind, ref.index, dstClip);
+        if (!qitem) {
+            svfErr("restore_clone_failed", "QE item is missing for effect " + snapshots[s].displayName + " on " + ref.kind + " " + ref.index);
+        }
+        var effect = kind === "video"
+            ? qe.project.getVideoEffectByName(snapshots[s].displayName)
+            : qe.project.getAudioEffectByName(snapshots[s].displayName);
+        if (!effect || !effect.name) {
+            svfErr("restore_clone_failed", "effect handle is missing: " + snapshots[s].displayName);
+        }
+        var added = kind === "video" ? qitem.addVideoEffect(effect) : qitem.addAudioEffect(effect);
+        if (!added) {
+            svfErr("restore_clone_failed", "could not add effect " + snapshots[s].displayName);
+        }
+    }
+    for (s = 0; s < snapshots.length; s++) {
+        var target = null;
+        for (c = 0; c < dstClip.components.numItems; c++) {
+            if (String(dstClip.components[c].matchName) === snapshots[s].matchName) {
+                target = dstClip.components[c];
+                break;
+            }
+        }
+        if (!target) continue;
+        var props = snapshots[s].props;
+        for (var p = 0; p < props.length && p < target.properties.numItems; p++) {
+            var desc = props[p];
+            var newProp = target.properties[p];
+            if (desc.timeVarying && desc.keys.length) {
+                try {
+                    newProp.setTimeVarying(true);
+                    for (var k = 0; k < desc.keys.length; k++) {
+                        var keyTime = new Time();
+                        keyTime.seconds = desc.keys[k].seconds;
+                        newProp.addKey(keyTime);
+                        newProp.setValueAtKey(keyTime, desc.keys[k].value);
+                    }
+                } catch (ignoredKeyCopy) {}
+            } else if (desc.hasValue) {
+                try {
+                    newProp.setValue(desc.value, true);
+                } catch (ignoredValueCopy) {}
+            }
+        }
+    }
+}
+
+function svfRestoreClipKey(kind, index, clip) {
+    var item = svfRestoreClipItem(clip);
+    var itemName = "";
+    try {
+        itemName = item ? String(item.name || "") : "";
+    } catch (ignoredItemName) {}
+    return kind + ":" + index + ":" + svfClipStartTicks(clip) + ":" + svfClipEndTicks(clip) + ":" + String(clip.name) + ":" + itemName;
+}
+
+function svfRestoreOtherTrackClips(working, skipKind, skipIndex) {
+    var rows = {};
+    var v;
+    var a;
+    var i;
+    for (v = 0; v < working.videoTracks.numTracks; v++) {
+        if (skipKind === "video" && skipIndex === v) continue;
+        var vt = working.videoTracks[v];
+        for (i = 0; i < vt.clips.numItems; i++) {
+            rows[svfRestoreClipKey("video", v, vt.clips[i])] = true;
+        }
+    }
+    for (a = 0; a < working.audioTracks.numTracks; a++) {
+        if (skipKind === "audio" && skipIndex === a) continue;
+        var at = working.audioTracks[a];
+        for (i = 0; i < at.clips.numItems; i++) {
+            rows[svfRestoreClipKey("audio", a, at.clips[i])] = true;
+        }
+    }
+    return rows;
+}
+
+function svfRestoreRemoveOtherTrackGhosts(working, skipKind, skipIndex, beforeRows) {
+    var v;
+    var a;
+    for (v = 0; v < working.videoTracks.numTracks; v++) {
+        if (skipKind === "video" && skipIndex === v) continue;
+        var vt = working.videoTracks[v];
+        for (var i = vt.clips.numItems - 1; i >= 0; i--) {
+            var key = svfRestoreClipKey("video", v, vt.clips[i]);
+            if (!beforeRows[key]) vt.clips[i].remove(false, false);
+        }
+    }
+    for (a = 0; a < working.audioTracks.numTracks; a++) {
+        if (skipKind === "audio" && skipIndex === a) continue;
+        var at = working.audioTracks[a];
+        for (var j = at.clips.numItems - 1; j >= 0; j--) {
+            var akey = svfRestoreClipKey("audio", a, at.clips[j]);
+            if (!beforeRows[akey]) at.clips[j].remove(false, false);
+        }
+    }
+}
+
+function svfRestoreRetrimGraphic(track, srcClip, workingClip) {
+    var targetStart = Number(svfClipStartTicks(srcClip));
+    var currentStart = Number(svfClipStartTicks(workingClip));
+    if (currentStart !== targetStart) {
+        var shift = new Time();
+        shift.seconds = (targetStart - currentStart) / SVF_TPS;
+        workingClip.move(shift);
+    }
+    workingClip.end = svfClipEndTicks(srcClip);
+    workingClip.outPoint = svfClipOutTicks(srcClip);
+    workingClip.inPoint = svfClipInTicks(srcClip);
+    workingClip.end = svfClipEndTicks(srcClip);
+    workingClip.name = String(srcClip.name);
+    workingClip.disabled = Boolean(srcClip.disabled);
+}
+
+function svfRestoreBatch(payload) {
+    var started = new Date().getTime();
+    var working = svfRequireTargetSequence(payload.sequenceId, payload.workingName);
+    var backupName = String(payload.backupName || "");
+    var backup = svfFindSequenceByName(backupName);
+    if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing");
+    if (typeof qe === "undefined" || !qe || !qe.project) {
+        svfErr("restore_clone_failed", "Quick Edit is required to restore timeline items");
+    }
+    app.enableQE();
+    var qeSeq = qe.project.getActiveSequence();
+    if (!qeSeq || String(qeSeq.name) !== String(working.name)) {
+        svfErr("active_sequence_mismatch", "working sequence is not active for restore");
+    }
+    var tracks = payload.tracks || [];
+    if (!tracks.length) {
+        var v;
+        var a;
+        for (v = 0; v < working.videoTracks.numTracks; v++) tracks.push({ kind: "video", index: v });
+        for (a = 0; a < working.audioTracks.numTracks; a++) tracks.push({ kind: "audio", index: a });
+    }
+    var locked = {};
+    var lockedRows = payload.locked || [];
+    for (var l = 0; l < lockedRows.length; l++) {
+        locked[lockedRows[l].kind + ":" + lockedRows[l].index] = true;
+    }
+    // Move surviving non-insertable clips (native graphics) out of the way
+    // while the rest of the sequence is rebuilt; they are retrimmed last.
+    var farSeconds = 0;
+    for (var i = 0; i < tracks.length; i++) {
+        var ref = tracks[i];
+        if (locked[ref.kind + ":" + ref.index]) continue;
+        var track = svfTrackByRef(working, ref.kind, ref.index);
+        for (var c = 0; c < track.clips.numItems; c++) {
+            var endSeconds = Number(track.clips[c].end.seconds);
+            if (endSeconds > farSeconds) farSeconds = endSeconds;
+        }
+    }
+    farSeconds += 3600;
+    for (var i2 = 0; i2 < tracks.length; i2++) {
+        var ref2 = tracks[i2];
+        if (locked[ref2.kind + ":" + ref2.index]) continue;
+        var track2 = svfTrackByRef(working, ref2.kind, ref2.index);
+        var preserved = [];
+        for (var c2 = 0; c2 < track2.clips.numItems; c2++) {
+            var clip2 = track2.clips[c2];
+            if (!svfRestoreClipItem(clip2)) preserved.push(clip2);
+        }
+        var cursor = farSeconds;
+        for (var p = 0; p < preserved.length; p++) {
+            var piece = preserved[p];
+            var pieceStart = Number(piece.start.seconds);
+            var pieceEnd = Number(piece.end.seconds);
+            var targetPosition = cursor;
+            cursor += (pieceEnd - pieceStart) + 60;
+            var moveTime = new Time();
+            moveTime.seconds = targetPosition - pieceStart;
+            piece.move(moveTime);
+        }
+    }
+    var cloned = 0;
+    for (var r = 0; r < tracks.length; r++) {
+        var refRow = tracks[r];
+        if (locked[refRow.kind + ":" + refRow.index]) continue;
+        var wTrack = svfTrackByRef(working, refRow.kind, refRow.index);
+        var bTrack = svfTrackByRef(backup, refRow.kind, refRow.index);
+        var backupCount = bTrack.clips.numItems;
+        for (var b = 0; b < backupCount; b++) {
+            var src = bTrack.clips[b];
+            var item = svfRestoreClipItem(src);
+            var startTicks = svfClipStartTicks(src);
+            var speed = 1;
+            try {
+                speed = Number(src.getSpeed());
+            } catch (ignoredSpeed) {}
+            if (!item) {
+                // Native graphics and other non-insertable items: keep one
+                // surviving piece from the cut sequence and retrim it back.
+                var chosen = svfRestoreBackupMatch(wTrack, src);
+                if (!chosen) {
+                    svfErr("restore_clone_failed", "no surviving piece for " + refRow.kind + " " + refRow.index + " clip " + String(src.name));
+                }
+                var chosenStart = svfClipStartTicks(chosen);
+                for (var x = wTrack.clips.numItems - 1; x >= 0; x--) {
+                    var xclip = wTrack.clips[x];
+                    if (svfClipStartTicks(xclip) === chosenStart) continue;
+                    if (svfRestoreClipItem(xclip)) continue;
+                    if (String(xclip.name) !== String(src.name)) continue;
+                    var xIn = Number(svfClipInTicks(xclip));
+                    var xOut = Number(svfClipOutTicks(xclip));
+                    var bIn = Number(svfClipInTicks(src));
+                    var bOut = Number(svfClipOutTicks(src));
+                    if (xOut <= bIn || xIn >= bOut) continue;
+                    xclip.remove(false, false);
+                }
+                svfRestoreRetrimGraphic(wTrack, src, chosen);
+                if (speed !== 1) {
+                    var qGraphic = svfRestoreQeItem(refRow.kind, refRow.index, chosen);
+                    if (!qGraphic) svfErr("restore_clone_failed", "QE item missing for speed on " + String(src.name));
+                    var gDur = Number(chosen.duration.ticks);
+                    if (!qGraphic.setSpeed(speed, String(Math.round(gDur / speed)), false, true, false)) {
+                        svfErr("restore_clone_failed", "could not set speed on " + String(src.name));
+                    }
+                }
+                cloned += 1;
+                continue;
+            }
+            if (speed !== 1) {
+                try {
+                    item.clearInPoint();
+                    item.clearOutPoint();
+                } catch (ignoredClearA) {}
+            } else {
+                var sourceMediaType = refRow.kind === "audio" ? 2 : 1;
+                var otherMediaType = refRow.kind === "audio" ? 1 : 2;
+                // Zero the other media type's source marks so Premiere does
+                // not insert a linked audio/video clip on another track.
+                item.setInPoint(0, otherMediaType);
+                item.setOutPoint(0, otherMediaType);
+                item.setInPoint(Number(src.inPoint.seconds), sourceMediaType);
+                item.setOutPoint(Number(src.outPoint.seconds), sourceMediaType);
+            }
+            var otherBefore = svfRestoreOtherTrackClips(working, refRow.kind, refRow.index);
+            var inserted = wTrack.overwriteClip(item, startTicks);
+            try {
+                item.clearInPoint();
+                item.clearOutPoint();
+            } catch (ignoredClearB) {}
+            svfRestoreRemoveOtherTrackGhosts(working, refRow.kind, refRow.index, otherBefore);
+            if (!inserted) {
+                svfErr("restore_clone_failed", "could not insert " + String(src.name) + " on " + refRow.kind + " " + refRow.index);
+            }
+            var dst = svfRestoreFindWorkingClip(wTrack, startTicks, true);
+            if (!dst) {
+                svfErr("restore_clone_failed", "inserted clip not found for " + String(src.name) + " at " + startTicks);
+            }
+            if (speed !== 1) {
+                var qitem = svfRestoreQeItem(refRow.kind, refRow.index, dst);
+                if (!qitem) svfErr("restore_clone_failed", "QE item missing for speed on " + String(src.name));
+                var durTicks = Number(dst.duration.ticks);
+                if (!qitem.setSpeed(speed, String(Math.round(durTicks / speed)), false, true, false)) {
+                    svfErr("restore_clone_failed", "could not set speed on " + String(src.name));
+                }
+                dst = svfRestoreFindWorkingClip(wTrack, startTicks, true);
+                if (!dst) svfErr("restore_clone_failed", "clip missing after speed on " + String(src.name));
+            }
+            dst.name = String(src.name);
+            dst.disabled = Boolean(src.disabled);
+            svfRestoreCopyComponents(src, dst, refRow.kind, refRow);
+            cloned += 1;
+        }
+    }
+    if (payload.lastBatch && app.project.path) {
+        app.project.save();
+    }
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        applied: cloned,
+        counts: { cloned: cloned },
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
 function svfRestorePrepare(payload) {
     var started = new Date().getTime();
     var working = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
     var backupName = String(payload.backupName || "");
     var backup = svfFindSequenceByName(backupName);
     if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing");
+    var preserveUnsupported = Boolean(payload.preserveUnsupported);
     var tracks = payload.tracks || [];
     if (!tracks.length) {
         var v;
@@ -1006,6 +1409,23 @@ function svfRestorePrepare(payload) {
     var clips = [];
     var cleared = 0;
     var locked = [];
+    if (preserveUnsupported) {
+        // Fail clean before touching any track when a non-insertable backup
+        // clip (native graphic) has no surviving piece in the working sequence.
+        for (var pre = 0; pre < tracks.length; pre++) {
+            var preRef = tracks[pre];
+            var preWorking = svfTrackByRef(working, preRef.kind, preRef.index);
+            if (svfIsLocked(preWorking)) continue;
+            var preBackup = svfTrackByRef(backup, preRef.kind, preRef.index);
+            for (var pb = 0; pb < preBackup.clips.numItems; pb++) {
+                var preClip = preBackup.clips[pb];
+                if (svfRestoreClipItem(preClip)) continue;
+                if (!svfRestoreBackupMatch(preWorking, preClip)) {
+                    svfErr("restore_clone_failed", "native graphic on " + preRef.kind + " " + preRef.index + " has no surviving piece in the working sequence");
+                }
+            }
+        }
+    }
     for (var i = 0; i < tracks.length; i++) {
         var ref = tracks[i];
         var workingTrack = svfTrackByRef(working, ref.kind, ref.index);
@@ -1019,18 +1439,44 @@ function svfRestorePrepare(payload) {
             continue;
         }
         var guard = 0;
-        while (workingTrack.clips.numItems > 0 && guard < 100000) {
-            var before = workingTrack.clips.numItems;
+        for (var ci = workingTrack.clips.numItems - 1; ci >= 0 && guard < 100000; ci--) {
+            var workingClip = workingTrack.clips[ci];
+            var insertable = Boolean(svfRestoreClipItem(workingClip));
+            var keep = false;
+            if (!insertable && preserveUnsupported) {
+                var wIn = Number(svfClipInTicks(workingClip));
+                var wOut = Number(svfClipOutTicks(workingClip));
+                for (var bc = 0; bc < backupTrack.clips.numItems; bc++) {
+                    var bclip = backupTrack.clips[bc];
+                    if (svfRestoreClipItem(bclip)) continue;
+                    if (String(bclip.name) !== String(workingClip.name)) continue;
+                    var bIn = Number(svfClipInTicks(bclip));
+                    var bOut = Number(svfClipOutTicks(bclip));
+                    if (wOut <= bIn || wIn >= bOut) continue;
+                    keep = true;
+                    break;
+                }
+            }
+            if (keep) {
+                guard += 1;
+                continue;
+            }
             try {
-                workingTrack.clips[0].remove(false, false);
+                workingClip.remove(false, false);
             } catch (ignoredRemove) {
                 break;
             }
             guard += 1;
-            if (workingTrack.clips.numItems >= before) break;
             cleared += 1;
         }
-        if (workingTrack.clips.numItems > 0) {
+        var remaining = 0;
+        for (var ri = 0; ri < workingTrack.clips.numItems; ri++) {
+            if (svfRestoreClipItem(workingTrack.clips[ri])) remaining += 1;
+        }
+        if (remaining > 0) {
+            svfErr("clear_failed", "could not clear " + ref.kind + " " + ref.index + " on the working sequence");
+        }
+        if (!preserveUnsupported && workingTrack.clips.numItems > 0) {
             svfErr("clear_failed", "could not clear " + ref.kind + " " + ref.index + " on the working sequence");
         }
     }

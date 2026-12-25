@@ -62,6 +62,7 @@ struct Inner {
     rejected_unauthorized: AtomicU64,
     rejected_unauthorized_cep: AtomicU64,
     rejected_unauthorized_uxp: AtomicU64,
+    uxp_dev_routing: std::sync::atomic::AtomicBool,
 }
 
 /// A running bridge server.
@@ -71,17 +72,6 @@ pub struct BridgeServer {
     token_path: PathBuf,
     inner: Arc<Inner>,
     accept_task: JoinHandle<()>,
-}
-
-fn component_for_message(message_type: &str) -> BridgeComponent {
-    match message_type {
-        RESTORE_BATCH | UXP_CUT_BATCH => BridgeComponent::Uxp,
-        // Reads and markers are served by UXP when it is connected, and by
-        // CEP's ExtendScript equivalents when the slower fallback cut runs
-        // without the UXP companion.
-        MARKERS_APPLY | CLIPS_READ => BridgeComponent::Uxp,
-        _ => BridgeComponent::Cep,
-    }
 }
 
 fn component_label(component: BridgeComponent) -> &'static str {
@@ -114,6 +104,9 @@ impl BridgeServer {
             rejected_unauthorized: AtomicU64::new(0),
             rejected_unauthorized_cep: AtomicU64::new(0),
             rejected_unauthorized_uxp: AtomicU64::new(0),
+            uxp_dev_routing: std::sync::atomic::AtomicBool::new(
+                crate::dev_switch::uxp_dev_enabled(),
+            ),
         });
 
         let accept_inner = Arc::clone(&inner);
@@ -254,18 +247,50 @@ impl BridgeServer {
         self.inner.events.subscribe()
     }
 
-    /// Send a request on the component that owns the message type.
-    pub async fn request(&self, message_type: &str, payload: Value) -> Result<Envelope> {
-        let component = if matches!(message_type, MARKERS_APPLY | CLIPS_READ) {
-            let clients = self.inner.clients.lock().await;
-            if clients.contains_key(&BridgeComponent::Uxp) {
-                BridgeComponent::Uxp
-            } else {
-                BridgeComponent::Cep
+    /// Enable or disable the dev-only UXP routing switch (tests and dev tools).
+    ///
+    /// Only compiled with the `uxp-dev` feature; release builds always route
+    /// every host operation to CEP.
+    #[cfg(feature = "uxp-dev")]
+    pub fn set_uxp_dev_routing(&self, enabled: bool) {
+        self.inner.uxp_dev_routing.store(enabled, Ordering::Relaxed);
+    }
+
+    async fn route_component(&self, message_type: &str) -> Result<BridgeComponent> {
+        let dev_routing =
+            cfg!(feature = "uxp-dev") && self.inner.uxp_dev_routing.load(Ordering::Relaxed);
+        match message_type {
+            UXP_CUT_BATCH => {
+                if dev_routing {
+                    Ok(BridgeComponent::Uxp)
+                } else {
+                    Err(Error::Host {
+                        code: "uxp_parked".to_string(),
+                        message: "the UXP cut is parked in this build".to_string(),
+                    })
+                }
             }
-        } else {
-            component_for_message(message_type)
-        };
+            RESTORE_BATCH | MARKERS_APPLY | CLIPS_READ => {
+                if !dev_routing {
+                    return Ok(BridgeComponent::Cep);
+                }
+                let clients = self.inner.clients.lock().await;
+                if clients.contains_key(&BridgeComponent::Uxp) {
+                    Ok(BridgeComponent::Uxp)
+                } else {
+                    Ok(BridgeComponent::Cep)
+                }
+            }
+            _ => Ok(BridgeComponent::Cep),
+        }
+    }
+
+    /// Send a request on the component that owns the message type.
+    ///
+    /// Release builds and the default (switch off) dev build route every
+    /// Premiere operation to the stable CEP executor.
+    pub async fn request(&self, message_type: &str, payload: Value) -> Result<Envelope> {
+        let component = self.route_component(message_type).await?;
         self.request_to(component, message_type, payload).await
     }
 
