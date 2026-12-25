@@ -494,7 +494,12 @@ fn push_uxp_transaction(
         )));
     }
     let index = batches.len() as u32;
-    let expected_before = vec![TrackExpectation { track, clip_count }];
+    let expected_before = vec![TrackExpectation {
+        track,
+        clip_count,
+        first_start: None,
+        last_end: None,
+    }];
     batches.push(UxpPlanBatch {
         index,
         action_count: actions as u32,
@@ -522,6 +527,136 @@ fn push_uxp_item_chunks<T>(
         push_uxp_transaction(batches, action_count, track, clip_count, make(chunk))?;
     }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct UxpSimClip {
+    start: u64,
+    end: u64,
+    in_point: u64,
+    out_point: u64,
+}
+
+fn uxp_transaction_track(transaction: &UxpCutTransaction) -> TrackRef {
+    match transaction {
+        UxpCutTransaction::Clone { track, .. }
+        | UxpCutTransaction::RemoveOriginals { track, .. }
+        | UxpCutTransaction::SetEnd { track, .. }
+        | UxpCutTransaction::SetOut { track, .. }
+        | UxpCutTransaction::SetIn { track, .. }
+        | UxpCutTransaction::Move { track, .. } => *track,
+    }
+}
+
+fn apply_uxp_sim_transaction(
+    clips: &mut BTreeMap<u64, UxpSimClip>,
+    transaction: &UxpCutTransaction,
+) {
+    match transaction {
+        UxpCutTransaction::Clone { items, .. } => {
+            let mut added = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(source) = clips.get(&item.source_start.0).copied() {
+                    let length = source.end.saturating_sub(source.start);
+                    let mut clone = source;
+                    clone.start = item.scratch_start.0;
+                    clone.end = item.scratch_start.0.saturating_add(length);
+                    added.push(clone);
+                }
+            }
+            for clone in added {
+                clips.insert(clone.start, clone);
+            }
+        }
+        UxpCutTransaction::RemoveOriginals { items, .. } => {
+            for item in items {
+                if clips
+                    .get(&item.start.0)
+                    .is_some_and(|clip| clip.end == item.end.0)
+                {
+                    clips.remove(&item.start.0);
+                }
+            }
+        }
+        UxpCutTransaction::SetEnd { items, .. } => {
+            for item in items {
+                if let Some(clip) = clips.get_mut(&item.clip_start.0) {
+                    clip.end = item.end.0;
+                }
+            }
+        }
+        UxpCutTransaction::SetOut { items, .. } => {
+            for item in items {
+                if let Some(clip) = clips.get_mut(&item.clip_start.0) {
+                    clip.out_point = item.out_point.0;
+                    let length = clip.out_point.saturating_sub(clip.in_point);
+                    clip.end = clip.start.saturating_add(length);
+                }
+            }
+        }
+        UxpCutTransaction::SetIn { items, .. } => {
+            for item in items {
+                if let Some(mut clip) = clips.remove(&item.clip_start.0) {
+                    let delta = item.in_point.0 as i128 - clip.in_point as i128;
+                    clip.start = (clip.start as i128 + delta).max(0) as u64;
+                    clip.in_point = item.in_point.0;
+                    clips.insert(clip.start, clip);
+                }
+            }
+        }
+        UxpCutTransaction::Move { items, .. } => {
+            for item in items {
+                if let Some(mut clip) = clips.remove(&item.clip_start.0) {
+                    let delta = item.delta as i128;
+                    clip.start = (clip.start as i128 + delta).max(0) as u64;
+                    clip.end = (clip.end as i128 + delta).max(0) as u64;
+                    clips.insert(clip.start, clip);
+                }
+            }
+        }
+    }
+}
+
+fn fill_uxp_expectations(
+    batches: &mut [UxpPlanBatch],
+    clips_by_track: &BTreeMap<(u8, u32), Vec<ClipInfo>>,
+) {
+    let mut sims: BTreeMap<(u8, u32), BTreeMap<u64, UxpSimClip>> = clips_by_track
+        .iter()
+        .map(|(key, clips)| {
+            let rows = clips
+                .iter()
+                .map(|clip| {
+                    (
+                        clip.start.0,
+                        UxpSimClip {
+                            start: clip.start.0,
+                            end: clip.end.0,
+                            in_point: clip.in_point.0,
+                            out_point: clip.out_point.0,
+                        },
+                    )
+                })
+                .collect();
+            (*key, rows)
+        })
+        .collect();
+    for batch in batches.iter_mut() {
+        let track = uxp_transaction_track(&batch.transaction);
+        let key = track_order(track);
+        let clips = sims.entry(key).or_default();
+        let count = clips.len() as u32;
+        let first_start = clips.keys().next().copied().map(Tick);
+        let last_end = clips.values().map(|clip| clip.end).max().map(Tick);
+        for expectation in batch.expected_before.iter_mut() {
+            if expectation.track == track {
+                expectation.clip_count = count;
+                expectation.first_start = first_start;
+                expectation.last_end = last_end;
+            }
+        }
+        apply_uxp_sim_transaction(clips, &batch.transaction);
+    }
 }
 
 struct UxpBuild {
@@ -889,6 +1024,7 @@ fn build_uxp_plan(
         )?;
     }
 
+    fill_uxp_expectations(&mut batches, clips_by_track);
     Ok(UxpBuild {
         batches,
         action_count,
@@ -903,11 +1039,20 @@ fn build_uxp_plan(
 type SimState = BTreeMap<(u8, u32), BTreeMap<(u64, u64), ClipInfo>>;
 
 fn expectation_from_state(state: &SimState, track: TrackRef) -> TrackExpectation {
-    let clip_count = state
-        .get(&track_order(track))
-        .map(|clips| clips.len() as u32)
-        .unwrap_or(0);
-    TrackExpectation { track, clip_count }
+    let clips = state.get(&track_order(track));
+    let clip_count = clips.map(|clips| clips.len() as u32).unwrap_or(0);
+    let first_start = clips
+        .and_then(|clips| clips.keys().next())
+        .map(|(start, _)| Tick(*start));
+    let last_end = clips
+        .and_then(|clips| clips.keys().next_back())
+        .map(|(_, end)| Tick(*end));
+    TrackExpectation {
+        track,
+        clip_count,
+        first_start,
+        last_end,
+    }
 }
 
 fn apply_operation(state: &mut SimState, operation: &CutOperation) -> Result<()> {

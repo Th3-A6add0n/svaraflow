@@ -361,6 +361,8 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
                 index: 0,
             },
             clip_count: 1,
+            first_start: Some(Tick(0)),
+            last_end: Some(Tick(30_481_920_000)),
         }],
         transition_remove: Vec::new(),
         transition_add: Vec::new(),
@@ -395,12 +397,11 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
     assert_eq!(request.payload["operations"][2]["delta"], "-10160640000");
     assert!(request.payload["operations"][2]["fromInPoint"].is_string());
     assert_eq!(request.payload["expectedBefore"][0]["clipCount"], 1);
-    assert!(request.payload["expectedBefore"][0]
-        .get("firstStart")
-        .is_none());
-    assert!(request.payload["expectedBefore"][0]
-        .get("lastEnd")
-        .is_none());
+    assert_eq!(request.payload["expectedBefore"][0]["firstStart"], "0");
+    assert_eq!(
+        request.payload["expectedBefore"][0]["lastEnd"],
+        "30481920000"
+    );
     let decoded: BatchReport = decode(&response);
     assert_eq!(decoded.counts.moves, 1);
     assert_eq!(decoded.elapsed_ms, 12);
@@ -1000,6 +1001,8 @@ fn uxp_cut_batch_wire_round_trips_all_transactions_with_tick_strings() {
             expected_before: vec![TrackExpectation {
                 track,
                 clip_count: 2,
+                first_start: Some(Tick(0)),
+                last_end: Some(Tick(1000)),
             }],
             last_batch: false,
             transaction,
@@ -1013,6 +1016,8 @@ fn uxp_cut_batch_wire_round_trips_all_transactions_with_tick_strings() {
             );
         }
         assert_eq!(value["expectedBefore"][0]["clipCount"], 2);
+        assert_eq!(value["expectedBefore"][0]["firstStart"], "0");
+        assert_eq!(value["expectedBefore"][0]["lastEnd"], "1000");
         assert_no_floats(&value);
         let back: UxpCutBatchRequest =
             serde_json::from_value(value).expect("uxp request round trip");
@@ -1028,6 +1033,98 @@ fn uxp_cut_batch_wire_round_trips_all_transactions_with_tick_strings() {
     .expect("move json");
     assert_eq!(move_value["items"][0]["delta"], "-10160640000");
     assert_eq!(move_value["items"][0]["clipStart"], "100");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fallback_reads_and_markers_route_to_cep_when_uxp_is_absent() {
+    let (_dir, server) = start().await;
+    assert_eq!(server.request_timeout(), Duration::from_secs(60));
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+
+    let clips_payload = ClipsReadResponse {
+        request_id: "fallback-read".to_string(),
+        batch_index: 0,
+        clips: Vec::new(),
+        markers: Vec::new(),
+        transitions: Vec::new(),
+        applied: 0,
+        counts: BatchCounts::default(),
+        elapsed_ms: 4,
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        CLIPS_READ,
+        json!({
+            "requestId": "fallback-read",
+            "batchIndex": 0,
+            "sequenceId": "seq-1",
+            "sequenceName": "Podcast episode 12",
+            "tracks": []
+        }),
+        serde_json::to_value(&clips_payload).expect("clips response"),
+    )
+    .await;
+    assert_eq!(request.message_type, CLIPS_READ);
+    let decoded: ClipsReadResponse = decode(&response);
+    assert_eq!(decoded.request_id, "fallback-read");
+
+    let markers_payload = BatchReport {
+        request_id: "fallback-markers".to_string(),
+        batch_index: 0,
+        applied: 1,
+        counts: BatchCounts::default(),
+        elapsed_ms: 2,
+        transitions: Vec::new(),
+    };
+    let (request, response) = exchange(
+        &server,
+        &mut cep,
+        MARKERS_APPLY,
+        json!({
+            "requestId": "fallback-markers",
+            "batchIndex": 0,
+            "sequenceId": "seq-1",
+            "sequenceName": "Podcast episode 12",
+            "moves": [],
+            "deletes": [],
+            "adds": [],
+            "lastBatch": true
+        }),
+        serde_json::to_value(&markers_payload).expect("markers response"),
+    )
+    .await;
+    assert_eq!(request.message_type, MARKERS_APPLY);
+    let decoded: BatchReport = decode(&response);
+    assert_eq!(decoded.applied, 1);
+
+    // Once UXP is connected, the same shared requests route to UXP again.
+    let mut uxp = MockHost::connect(server.local_addr().port()).await;
+    uxp.handshake_as(server.local_addr().port(), server.token(), "uxp")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep, BridgeComponent::Uxp]).await;
+    let (request, _response) = exchange(
+        &server,
+        &mut uxp,
+        CLIPS_READ,
+        json!({
+            "requestId": "uxp-read",
+            "batchIndex": 0,
+            "sequenceId": "seq-1",
+            "sequenceName": "Podcast episode 12",
+            "tracks": []
+        }),
+        serde_json::to_value(&clips_payload).expect("clips response"),
+    )
+    .await;
+    assert_eq!(request.message_type, CLIPS_READ);
+    assert!(
+        cep.recv_timeout().await.is_none(),
+        "CEP must not see the UXP-routed read"
+    );
 }
 
 fn assert_no_floats(value: &Value) {
@@ -1074,6 +1171,8 @@ async fn uxp_cut_batch_routes_to_uxp_not_cep() {
         expected_before: vec![TrackExpectation {
             track,
             clip_count: 1,
+            first_start: Some(Tick(0)),
+            last_end: Some(Tick(25)),
         }],
         last_batch: true,
         transaction: UxpCutTransaction::SetEnd {

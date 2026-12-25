@@ -24,7 +24,7 @@ function Harness() {
       <button
         type="button"
         onClick={() => {
-          setSilenceSelection({ scope: 'entire', trackIds: [], ranges: [] });
+          setSilenceSelection({ scope: 'entire', trackIds: [], trackModes: [], ranges: [] });
           setCaptionDraft({ transcript: null, language: 'hinglish', packId: 'hinglish' });
         }}
       >

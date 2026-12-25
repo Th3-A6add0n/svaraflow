@@ -64,7 +64,7 @@ async fn demo_for(state: &State<'_, AppState>) -> Option<Arc<DemoHost>> {
 
 fn bridge_error(error: core_host::Error) -> AppError {
     let code = match &error {
-        core_host::Error::NotConnected => "host_disconnected",
+        core_host::Error::NotConnected | core_host::Error::Closed => "host_disconnected",
         core_host::Error::Timeout => "host_timeout",
         core_host::Error::Unauthorized => "host_unauthorized",
         core_host::Error::Busy => "host_busy",

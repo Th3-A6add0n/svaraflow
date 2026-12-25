@@ -33,6 +33,7 @@ export interface SequenceInfo {
   width: number;
   height: number;
   tracks: AudioTrack[];
+  videoTracks?: VideoTrack[];
   hasSequence: boolean;
 }
 
@@ -40,6 +41,26 @@ export interface AudioTrack {
   id: string;
   name: string;
   locked: boolean;
+}
+
+export interface VideoTrack {
+  id: string;
+  name: string;
+  locked: boolean;
+}
+
+export type TrackModeChoice = 'analyse' | 'follow' | 'untouched';
+
+export interface TrackModeSelection {
+  trackId: string;
+  mode: TrackModeChoice;
+}
+
+export interface SilenceSelection {
+  scope: ScopeMode;
+  trackIds: string[];
+  trackModes: TrackModeSelection[];
+  ranges: Range[];
 }
 
 export interface ClipSpec {
@@ -352,7 +373,7 @@ export type RunStatus =
 
 export interface SilenceRunRequest {
   scope: ScopeMode;
-  trackModes: Array<{ trackId: string; mode: 'analyse' | 'follow' | 'untouched' }>;
+  trackModes: TrackModeSelection[];
   settings: SilenceSettings;
   batchRangeLimit?: number;
 }

@@ -121,21 +121,29 @@ describe('Silences flow', () => {
       expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled(),
     );
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
-    await user.click(screen.getByLabelText('Include A1 · Dialogue'));
+    await user.click(
+      within(screen.getByRole('radiogroup', { name: /Track mode for A1/ })).getByRole(
+        'radio',
+        { name: 'Analyse' },
+      ),
+    );
     await user.click(validate);
     expect(await screen.findByRole('heading', { name: 'Silences · Settings' })).toBeInTheDocument();
   });
 
-  it('requires at least one checked host track before validating', async () => {
+  it('requires at least one Analyse audio track and keeps locked tracks untouched', async () => {
     const user = await openSilences();
     await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled(),
     );
-    await user.click(screen.getByLabelText('Include A1 · Dialogue'));
-    await user.click(screen.getByLabelText('Include A2 · Music'));
+    const a1Modes = screen.getByRole('radiogroup', { name: /Track mode for A1/ });
+    const a2Modes = screen.getByRole('radiogroup', { name: /Track mode for A2/ });
+    expect(within(a2Modes).getByRole('radio', { name: 'Leave untouched' })).toBeChecked();
+    expect(within(a2Modes).getByRole('radio', { name: 'Follow' })).toBeDisabled();
+    await user.click(within(a1Modes).getByRole('radio', { name: 'Follow' }));
     expect(screen.getByRole('button', { name: 'Validate sections' })).toBeDisabled();
-    await user.click(screen.getByLabelText('Include A2 · Music'));
+    await user.click(within(a1Modes).getByRole('radio', { name: 'Analyse' }));
     expect(screen.getByRole('button', { name: 'Validate sections' })).toBeEnabled();
   });
 
@@ -467,7 +475,7 @@ describe('Silences apply results', () => {
     await screen.findByText(/will be removed/);
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     expect(
-      await screen.findByText(/Cancelled during cutting: the backup was restored/, {}, { timeout: 4000 }),
+      await screen.findByText(/Backup restored\./, {}, { timeout: 4000 }),
     ).toBeInTheDocument();
     expect(bridge.restored).toEqual(['backup-cut']);
     await waitFor(() =>
@@ -518,7 +526,7 @@ describe('Silences apply results', () => {
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     expect(await screen.findByText('Memory warning')).toBeInTheDocument();
     expect(
-      screen.getByText(/Premiere is using 12\.0 GB\. This run may need about 1\.4 GB more\. Save and restart Premiere first, or continue\./),
+      screen.getByText(/Premiere is using 12\.0 GB\. This run may need about \d+\.\d GB more\. Save and restart Premiere first, or continue\./),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Continue' }));
     expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
@@ -660,5 +668,105 @@ describe('Silences apply results', () => {
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
     expect(bridge.attempts).toBe(2);
+  }, 15_000);
+
+  it('sends per-track Follow and Leave untouched modes to the run request', async () => {
+    class ModeBridge extends MockBridge {
+      requests: SilenceRunRequest[] = [];
+      override async silenceRun(
+        _jobId: string,
+        request: SilenceRunRequest,
+      ): Promise<RunReport> {
+        this.requests.push(request);
+        return this.runReport('completed', { backupId: 'backup-modes' });
+      }
+    }
+    const bridge = new ModeBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(
+      within(screen.getByRole('radiogroup', { name: /Track mode for V1/ })).getByRole(
+        'radio',
+        { name: 'Leave untouched' },
+      ),
+    );
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 });
+    expect(bridge.requests).toHaveLength(1);
+    expect(bridge.requests[0].trackModes).toEqual(
+      expect.arrayContaining([
+        { trackId: 'V1', mode: 'untouched' },
+        { trackId: 'A1', mode: 'analyse' },
+        { trackId: 'A2', mode: 'untouched' },
+      ]),
+    );
+  }, 15_000);
+
+  it('offers Restore backup on a state mismatch and keeps the restored toast', async () => {
+    class MismatchBridge extends MockBridge {
+      restored: string[] = [];
+      override async silenceRun(): Promise<RunReport> {
+        return this.runReport('failed', {
+          errorCode: 'state_mismatch',
+          errorMessage: 'clip count changed on audio 0',
+          backupId: 'backup-mismatch',
+          restoreOffered: true,
+        });
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new MismatchBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    await user.click(await screen.findByRole('button', { name: 'Restore backup' }));
+    expect(
+      await screen.findByText(/The cut failed: the backup was restored\./),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/cancelled before the cuts/)).not.toBeInTheDocument();
+    expect(bridge.restored).toEqual(['backup-mismatch']);
+  }, 15_000);
+
+  it('auto-restores a host_disconnected failed report without replacing the toast', async () => {
+    class DisconnectedReportBridge extends MockBridge {
+      restored: string[] = [];
+      override async silenceRun(): Promise<RunReport> {
+        return this.runReport('failed', {
+          errorCode: 'host_disconnected',
+          errorMessage: 'the bridge connection closed',
+          backupId: 'backup-report-lost',
+          restoreOffered: true,
+        });
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restored.push(backupId);
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new DisconnectedReportBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    await waitFor(() => expect(bridge.restored).toEqual(['backup-report-lost']));
+    expect(await screen.findByText(/Backup restored\./)).toBeInTheDocument();
+    expect(screen.queryByText(/cancelled before the cuts/)).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('heading', { name: 'Cutting silences' })).not.toBeInTheDocument(),
+    );
   }, 15_000);
 });

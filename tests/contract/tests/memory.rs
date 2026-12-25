@@ -17,7 +17,7 @@ fn sample(total: f64, available: f64, rss: Option<f64>) -> MemorySample {
 fn thresholds_match_the_author_decisions() {
     assert_eq!(TARGET_PC_RAM_MB, 16_384.0);
     assert!((TARGET_PC_RAM_MB * PROJECTED_RSS_MAX_FRACTION - 9_830.4).abs() < 0.01);
-    assert!((MB_PER_CUT_MEASURED - 1.40).abs() < 1e-9);
+    assert!((MB_PER_CUT_MEASURED - 0.50).abs() < 1e-9);
 }
 
 #[test]
@@ -47,13 +47,13 @@ fn free_memory_fractions_and_pause_threshold() {
 #[test]
 fn projection_uses_mb_per_cut_and_warns_above_60_percent() {
     let normal = sample(16_384.0, 12_000.0, Some(3_000.0));
-    // 1,000 cuts * measured 1.40 = 1,400 MB; 3,000 + 1,400 = 4,400 < 9,830.
+    // 1,000 cuts * measured 0.50 = 500 MB; 3,000 + 500 = 3,500 < 9,830.
     let growth = projected_growth_mb(1_000, MB_PER_CUT_MEASURED);
-    assert!((growth - 1_400.0).abs() < 1e-6);
+    assert!((growth - 500.0).abs() < 1e-6);
     assert!(!warning_needed(&normal, growth));
 
-    // Starting at 9,000 MB + 1,400 = 10,400 > 9,830 -> warning.
-    let heavy = sample(16_384.0, 7_000.0, Some(9_000.0));
+    // Starting at 9,500 MB + 500 = 10,000 > 9,830 -> warning.
+    let heavy = sample(16_384.0, 7_000.0, Some(9_500.0));
     assert!(warning_needed(&heavy, growth));
     let text = warning_text(&heavy, growth);
     assert!(text.starts_with("Premiere is using "));

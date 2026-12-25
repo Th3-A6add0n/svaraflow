@@ -92,9 +92,11 @@ struct FakeHost {
     fail_backup: AtomicBool,
     timeout_batch: Mutex<Option<u32>>,
     error_batch: Mutex<Option<u32>>,
+    closed_batch: Mutex<Option<u32>>,
     uxp_timeout_batch: Mutex<Option<u32>>,
     uxp_error_batch: Mutex<Option<u32>>,
     uxp_fail_once: AtomicBool,
+    hide_readback_transitions: AtomicBool,
     leak_lock: Mutex<Option<TrackLockState>>,
     corrupt_after_cut: AtomicBool,
     render_silent_middle: AtomicBool,
@@ -227,9 +229,11 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
         fail_backup: AtomicBool::new(false),
         timeout_batch: Mutex::new(None),
         error_batch: Mutex::new(None),
+        closed_batch: Mutex::new(None),
         uxp_timeout_batch: Mutex::new(None),
         uxp_error_batch: Mutex::new(None),
         uxp_fail_once: AtomicBool::new(false),
+        hide_readback_transitions: AtomicBool::new(false),
         leak_lock: Mutex::new(None),
         corrupt_after_cut: AtomicBool::new(false),
         render_silent_middle: AtomicBool::new(true),
@@ -475,6 +479,9 @@ impl HostAdapter for FakeHost {
                 message: "injected batch failure".to_string(),
             });
         }
+        if *self.closed_batch.lock().unwrap() == Some(request.batch_index) {
+            return Err(Error::Closed);
+        }
         if *self.timeout_batch.lock().unwrap() == Some(request.batch_index) {
             return Err(Error::Timeout);
         }
@@ -535,6 +542,9 @@ impl HostAdapter for FakeHost {
                 code: "uxp_batch_failed".to_string(),
                 message: "injected UXP batch failure".to_string(),
             });
+        }
+        if *self.closed_batch.lock().unwrap() == Some(request.batch_index) {
+            return Err(Error::Closed);
         }
         if *self.uxp_timeout_batch.lock().unwrap() == Some(request.batch_index) {
             return Err(Error::Timeout);
@@ -787,7 +797,11 @@ impl HostAdapter for FakeHost {
             },
             clips,
             markers: state.markers.clone(),
-            transitions: state.transitions.clone(),
+            transitions: if self.hide_readback_transitions.load(Ordering::SeqCst) {
+                Vec::new()
+            } else {
+                state.transitions.clone()
+            },
             elapsed_ms: 1,
         })
     }
@@ -1654,4 +1668,72 @@ async fn batch_error_restores_original_track_locks() {
         state.actual_locks
     );
     assert_eq!(state.lock_restore_calls.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_bridge_mid_batch_maps_to_host_disconnected() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    *host.closed_batch.lock().unwrap() = Some(0);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Failed, "report: {report:?}");
+    assert_eq!(report.error_code.as_deref(), Some("host_disconnected"));
+    assert!(report.restore_offered);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_transition_readback_fails_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("late-silence.wav");
+    let rate = 16_000_u32;
+    let mut samples = Vec::with_capacity(rate as usize * 3);
+    for index in 0..rate as usize * 3 {
+        let ms = index as f64 * 1000.0 / rate as f64;
+        let silent = (2400.0..2800.0).contains(&ms);
+        if silent {
+            samples.push(0.0_f32);
+        } else {
+            let phase = 2.0 * std::f32::consts::PI * 440.0 * index as f32 / rate as f32;
+            samples.push(0.25 * phase.sin());
+        }
+    }
+    core_audio::testing::write_wav(
+        &wav,
+        rate,
+        1,
+        &samples,
+        core_audio::testing::WavFormat::Pcm16,
+    )
+    .expect("write wav");
+    let mut host = build_host(&wav, &wav.to_string_lossy(), true);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    {
+        let mut state = host.state.lock().unwrap();
+        state.markers.clear();
+        state.transitions = vec![TransitionInfo {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            name: "Cross Dissolve".to_string(),
+            start: frames(10),
+            end: frames(15),
+        }];
+    }
+    host.hide_readback_transitions.store(true, Ordering::SeqCst);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Failed, "report: {report:?}");
+    assert_eq!(report.error_code.as_deref(), Some("verification_failed"));
+    assert_eq!(report.transitions_match, Some(false));
+    assert!(report.restore_offered);
 }

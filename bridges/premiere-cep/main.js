@@ -163,7 +163,9 @@
     "transitions.apply": true,
     "transitions.read": true,
     "locks.restore": true,
-    "sequence.usage": true
+    "sequence.usage": true,
+    "markers.apply": true,
+    "clips.read": true
   };
   var wavPreset = "";
 
