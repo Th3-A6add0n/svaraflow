@@ -1050,32 +1050,50 @@ function svfApplyTransitions(seq, tpf, removeList, addList, counts) {
             var addIndex = Number(add.track.index);
             var handle = addKind === "audio" ? qe.project.getAudioTransitionByName(String(add.name)) : qe.project.getVideoTransitionByName(String(add.name));
             if (!handle) svfErr("transition_handle_missing", "transition handle " + add.name + " is missing");
-            var seqTrack = svfTrackByRef(seq, addKind, addIndex);
             var targetStart = Number(add.targetStart);
-            var starts = [];
-            for (var c = 0; c < seqTrack.clips.numItems; c++) {
-                starts.push(Number(svfClipStartTicks(seqTrack.clips[c])));
-            }
-            starts.sort(function (a, b) { return a - b; });
-            var bestIndex = -1;
+            svfTrackByRef(seq, addKind, addIndex);
+            var qeTrack = addKind === "audio" ? qeSeq.getAudioTrackAt(addIndex) : qeSeq.getVideoTrackAt(addIndex);
+            if (!qeTrack) svfErr("track_missing", "QE track " + addKind + " " + addIndex + " is missing");
+            // QE item lists may contain Empty entries (for example after
+            // moves); scan non-empty items and match the clip nearest the
+            // mapped boundary instead of indexing the DOM clip order.
+            var bestItem = null;
             var bestDist = null;
-            for (var si = 0; si < starts.length; si++) {
-                var dist = Math.abs(starts[si] - targetStart);
-                if (bestDist === null || dist < bestDist) {
-                    bestDist = dist;
-                    bestIndex = si;
+            var qeCount = Number(qeTrack.numItems || 0);
+            for (var qi = 0; qi < qeCount; qi++) {
+                var qitem = null;
+                try {
+                    qitem = qeTrack.getItemAt(qi);
+                } catch (ignoredQeItem) {
+                    qitem = null;
+                }
+                if (!qitem) continue;
+                var qtype = "";
+                try {
+                    qtype = String(qitem.type || "");
+                } catch (ignoredQeType) {}
+                if (qtype === "Empty") continue;
+                var qstart = null;
+                try {
+                    if (qitem.start !== undefined && qitem.start !== null) {
+                        qstart = Number(qitem.start.secs) * SVF_TPS;
+                    }
+                } catch (ignoredQeStart) {
+                    qstart = null;
+                }
+                if (qstart === null || isNaN(qstart)) continue;
+                var qdist = Math.abs(qstart - targetStart);
+                if (bestDist === null || qdist < bestDist) {
+                    bestDist = qdist;
+                    bestItem = qitem;
                 }
             }
-            if (bestIndex < 0 || bestDist > Number(tpf) * 2) {
-                svfErr("transition_target_missing", "no clip starts at the mapped transition boundary " + add.targetStart);
+            if (!bestItem || bestDist > Number(tpf) * 2) {
+                svfErr("transition_target_missing", "no QE clip starts at the mapped transition boundary " + add.targetStart);
             }
-            var qeTrack = addKind === "video" ? qeSeq.getVideoTrackAt(addIndex) : qeSeq.getAudioTrackAt(addIndex);
-            if (!qeTrack) svfErr("track_missing", "QE track " + addKind + " " + addIndex + " is missing");
-            var item = qeTrack.getItemAt(bestIndex);
-            if (!item) svfErr("transition_target_missing", "QE track item " + bestIndex + " is missing");
             var durationFrames = Math.round((Number(add.end) - Number(add.start)) / Number(tpf));
             var durationTc = svfTimecodeFromFrames(durationFrames, nominalFps);
-            var ok = item.addTransition(handle, true, durationTc, "00:00:00:00", 0.5, true, true);
+            var ok = bestItem.addTransition(handle, true, durationTc, "00:00:00:00", 0.5, true, true);
             if (!ok) svfErr("transition_add_failed", "addTransition returned false for " + add.name);
             counts.transitionsAdded += 1;
         }

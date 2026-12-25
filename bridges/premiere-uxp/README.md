@@ -2,8 +2,17 @@
 
 UXP plugin `com.svaraflow.bridge.uxp`: connects to the same per-user app bridge
 file (`app.svaraflow.desktop/bridge.json`) and local WebSocket server as the CEP
-extension (`../premiere-cep/`). It serves `restore.batch` (clone items back with
-fresh handles per batch), `markers.apply`, bin move and `clips.read`.
+extension (`../premiere-cep/`). It serves `uxp.cut.batch` (clone extra kept
+pieces, trim originals/clones and move them in separate bounded transactions of
+at most 100 actions, fresh project/sequence/editor/track/item handles and a
+target sequence addressed by id), `restore.batch` (clone items back with fresh
+handles per batch), `markers.apply` and `clips.read`.
+
+The UXP cut is the primary Premiere cut. All host times cross the bridge as
+decimal tick strings and become `TickTime` values through `createWithTicks`;
+the plugin never computes float seconds. Every request error is caught and
+answered with a stable error code. When this companion is not connected the
+app falls back to the CEP sequence-razor cut and shows a slower-path notice.
 
 It is loaded in development through the Adobe UXP Developer Tool; UPIA `.ccx`
 packaging is T7. Both components are product code: no probe project names, no
