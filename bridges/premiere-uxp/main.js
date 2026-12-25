@@ -746,11 +746,11 @@ async function runUxpCutBatchAttempt(payload, started) {
         entry.selection = selection;
       }
     }
-    // Construct every action before adding any of them to the compound: a
-    // failed constructor leaves the timeline untouched so the host can retry
-    // the whole batch after Premiere's intermittent script-object failure.
+    // Construct and add each action inside the transaction callback; a
+    // failed constructor throws so Premiere aborts the transaction before it
+    // commits. Holding 100 native action objects in an array before addAction
+    // caused intermittent libdynamic-napi crash/exception failures on 26.5.2.
     ok = project.executeTransaction((compound) => {
-      const actions = [];
       for (let actionIndex = 0; actionIndex < prepared.length; actionIndex += 1) {
         const entry = prepared[actionIndex];
         let action = null;
@@ -772,11 +772,8 @@ async function runUxpCutBatchAttempt(payload, started) {
               (entry.deltaTicks !== undefined ? " (delta " + entry.deltaTicks + ")" : "") +
               ": " + lastMessage
           );
-          return;
+          throw constructionError;
         }
-        actions.push(action);
-      }
-      for (const action of actions) {
         compound.addAction(action);
       }
     }, "SvaraFlow UXP cut " + phase);
