@@ -1,7 +1,8 @@
 //! Host memory monitoring for run orchestration (card T5a M1.4).
 //!
 //! The app samples Premiere's RSS and the machine's available RAM. The
-//! projection uses the MB-per-cut factor measured in T5a M5 (1.40 MB per cut/range).
+//! projection uses the MB-per-cut factor measured in T5a M5 UXP-cut run
+//! (0.50 MB per cut/range, rounded up from 0.4922 peak per range).
 //! Between batches, available RAM below 10% pauses the run and asks the user.
 //! The guarded-session thresholds (free RAM >= 25% of total and Premiere RSS
 //! <= 60% of total) are exposed for series guards and tests.
@@ -20,10 +21,11 @@ pub const FREE_PAUSE_FRACTION: f64 = 0.10;
 pub const TARGET_PC_RAM_MB: f64 = 16_384.0;
 /// Warning threshold fraction of the PC RAM (author decision, card M3).
 pub const PROJECTED_RSS_MAX_FRACTION: f64 = 0.60;
-/// Measured MB of Premiere RSS growth per cut (removal range): 1.40 MB,
-/// from the T5a M5 memory-RP1000 run on final cut code (measured peak
-/// +1,378.7 MB / 989 ranges = 1.3940, rounded up to 1.40; H-314).
-pub const MB_PER_CUT_MEASURED: f64 = 1.40;
+/// Measured MB of Premiere RSS growth per cut (removal range): 0.50 MB,
+/// from the T5a M5 memory-RP1000 run on the final UXP single-fetch cut tree
+/// (peak +487.3 MB / 990 ranges = 0.4922, rounded up to 0.50; H-332/H-336).
+/// The earlier 1.40 MB/cut value came from the superseded sequence-razor cut.
+pub const MB_PER_CUT_MEASURED: f64 = 0.50;
 
 /// One memory sample.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -405,6 +405,15 @@ fn to_core_clips(clips: &[crate::protocol::ClipSpec]) -> Vec<core_audio::ClipSpe
         .collect()
 }
 
+fn host_failure_code(error: &Error, fallback: &str) -> String {
+    match error {
+        Error::Host { code, .. } => code.clone(),
+        Error::Timeout => "host_timeout".to_string(),
+        Error::Closed | Error::NotConnected => "host_disconnected".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
 async fn failure_report(
     mut report: RunReport,
     status: RunStatus,
@@ -1007,10 +1016,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 break;
             }
             Err(error) => {
-                let code = match &error {
-                    Error::Host { code, .. } => code.clone(),
-                    _ => "host_batch_failed".to_string(),
-                };
+                let code = host_failure_code(&error, "host_batch_failed");
                 stop_status = Some((RunStatus::Failed, code, error.to_string(), true));
                 break;
             }
@@ -1056,14 +1062,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             Err(error) => Some(error),
         };
         if let Some(error) = lock_error {
-            let (code, message) = match error {
-                Error::Host { code, message } => (code, message),
-                Error::Timeout => (
-                    "host_timeout".to_string(),
-                    "lock restore timed out".to_string(),
-                ),
-                other => ("lock_restore_failed".to_string(), other.to_string()),
-            };
+            let code = host_failure_code(&error, "lock_restore_failed");
+            let message = error.to_string();
             stop_status = Some((RunStatus::Failed, code, message, true));
         }
     }
@@ -1128,11 +1128,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             let actual = match read {
                 Ok(response) => response.transitions,
                 Err(error) => {
-                    let code = match &error {
-                        Error::Host { code, .. } => code.clone(),
-                        Error::Timeout => "host_timeout".to_string(),
-                        _ => "transitions_failed".to_string(),
-                    };
+                    let code = host_failure_code(&error, "transitions_failed");
                     phases.push(PhaseTiming {
                         phase: "transitions".to_string(),
                         elapsed_ms: elapsed_ms(transitions_started),
@@ -1187,11 +1183,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                         report.transitions_report = Some(batch_report);
                     }
                     Err(error) => {
-                        let code = match &error {
-                            Error::Host { code, .. } => code.clone(),
-                            Error::Timeout => "host_timeout".to_string(),
-                            _ => "transitions_failed".to_string(),
-                        };
+                        let code = host_failure_code(&error, "transitions_failed");
                         phases.push(PhaseTiming {
                             phase: "transitions".to_string(),
                             elapsed_ms: phase_ms,
@@ -1256,11 +1248,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 report.transitions_report = Some(batch_report);
             }
             Err(error) => {
-                let code = match &error {
-                    Error::Host { code, .. } => code.clone(),
-                    Error::Timeout => "host_timeout".to_string(),
-                    _ => "transitions_failed".to_string(),
-                };
+                let code = host_failure_code(&error, "transitions_failed");
                 phases.push(PhaseTiming {
                     phase: "report".to_string(),
                     elapsed_ms: elapsed_ms(started),
@@ -1315,11 +1303,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 report.markers_report = Some(batch_report);
             }
             Err(error) => {
-                let code = match &error {
-                    Error::Host { code, .. } => code.clone(),
-                    Error::Timeout => "host_timeout".to_string(),
-                    _ => "markers_failed".to_string(),
-                };
+                let code = host_failure_code(&error, "markers_failed");
                 phases.push(PhaseTiming {
                     phase: "report".to_string(),
                     elapsed_ms: elapsed_ms(started),
@@ -1376,6 +1360,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             });
             report.phases = phases;
             report.wall_ms = elapsed_ms(started);
+            let code = host_failure_code(&error, "readback_failed");
             return Ok(failure_report(
                 report,
                 if matches!(error, Error::Timeout) {
@@ -1383,7 +1368,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 } else {
                     RunStatus::Failed
                 },
-                "readback_failed",
+                &code,
                 error.to_string(),
                 true,
             )
@@ -1413,7 +1398,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 report.transitions_match = Some(true);
                 Some(true)
             } else {
-                None
+                report.transitions_match = Some(false);
+                Some(false)
             }
         }
     };
@@ -1424,7 +1410,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         elapsed_ms: elapsed_ms(verify_started),
     });
 
-    let passed = verification.passed && marker_ok && transitions_ok.unwrap_or(true);
+    let passed = verification.passed && marker_ok && transitions_ok == Some(true);
     if passed {
         report.status = RunStatus::Completed;
     } else {

@@ -36,10 +36,13 @@ import type {
   RunRecord,
   RunReport,
   ScopeMode,
+  SequenceInfo,
   SequenceUsage,
   SilenceResult,
   SilenceSettings,
   SilenceRunRequest,
+  TrackModeChoice,
+  TrackModeSelection,
   WaveformData,
 } from '../types';
 import {
@@ -78,6 +81,60 @@ function defaultSettings(timing: SilenceTiming = DEFAULT_TIMING): SilenceSetting
   };
 }
 
+type HostTrack = {
+  id: string;
+  name: string;
+  locked: boolean;
+  kind: 'video' | 'audio';
+};
+
+function allHostTracks(sequence: SequenceInfo | null): HostTrack[] {
+  if (!sequence) return [];
+  return [
+    ...(sequence.videoTracks ?? []).map((track) => ({
+      id: track.id,
+      name: track.name,
+      locked: track.locked,
+      kind: 'video' as const,
+    })),
+    ...sequence.tracks.map((track) => ({
+      id: track.id,
+      name: track.name,
+      locked: track.locked,
+      kind: 'audio' as const,
+    })),
+  ];
+}
+
+function defaultTrackMode(track: HostTrack): TrackModeChoice {
+  if (track.locked) return 'untouched';
+  return track.kind === 'video' ? 'follow' : 'analyse';
+}
+
+function defaultModeMap(tracks: HostTrack[]): Record<string, TrackModeChoice> {
+  const modes: Record<string, TrackModeChoice> = {};
+  for (const track of tracks) modes[track.id] = defaultTrackMode(track);
+  return modes;
+}
+
+function effectiveTrackMode(
+  track: HostTrack,
+  modes: Record<string, TrackModeChoice>,
+): TrackModeChoice {
+  if (track.locked) return 'untouched';
+  return modes[track.id] ?? defaultTrackMode(track);
+}
+
+function normaliseTrackModes(
+  tracks: HostTrack[],
+  modes: Record<string, TrackModeChoice>,
+): TrackModeSelection[] {
+  return tracks.map((track) => ({
+    trackId: track.id,
+    mode: effectiveTrackMode(track, modes),
+  }));
+}
+
 export function Silences({ step }: { step: 'sections' | 'settings' }) {
   return step === 'sections' ? <SectionsStep /> : <SettingsStep />;
 }
@@ -92,8 +149,9 @@ function SectionsStep() {
     setSilenceSelection,
   } = useApp();
   const [scope, setScope] = useState<ScopeMode | null>(null);
-  const [trackIds, setTrackIds] = useState<string[]>(
-    sequence?.tracks.map((track) => track.id) ?? [],
+  const tracks = useMemo(() => allHostTracks(sequence), [sequence]);
+  const [trackModes, setTrackModes] = useState<Record<string, TrackModeChoice>>(() =>
+    defaultModeMap(allHostTracks(sequence)),
   );
   const [available, setAvailable] = useState<{
     ranges: Range[];
@@ -108,13 +166,11 @@ function SectionsStep() {
     void bridge().runHistory().then(setRuns);
   }, []);
 
+  const trackSignature = tracks.map((track) => track.id).join('|');
   useEffect(() => {
-    if (sequence) {
-      setTrackIds((current) =>
-        current.length > 0 ? current : sequence.tracks.map((track) => track.id),
-      );
-    }
-  }, [sequence]);
+    setTrackModes(defaultModeMap(tracks));
+    // Reset modes only when the sequence or its track list changes.
+  }, [sequence?.id, trackSignature]);
 
   useEffect(() => {
     setAvailable(null);
@@ -139,7 +195,6 @@ function SectionsStep() {
           return;
         }
         setAvailable({ ranges: selection.ranges, trackIds: selection.trackIds });
-        setTrackIds(selection.trackIds);
       } catch (error) {
         if (alive) notify(`Scope check failed: ${describeError(error)}`, 'error');
       } finally {
@@ -151,14 +206,19 @@ function SectionsStep() {
     };
   }, [scope, notify]);
 
-  const selectedTracks = (sequence?.tracks ?? []).filter((track) =>
-    trackIds.includes(track.id),
-  );
-  const locked = selectedTracks.some((track) => track.locked);
+  const modeFor = (track: HostTrack) => effectiveTrackMode(track, trackModes);
+  const analyseAudioIds = tracks
+    .filter(
+      (track) =>
+        track.kind === 'audio' &&
+        !track.locked &&
+        modeFor(track) === 'analyse',
+    )
+    .map((track) => track.id);
+  const locked = tracks.some((track) => track.locked);
   const noTracks = sequence !== null && sequence.tracks.length === 0;
-  const selectedAvailable = (available?.trackIds ?? []).filter((id) =>
-    trackIds.includes(id),
-  );
+  const availableTrackIds = new Set(available?.trackIds ?? []);
+  const selectedAvailable = analyseAudioIds.filter((id) => availableTrackIds.has(id));
   const canValidate =
     sequence !== null && scope !== null && available !== null && selectedAvailable.length > 0;
   const selectedDuration = available
@@ -173,9 +233,21 @@ function SectionsStep() {
     setSilenceSelection({
       scope,
       trackIds: selectedAvailable,
+      trackModes: normaliseTrackModes(tracks, trackModes),
       ranges: available.ranges,
     });
     navigate('silences-settings');
+  };
+
+  const clearSelection = () => {
+    setTrackModes(
+      Object.fromEntries(
+        tracks.map((track) => [
+          track.id,
+          track.locked ? 'untouched' : 'follow',
+        ]),
+      ),
+    );
   };
 
   const restore = async (run: RunRecord) => {
@@ -275,36 +347,36 @@ function SectionsStep() {
         </p>
         <div className="flow-legend" aria-label={COPY.silences.trackLegend}>
           <span><i className="legend-swatch legend-swatch--analysed" /> {COPY.silences.analysed}</span>
-          <span><i className="legend-swatch legend-swatch--ignored" /> {COPY.silences.ignored}</span>
-          <span><i className="legend-swatch legend-swatch--affected" /> {COPY.silences.affected}</span>
+          <span><i className="legend-swatch legend-swatch--affected" /> {COPY.silences.followed}</span>
+          <span><i className="legend-swatch legend-swatch--ignored" /> {COPY.silences.untouched}</span>
         </div>
         <div className="track-list">
-          {(sequence?.tracks ?? []).map((track, index) => (
-            <TrackRow
-              key={track.id}
-              name={track.name}
-              checked={trackIds.includes(track.id)}
-              locked={track.locked}
-              seed={index + 1}
-              affected={trackIds.includes(track.id) && !track.locked}
-              onCheckedChange={(checked) =>
-                setTrackIds((current) =>
-                  checked
-                    ? [...current, track.id]
-                    : current.filter((id) => id !== track.id),
-                )
-              }
-            />
-          ))}
-          {(sequence?.tracks.length ?? 0) === 0 ? (
+          {tracks.map((track, index) => {
+            const mode = modeFor(track);
+            return (
+              <TrackRow
+                key={track.id}
+                name={track.name}
+                kind={track.kind}
+                mode={mode}
+                locked={track.locked}
+                seed={index + 1}
+                affected={!track.locked && (mode === 'analyse' || mode === 'follow')}
+                onModeChange={(next) =>
+                  setTrackModes((current) => ({ ...current, [track.id]: next }))
+                }
+              />
+            );
+          })}
+          {tracks.length === 0 ? (
             <p className="flow-meta">{COPY.silences.noAudioTracksWereReturnedBy}</p>
           ) : null}
         </div>
         <div className="flow-row">
           <Button
             variant="ghost"
-            onClick={() => setTrackIds([])}
-            disabled={trackIds.length === 0}
+            onClick={clearSelection}
+            disabled={analyseAudioIds.length === 0}
           >
             {COPY.silences.clearSelection}</Button>
           {locked ? (
@@ -360,9 +432,17 @@ function SettingsStep() {
     navigate,
     notify,
   } = useApp();
+  const tracks = useMemo(() => allHostTracks(sequence), [sequence]);
+  const defaultModes = defaultModeMap(tracks);
   const selection = silenceSelection ?? {
     scope: 'entire' as ScopeMode,
-    trackIds: sequence?.tracks.map((track) => track.id) ?? [],
+    trackIds: tracks
+      .filter(
+        (track) =>
+          track.kind === 'audio' && !track.locked && defaultTrackMode(track) === 'analyse',
+      )
+      .map((track) => track.id),
+    trackModes: normaliseTrackModes(tracks, defaultModes),
     ranges: [] as Range[],
   };
   const ranges = selection.ranges;
@@ -737,9 +817,7 @@ function SettingsStep() {
   const range = { startMs: 0, endMs: duration };
   const stale = analysedKey !== currentKey;
   const percent = result ? percentSaved(result.savedMs, duration) : 0;
-  const lockedSelected = (sequence?.tracks ?? []).some(
-    (track) => selection.trackIds.includes(track.id) && track.locked,
-  );
+  const lockedSelected = tracks.some((track) => track.locked);
   const capabilities = hostConnection.capabilities;
   const qeMissing =
     hostConnection.host?.id === 'premiere' &&
@@ -749,12 +827,13 @@ function SettingsStep() {
     hostConnection.connected &&
     hostConnection.host?.id === 'premiere' &&
     !(hostConnection.components ?? []).includes('uxp');
+  const modeMap: Record<string, TrackModeChoice> = {};
+  for (const entry of selection.trackModes ?? []) {
+    modeMap[entry.trackId] = entry.mode;
+  }
   const runRequest: SilenceRunRequest = {
     scope: selection.scope,
-    trackModes: (sequence?.tracks ?? []).map((track) => ({
-      trackId: track.id,
-      mode: selection.trackIds.includes(track.id) ? ('analyse' as const) : ('untouched' as const),
-    })),
+    trackModes: normaliseTrackModes(tracks, modeMap),
     settings,
   };
   const checkMemoryThenRun = async (cuts: number) => {
@@ -1018,11 +1097,12 @@ function SettingsStep() {
         request={runRequest}
         settings={settings}
         result={result}
+        slowerPathTitle={uxpMissing ? COPY.silences.slowerPathTitle : ''}
         slowerPathNotice={uxpMissing ? COPY.silences.slowerPathNotice : ''}
         onClose={() => setRunOpen(false)}
-        onCancelled={() => {
+        onCancelled={(restored) => {
           setRunOpen(false);
-          notify(COPY.silences.theRunWasCancelledBeforeThe, 'info');
+          if (!restored) notify(COPY.silences.theRunWasCancelledBeforeThe, 'info');
         }}
         onFinished={(info) => {
           setRunOpen(false);
@@ -1163,6 +1243,7 @@ function RunDialog({
   request,
   settings,
   result,
+  slowerPathTitle,
   slowerPathNotice,
   onClose,
   onCancelled,
@@ -1173,9 +1254,10 @@ function RunDialog({
   request: SilenceRunRequest;
   settings: SilenceSettings;
   result: SilenceResult | null;
+  slowerPathTitle: string;
   slowerPathNotice: string;
   onClose: () => void;
-  onCancelled: () => void;
+  onCancelled: (restored: boolean) => void;
   onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
@@ -1183,6 +1265,7 @@ function RunDialog({
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
   const [failed, setFailed] = useState<{ code?: string; message: string } | null>(null);
+  const [fallbackReported, setFallbackReported] = useState(false);
   const [prompt, setPrompt] = useState<MemoryPrompt | null>(null);
   const jobRef = useRef('');
   const backupRef = useRef<string | null>(null);
@@ -1252,6 +1335,7 @@ function RunDialog({
         onMemoryPrompt: (nextPrompt) => setPrompt(nextPrompt),
       });
       if (report.backupId) backupRef.current = report.backupId;
+      if (report.cutPath === 'fallback') setFallbackReported(true);
       stopTimer();
       if (report.status === 'completed') {
         setStage('done');
@@ -1272,17 +1356,13 @@ function RunDialog({
       }
       if (report.status === 'cancelled' || report.status === 'memoryStopped') {
         if (report.restoreOffered && report.backupId) {
-          await restoreWithNotice(
-            report.backupId,
-            COPY.silences.cancelledDuringCuttingTheBackupWas,
-          );
+          await restoreWithNotice(report.backupId, COPY.silences.backupRestored);
           setStage('idle');
-          onCloseRef.current();
+          onCancelledRef.current(true);
         } else {
-          notifyRef.current(COPY.silences.theRunWasCancelledBeforeThe, 'info');
           setStage('idle');
           onCloseRef.current();
-          onCancelledRef.current();
+          onCancelledRef.current(false);
         }
         return;
       }
@@ -1298,12 +1378,11 @@ function RunDialog({
       ) {
         const restored = await restoreWithNotice(
           report.backupId,
-          COPY.silences.cancelledDuringCuttingTheBackupWas,
+          COPY.silences.backupRestored,
         );
         if (restored) {
           setStage('idle');
-          onCloseRef.current();
-          onCancelledRef.current();
+          onCancelledRef.current(true);
           return;
         }
       }
@@ -1328,12 +1407,11 @@ function RunDialog({
       if (code === 'host_disconnected' && backupRef.current) {
         const restored = await restoreWithNotice(
           backupRef.current,
-          COPY.silences.cancelledDuringCuttingTheBackupWas,
+          COPY.silences.backupRestored,
         );
         if (restored) {
           setStage('idle');
-          onCloseRef.current();
-          onCancelledRef.current();
+          onCancelledRef.current(true);
           return;
         }
       }
@@ -1363,13 +1441,9 @@ function RunDialog({
         .then(() => {
           if (!alive) return;
           window.clearInterval(timer);
-          notifyRef.current(
-            COPY.silences.cancelledDuringCuttingTheBackupWas,
-            'warning',
-          );
+          notifyRef.current(COPY.silences.backupRestored, 'warning');
           setFailed(null);
-          onCloseRef.current();
-          onCancelledRef.current();
+          onCancelledRef.current(true);
         })
         .catch(() => undefined);
     }, 2000);
@@ -1386,6 +1460,7 @@ function RunDialog({
       setPercent(0);
       setElapsed(0);
       setFailed(null);
+      setFallbackReported(false);
       setPrompt(null);
       backupRef.current = null;
       return;
@@ -1411,12 +1486,12 @@ function RunDialog({
       if (backupRef.current) {
         const restored = await restoreWithNotice(
           backupRef.current,
-          COPY.silences.cancelledDuringCuttingTheBackupWas,
+          COPY.silences.theCutFailedTheBackupWas,
         );
         if (!restored) return;
       }
       onCloseRef.current();
-      onCancelledRef.current();
+      onCancelledRef.current(true);
       return;
     }
     if (stage === 'done') {
@@ -1428,6 +1503,24 @@ function RunDialog({
     } catch (error) {
       notifyRef.current(`${COPY.silences.runStoppedWithError}: ${describeError(error)}`, 'error');
     }
+  };
+
+  const restoreFailed = async () => {
+    if (!backupRef.current) return;
+    const restored = await restoreWithNotice(
+      backupRef.current,
+      COPY.silences.theCutFailedTheBackupWas,
+    );
+    if (!restored) return;
+    setFailed(null);
+    setStage('idle');
+    setPrompt(null);
+    onCancelledRef.current(true);
+  };
+
+  const closeFailed = () => {
+    setFailed(null);
+    onCloseRef.current();
   };
 
   const answerPrompt = async (choice: 'continue' | 'stopAndRestore') => {
@@ -1451,39 +1544,34 @@ function RunDialog({
   const promptText = prompt
     ? COPY.silences.memoryPromptRest.replace('{free}', String(Math.round(prompt.sample.availableMb)))
     : '';
-  const failedAction =
-    failed?.code === 'host_timeout' ? (
-      <>
+  const failedAction = failed ? (
+    <>
+      {backupRef.current ? (
+        <Button variant="secondary" onClick={() => void restoreFailed()}>
+          {COPY.silences.restoreBackup}
+        </Button>
+      ) : null}
+      {failed.code === 'host_timeout' ? (
         <Button variant="secondary" onClick={() => void retry()}>
           {COPY.silences.retry}
         </Button>
-        <Button variant="ghost" onClick={() => void cancel()}>
-          {COPY.silences.cancel}
-        </Button>
-      </>
-    ) : failed?.code === 'host_disconnected' && backupRef.current ? (
-      <Button
-        variant="secondary"
-        onClick={() =>
-          void restoreWithNotice(
-            backupRef.current ?? '',
-            COPY.silences.cancelledDuringCuttingTheBackupWas,
-          )
-        }
-      >
-        {COPY.silences.restoreBackup}
-      </Button>
-    ) : undefined;
+      ) : null}
+    </>
+  ) : undefined;
+  const showSlowerPath = Boolean(slowerPathNotice) || fallbackReported;
 
   return (
     <Modal
       open={open}
       title={failed?.code === 'host_timeout' ? COPY.silences.dialogWaitingTitle : COPY.silences.cuttingSilences}
-      onRequestClose={() => void cancel()}
+      onRequestClose={() => void (failed ? closeFailed() : cancel())}
       footer={
         stage !== 'done' ? (
-          <Button variant="secondary" onClick={() => void cancel()}>
-            {COPY.silences.cancel}
+          <Button
+            variant="secondary"
+            onClick={() => void (failed ? closeFailed() : cancel())}
+          >
+            {failed ? COPY.silences.close : COPY.silences.cancel}
           </Button>
         ) : null
       }
@@ -1523,8 +1611,11 @@ function RunDialog({
           {promptText}
         </Banner>
       ) : null}
-      {slowerPathNotice ? (
-        <p className="flow-warning" role="status">{slowerPathNotice}</p>
+      {showSlowerPath ? (
+        <p className="flow-warning" role="status">
+          <strong>{slowerPathTitle || COPY.silences.slowerPathTitle}</strong>{' '}
+          {slowerPathNotice || COPY.silences.slowerPathNotice}
+        </p>
       ) : null}
       {failed ? (
         <Banner kind="error" title={COPY.silences.theRunStopped} action={failedAction}>

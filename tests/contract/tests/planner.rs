@@ -768,6 +768,26 @@ fn assert_uxp_plan_matches(plan: &core_host::CutPlan, original_clips: &[ClipInfo
             "expected_before mismatch on batch {}",
             batch.index
         );
+        let actual_first = clips
+            .iter()
+            .filter(|clip| clip.track == track)
+            .map(|clip| clip.start)
+            .min();
+        let actual_last = clips
+            .iter()
+            .filter(|clip| clip.track == track)
+            .map(|clip| clip.end)
+            .max();
+        assert_eq!(
+            batch.expected_before[0].first_start, actual_first,
+            "expected firstStart mismatch on batch {}",
+            batch.index
+        );
+        assert_eq!(
+            batch.expected_before[0].last_end, actual_last,
+            "expected lastEnd mismatch on batch {}",
+            batch.index
+        );
         apply_uxp_transaction(&mut clips, &batch.transaction);
     }
     let verification = verify_clips(&plan.expected_clips, &clips);

@@ -64,6 +64,8 @@ function svfHandle(type, payloadJson) {
         if (type === "transitions.read") return svfTransitionsRead(payload);
         if (type === "locks.restore") return svfLocksRestore(payload);
         if (type === "sequence.usage") return svfSequenceUsage(payload);
+        if (type === "markers.apply") return svfMarkersApply(payload);
+        if (type === "clips.read") return svfClipsRead(payload);
         return { __svfError: { code: "unsupported_message", message: "CEP bridge does not handle " + type } };
     } catch (error) {
         return {
@@ -435,8 +437,8 @@ function svfBackupCreate(payload) {
 }
 
 function svfStateMatches(sequence, expectedBefore) {
-    // Cheap R2 guard: only read each touched track's clips.numItems. The
-    // full clip list is read and compared once by clips.read after the cut.
+    // R2 guard: clip count plus first-clip start and last-clip end on every
+    // touched track (a count-preserving move or trim is caught here).
     for (var i = 0; i < expectedBefore.length; i++) {
         var expected = expectedBefore[i];
         var track = expected.track || {};
@@ -444,6 +446,16 @@ function svfStateMatches(sequence, expectedBefore) {
         var actualCount = actualTrack.clips.numItems;
         if (actualCount !== Number(expected.clipCount)) {
             svfErr("state_mismatch", "clip count changed on " + track.kind + " " + track.index + ": expected " + expected.clipCount + ", found " + actualCount);
+        }
+        if (actualCount > 0) {
+            var first = svfClipStartTicks(actualTrack.clips[0]);
+            var last = svfClipEndTicks(actualTrack.clips[actualCount - 1]);
+            if (expected.firstStart !== undefined && expected.firstStart !== null && String(first) !== String(expected.firstStart)) {
+                svfErr("state_mismatch", "first clip start changed on " + track.kind + " " + track.index + ": expected " + expected.firstStart + ", found " + first);
+            }
+            if (expected.lastEnd !== undefined && expected.lastEnd !== null && String(last) !== String(expected.lastEnd)) {
+                svfErr("state_mismatch", "last clip end changed on " + track.kind + " " + track.index + ": expected " + expected.lastEnd + ", found " + last);
+            }
         }
     }
 }
@@ -848,6 +860,134 @@ function svfReadMarkers(sequence) {
         }
     }
     return rows;
+}
+
+function svfReadMarkerObjects(sequence) {
+    var rows = [];
+    var marker = null;
+    try {
+        marker = sequence.markers.getFirstMarker();
+    } catch (ignoredFirst) {}
+    var guard = 0;
+    while (marker && guard < 10000) {
+        rows.push({
+            marker: marker,
+            name: String(marker.name),
+            comments: String(marker.comments),
+            start: String(svfTicksNumber(marker.start.seconds))
+        });
+        guard += 1;
+        try {
+            marker = sequence.markers.getNextMarker(marker);
+        } catch (ignoredNext) {
+            marker = null;
+        }
+    }
+    return rows;
+}
+
+function svfClipsRead(payload) {
+    var started = new Date().getTime();
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var tracks = payload.tracks || [];
+    if (!tracks.length) {
+        var v;
+        var a;
+        for (v = 0; v < seq.videoTracks.numTracks; v++) tracks.push({ kind: "video", index: v });
+        for (a = 0; a < seq.audioTracks.numTracks; a++) tracks.push({ kind: "audio", index: a });
+    }
+    var clips = [];
+    for (var i = 0; i < tracks.length; i++) {
+        var ref = tracks[i];
+        var track = svfTrackByRef(seq, ref.kind, ref.index);
+        for (var c = 0; c < track.clips.numItems; c++) {
+            clips.push(svfClipToInfo(ref.kind, ref.index, track.clips[c]));
+        }
+    }
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        clips: clips,
+        markers: svfReadMarkers(seq),
+        transitions: svfReadTransitions(seq),
+        applied: clips.length,
+        counts: { read: clips.length },
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
+function svfMarkersApply(payload) {
+    var started = new Date().getTime();
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var rows = svfReadMarkerObjects(seq);
+    var moved = 0;
+    var deleted = 0;
+    var added = 0;
+    function findMarker(name, comments, from) {
+        var wantName = String(name);
+        var wantComments = String(comments);
+        var wantFrom = String(from);
+        for (var i = 0; i < rows.length; i++) {
+            if (rows[i].name === wantName && rows[i].comments === wantComments && rows[i].start === wantFrom) {
+                return i;
+            }
+        }
+        return -1;
+    }
+    function removeRow(index) {
+        if (typeof seq.markers.deleteMarker !== "function") {
+            svfErr("markers_apply_failed", "the host does not expose marker deletion");
+        }
+        seq.markers.deleteMarker(rows[index].marker);
+        rows.splice(index, 1);
+    }
+    function addMarker(name, comments, ticks) {
+        var marker = seq.markers.createMarker(Number(ticks) / SVF_TPS);
+        if (!marker) svfErr("markers_apply_failed", "createMarker returned null");
+        marker.name = String(name);
+        marker.comments = String(comments);
+        rows.push({
+            marker: marker,
+            name: String(marker.name),
+            comments: String(marker.comments),
+            start: String(svfTicksNumber(marker.start.seconds))
+        });
+    }
+    var deletes = payload.deletes || [];
+    for (var d = 0; d < deletes.length; d++) {
+        var delIndex = findMarker(deletes[d].name, deletes[d].comments, deletes[d].from);
+        if (delIndex >= 0) {
+            removeRow(delIndex);
+            deleted += 1;
+        }
+    }
+    var moves = payload.moves || [];
+    for (var m = 0; m < moves.length; m++) {
+        var moveIndex = findMarker(moves[m].name, moves[m].comments, moves[m].from);
+        if (moveIndex < 0) {
+            svfErr("marker_missing", "marker " + moves[m].name + " at " + moves[m].from + " was not found");
+        }
+        var moveName = String(moves[m].name);
+        var moveComments = String(moves[m].comments);
+        removeRow(moveIndex);
+        addMarker(moveName, moveComments, moves[m].to);
+        moved += 1;
+    }
+    var adds = payload.adds || [];
+    for (var a = 0; a < adds.length; a++) {
+        addMarker(adds[a].name, adds[a].comments, adds[a].start);
+        added += 1;
+    }
+    if (payload.lastBatch && app.project && app.project.path) {
+        app.project.save();
+    }
+    return {
+        requestId: String(payload.requestId || ""),
+        batchIndex: Number(payload.batchIndex || 0),
+        applied: moved + deleted + added,
+        counts: { markersMoved: moved, markersDeleted: deleted, markersAdded: added },
+        elapsedMs: new Date().getTime() - started
+    };
 }
 
 function svfRestorePrepare(payload) {

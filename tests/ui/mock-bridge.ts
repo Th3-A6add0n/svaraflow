@@ -763,6 +763,9 @@ export class MockBridge implements Bridge {
       width: 1920,
       height: 1080,
       tracks,
+      videoTracks: mockFlag('no-tracks')
+        ? []
+        : [{ id: 'V1', name: 'V1 · Main', locked: false }],
       hasSequence: true,
     };
   }
@@ -814,7 +817,7 @@ export class MockBridge implements Bridge {
       return {
         warningNeeded: true,
         premiereRssMb: 12_288,
-        projectedGrowthMb: Math.max(1_400, cuts * 1.40),
+        projectedGrowthMb: cuts * 0.50,
         totalMb: 16_384,
         availableMb: 2_048,
       };
@@ -822,7 +825,7 @@ export class MockBridge implements Bridge {
     return {
       warningNeeded: false,
       premiereRssMb: 2_048,
-      projectedGrowthMb: cuts * 1.40,
+      projectedGrowthMb: cuts * 0.50,
       totalMb: 16_384,
       availableMb: 8_192,
     };
@@ -851,7 +854,7 @@ export class MockBridge implements Bridge {
       phases: [{ phase: 'report', elapsedMs: 900 }],
       memorySamples: [],
       memoryPrompts: 0,
-      mbPerCut: 1.40,
+      mbPerCut: 0.50,
       mbPerCutSource: 'measured-m5',
       wallMs: 900,
       ...overrides,

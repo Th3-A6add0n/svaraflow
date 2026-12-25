@@ -32,7 +32,7 @@ use crate::protocol::{
 use crate::security::{constant_time_eq, generate_token};
 
 /// How long the app waits for a host response by default.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a new connection has to send its `hello`.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum accepted WebSocket message size.
@@ -75,7 +75,11 @@ pub struct BridgeServer {
 
 fn component_for_message(message_type: &str) -> BridgeComponent {
     match message_type {
-        RESTORE_BATCH | MARKERS_APPLY | CLIPS_READ | UXP_CUT_BATCH => BridgeComponent::Uxp,
+        RESTORE_BATCH | UXP_CUT_BATCH => BridgeComponent::Uxp,
+        // Reads and markers are served by UXP when it is connected, and by
+        // CEP's ExtendScript equivalents when the slower fallback cut runs
+        // without the UXP companion.
+        MARKERS_APPLY | CLIPS_READ => BridgeComponent::Uxp,
         _ => BridgeComponent::Cep,
     }
 }
@@ -252,7 +256,16 @@ impl BridgeServer {
 
     /// Send a request on the component that owns the message type.
     pub async fn request(&self, message_type: &str, payload: Value) -> Result<Envelope> {
-        let component = component_for_message(message_type);
+        let component = if matches!(message_type, MARKERS_APPLY | CLIPS_READ) {
+            let clients = self.inner.clients.lock().await;
+            if clients.contains_key(&BridgeComponent::Uxp) {
+                BridgeComponent::Uxp
+            } else {
+                BridgeComponent::Cep
+            }
+        } else {
+            component_for_message(message_type)
+        };
         self.request_to(component, message_type, payload).await
     }
 
@@ -600,14 +613,14 @@ async fn handle_connection(inner: Arc<Inner>, stream: TcpStream, token: &str) ->
             .is_some_and(|client| client.id == client_id)
         {
             clients.remove(&component);
+            inner.connected.lock().await.remove(&component);
+            inner
+                .pending
+                .lock()
+                .await
+                .retain(|_, pending| pending.component != component);
         }
     }
-    inner.connected.lock().await.remove(&component);
-    inner
-        .pending
-        .lock()
-        .await
-        .retain(|_, pending| pending.component != component);
     writer.abort();
     result
 }

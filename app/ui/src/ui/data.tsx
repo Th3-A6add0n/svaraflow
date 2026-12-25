@@ -9,7 +9,8 @@ import {
 import { Check, Lock } from 'lucide-react';
 
 import { COPY } from '../strings';
-import type { Range, WavePeak } from '../types';
+import type { Range, TrackModeChoice, WavePeak } from '../types';
+import { SegmentedControl } from './controls';
 
 export interface StepperProps {
   steps: Array<{ id: string; label: string }>;
@@ -414,8 +415,11 @@ export function RangeStrip({ durationMs, range, playheadMs }: RangeStripProps) {
 
 export interface TrackRowProps {
   name: string;
-  checked: boolean;
-  onCheckedChange: (checked: boolean) => void;
+  checked?: boolean;
+  onCheckedChange?: (checked: boolean) => void;
+  mode?: TrackModeChoice;
+  kind?: 'video' | 'audio';
+  onModeChange?: (mode: TrackModeChoice) => void;
   locked?: boolean;
   seed?: number;
   affected?: boolean;
@@ -423,9 +427,12 @@ export interface TrackRowProps {
 
 export function TrackRow({
   name,
-  checked,
+  checked = false,
   onCheckedChange,
-  locked,
+  mode,
+  kind = 'audio',
+  onModeChange,
+  locked = false,
   seed = 1,
   affected = true,
 }: TrackRowProps) {
@@ -433,21 +440,44 @@ export function TrackRow({
     const wave = Math.abs(Math.sin((index + seed) * 0.73)) * 0.7 + 0.12;
     return Math.round(wave * 100) / 100;
   });
+  const activeMode = locked ? 'untouched' : mode ?? (checked ? 'analyse' : 'untouched');
+  const options =
+    kind === 'video'
+      ? [
+          { value: 'follow' as const, label: COPY.silences.modeFollow },
+          { value: 'untouched' as const, label: COPY.silences.modeLeaveUntouched },
+        ]
+      : [
+          { value: 'analyse' as const, label: COPY.silences.modeAnalyse },
+          { value: 'follow' as const, label: COPY.silences.modeFollow },
+          { value: 'untouched' as const, label: COPY.silences.modeLeaveUntouched },
+        ];
+  const activeIncluded = activeMode === 'analyse' || activeMode === 'follow';
   return (
     <div className={`track-row ${locked ? 'track-row--locked' : ''}`.trim()}>
-      <input
-        type="checkbox"
-        className="track-row__check"
-        aria-label={`Include ${name}`}
-        checked={checked}
-        onChange={(event) => onCheckedChange(event.target.checked)}
-      />
+      {onModeChange ? (
+        <SegmentedControl<TrackModeChoice>
+          label={COPY.silences.trackModeFor.replace('{name}', name)}
+          options={options}
+          value={activeMode}
+          onChange={onModeChange}
+          disabled={locked}
+        />
+      ) : (
+        <input
+          type="checkbox"
+          className="track-row__check"
+          aria-label={`Include ${name}`}
+          checked={checked}
+          onChange={(event) => onCheckedChange?.(event.target.checked)}
+        />
+      )}
       <span className="track-row__name">{name}</span>
       <span className="track-row__wave" aria-hidden="true">
         {bars.map((height, index) => (
           <span
             key={index}
-            className={`track-row__bar ${affected && checked ? 'is-affected' : ''}`.trim()}
+            className={`track-row__bar ${affected && activeIncluded ? 'is-affected' : ''}`.trim()}
             style={{ height: `${height * 100}%` }}
           />
         ))}

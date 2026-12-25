@@ -14,11 +14,11 @@ import type {
   DetectedHost,
   HostConnection,
   Range,
-  ScopeMode,
   Screen,
   SequenceInfo,
   Settings,
   SettingsLoad,
+  SilenceSelection,
   Transcript,
 } from './types';
 
@@ -60,10 +60,8 @@ interface AppContextValue {
   refreshHosts: () => Promise<void>;
   sequence: SequenceInfo | null;
   setSequence: (sequence: SequenceInfo | null) => void;
-  silenceSelection: { scope: ScopeMode; trackIds: string[]; ranges: Range[] } | null;
-  setSilenceSelection: (
-    selection: { scope: ScopeMode; trackIds: string[]; ranges: Range[] } | null,
-  ) => void;
+  silenceSelection: SilenceSelection | null;
+  setSilenceSelection: (selection: SilenceSelection | null) => void;
   captionDraft: CaptionDraft | null;
   setCaptionDraft: (draft: CaptionDraft | null) => void;
   toast: Toast | null;
@@ -88,11 +86,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     host: null,
   });
   const [sequence, setSequence] = useState<SequenceInfo | null>(null);
-  const [silenceSelection, setSilenceSelection] = useState<{
-    scope: ScopeMode;
-    trackIds: string[];
-    ranges: Range[];
-  } | null>(null);
+  const [silenceSelection, setSilenceSelection] = useState<SilenceSelection | null>(null);
   const [captionDraft, setCaptionDraft] = useState<CaptionDraft | null>(null);
   const [toast, setToast] = useState<Toast | null>(null);
   const [toastPaused, setToastPaused] = useState(false);

@@ -40,7 +40,7 @@ impl RunStore {
 
     fn save_runs(&self, runs: &[RunRecord]) {
         if let Ok(text) = serde_json::to_string_pretty(runs) {
-            let _ = std::fs::write(&self.runs_path, text);
+            let _ = crate::fsutil::write_atomic(&self.runs_path, text.as_bytes());
         }
     }
 
@@ -48,7 +48,7 @@ impl RunStore {
         match record {
             Some(item) => {
                 if let Ok(text) = serde_json::to_string_pretty(item) {
-                    let _ = std::fs::write(&self.journal_path, text);
+                    let _ = crate::fsutil::write_atomic(&self.journal_path, text.as_bytes());
                 }
             }
             None => {

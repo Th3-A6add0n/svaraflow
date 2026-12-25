@@ -581,26 +581,50 @@ async function runUxpCutBatchAttempt(payload, started) {
     const ref = (expected && expected.track) || {};
     const ekind = String(ref.kind || "");
     const eindex = Number(ref.index);
-    let count;
+    let spanItems;
     if (ekind === kind && eindex === index) {
-      count = items.length;
+      spanItems = items;
     } else if (ekind === "video" || ekind === "audio") {
       const otherTrack =
         ekind === "video" ? await sequence.getVideoTrack(eindex) : await sequence.getAudioTrack(eindex);
       if (!otherTrack) {
         throw errorCodeError("track_missing", "track " + ekind + " " + eindex + " is missing");
       }
-      const otherItems =
+      spanItems =
         (await otherTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
-      count = otherItems.length;
     } else {
       throw errorCodeError("track_kind_invalid", "invalid expected track kind " + ekind);
     }
+    const count = spanItems.length;
     if (count !== Number(expected.clipCount)) {
       throw errorCodeError(
         "state_mismatch",
         "clip count changed on " + ekind + " " + eindex + ": expected " + expected.clipCount + ", found " + count
       );
+    }
+    if (count > 0) {
+      const firstStart = ticksOf(await spanItems[0].getStartTime());
+      const lastEnd = ticksOf(await spanItems[count - 1].getEndTime());
+      if (
+        expected.firstStart !== undefined &&
+        expected.firstStart !== null &&
+        String(firstStart) !== String(expected.firstStart)
+      ) {
+        throw errorCodeError(
+          "state_mismatch",
+          "first clip start changed on " + ekind + " " + eindex + ": expected " + expected.firstStart + ", found " + firstStart
+        );
+      }
+      if (
+        expected.lastEnd !== undefined &&
+        expected.lastEnd !== null &&
+        String(lastEnd) !== String(expected.lastEnd)
+      ) {
+        throw errorCodeError(
+          "state_mismatch",
+          "last clip end changed on " + ekind + " " + eindex + ": expected " + expected.lastEnd + ", found " + lastEnd
+        );
+      }
     }
   }
   const phaseItems = Array.isArray(txn.items) ? txn.items : [];
