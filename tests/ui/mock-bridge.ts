@@ -722,7 +722,7 @@ export class MockBridge implements Bridge {
   async hostConnection(): Promise<HostConnection> {
     if (mockFlag('disconnected')) return { connected: false, host: null };
     const hosts = await this.detectHosts();
-    return { connected: true, host: hosts[0] };
+    return { connected: true, host: hosts[0], components: ['cep', 'uxp'] };
   }
 
   async onHostEvent(): Promise<() => void> {

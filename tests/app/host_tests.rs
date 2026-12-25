@@ -36,3 +36,28 @@ fn memory_warning_without_premiere_rss_projects_from_zero() {
     assert!(!memory_check_for(100, &sample).warning_needed);
     assert!(memory_check_for(9_000, &sample).warning_needed);
 }
+
+#[test]
+fn host_connection_serializes_connected_bridge_components() {
+    let connection = HostConnection {
+        connected: true,
+        host: Some(core_host::DetectedHost {
+            id: "premiere".to_string(),
+            name: "Adobe Premiere Pro".to_string(),
+            version: "26.5.2".to_string(),
+            status: core_host::HostStatus::Ready,
+            note: String::new(),
+        }),
+        capabilities: None,
+        components: vec![
+            core_host::BridgeComponent::Cep,
+            core_host::BridgeComponent::Uxp,
+        ],
+    };
+    let value = serde_json::to_value(&connection).expect("host connection json");
+    assert_eq!(value["connected"], true);
+    assert_eq!(value["components"][0], "cep");
+    assert_eq!(value["components"][1], "uxp");
+    let decoded: HostConnection = serde_json::from_value(value).expect("round trip");
+    assert_eq!(decoded, connection);
+}

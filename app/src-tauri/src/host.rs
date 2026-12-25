@@ -24,6 +24,9 @@ pub struct HostConnection {
     /// Host capabilities reported at `hello` (QE and host render).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<core_host::HostCapabilities>,
+    /// Connected bridge components (`cep`, `uxp`); empty for the demo host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<core_host::BridgeComponent>,
 }
 
 fn hosts_config() -> core_host::HostsConfig {
@@ -147,17 +150,22 @@ pub async fn host_connection(state: State<'_, AppState>) -> Result<HostConnectio
                 connected: true,
                 host: Some(demo.connection()),
                 capabilities: None,
+                components: Vec::new(),
             });
         }
         return Ok(HostConnection {
             connected: false,
             host: None,
             capabilities: None,
+            components: Vec::new(),
         });
     };
-    let capabilities = match &state.bridge {
-        Some(server) => server.connected_capabilities().await,
-        None => None,
+    let (capabilities, components) = match &state.bridge {
+        Some(server) => (
+            server.connected_capabilities().await,
+            server.connected_components().await,
+        ),
+        None => (None, Vec::new()),
     };
     let config = hosts_config();
     let id = host_id_for_name(&identity.host).unwrap_or("premiere");
@@ -177,6 +185,7 @@ pub async fn host_connection(state: State<'_, AppState>) -> Result<HostConnectio
             note: rule.map(|rule| rule.note.clone()).unwrap_or_default(),
         }),
         capabilities,
+        components,
     })
 }
 
@@ -547,6 +556,7 @@ pub async fn silence_run(
             detected_db: 0.0,
             threshold_fallback: false,
             decode_source: "decode".to_string(),
+            cut_path: core_host::CutPath::Uxp,
             operations: 0,
             batches_total: 0,
             batches_applied: 0,
