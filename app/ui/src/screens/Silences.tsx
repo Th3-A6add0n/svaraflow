@@ -473,6 +473,7 @@ function SettingsStep() {
     savedMs: number;
     elapsedMs: number;
     backupId: string;
+    slowerPath: boolean;
   } | null>(null);
   const [restored, setRestored] = useState(false);
   const [analysedKey, setAnalysedKey] = useState('');
@@ -1184,6 +1185,12 @@ function SettingsStep() {
               {COPY.silences.finishedIn}<strong>{formatDuration(finished.elapsedMs)}</strong>{COPY.silences.savedYou}<strong>{formatSaved(finished.savedMs)}</strong>.
             </p>
             <p>{COPY.silences.backupsStayInTheHostBin}</p>
+            {finished.slowerPath ? (
+              <p className="flow-warning" role="status">
+                <strong>{COPY.silences.slowerPathTitle}</strong>{' '}
+                {COPY.silences.slowerPathNotice}
+              </p>
+            ) : null}
             <div className="flow-row">
               <Button
                 variant="secondary"
@@ -1258,7 +1265,12 @@ function RunDialog({
   slowerPathNotice: string;
   onClose: () => void;
   onCancelled: (restored: boolean) => void;
-  onFinished: (info: { savedMs: number; elapsedMs: number; backupId: string }) => void;
+  onFinished: (info: {
+    savedMs: number;
+    elapsedMs: number;
+    backupId: string;
+    slowerPath: boolean;
+  }) => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
   const [stage, setStage] = useState<RunStage>('idle');
@@ -1345,6 +1357,7 @@ function RunDialog({
           savedMs: report.savedMs,
           elapsedMs: report.wallMs,
           backupId: report.backupId ?? '',
+          slowerPath: Boolean(slowerPathNotice) || report.cutPath === 'fallback',
         });
         return;
       }

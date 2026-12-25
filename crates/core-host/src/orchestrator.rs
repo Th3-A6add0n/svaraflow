@@ -1083,6 +1083,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     // QE only when the host state differs from the plan (removing whatever the
     // moves left behind, including in-range drops).
     let mut transitions_report: Option<crate::protocol::BatchReport> = None;
+    let mut verified_transitions: Option<Vec<TransitionInfo>> = None;
     if inline_transition_plan {
         runtime
             .callbacks
@@ -1179,6 +1180,9 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 phase_ms = elapsed_ms(transitions_started);
                 match result {
                     Ok(batch_report) => {
+                        if !batch_report.transitions.is_empty() {
+                            verified_transitions = Some(batch_report.transitions.clone());
+                        }
                         transitions_report = Some(batch_report.clone());
                         report.transitions_report = Some(batch_report);
                     }
@@ -1210,6 +1214,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 }
             } else {
                 report.transitions_match = Some(true);
+                verified_transitions = Some(actual);
             }
             phases.push(PhaseTiming {
                 phase: "transitions".to_string(),
@@ -1244,6 +1249,9 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         });
         match result {
             Ok(batch_report) => {
+                if !batch_report.transitions.is_empty() {
+                    verified_transitions = Some(batch_report.transitions.clone());
+                }
                 transitions_report = Some(batch_report.clone());
                 report.transitions_report = Some(batch_report);
             }
@@ -1386,6 +1394,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             .as_ref()
             .map(|batch| batch.transitions.clone())
             .filter(|transitions| !transitions.is_empty())
+            .or(verified_transitions)
     };
     let transitions_ok = match readback_transitions {
         Some(actual) => {

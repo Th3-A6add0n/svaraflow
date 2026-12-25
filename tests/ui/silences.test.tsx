@@ -599,6 +599,29 @@ describe('Silences apply results', () => {
     expect(screen.queryByText('Slower cut path')).not.toBeInTheDocument();
   });
 
+  it('shows the slower-path notice in the finish dialog after a fallback run', async () => {
+    class FallbackReportBridge extends MockBridge {
+      override async silenceRun(): Promise<RunReport> {
+        return {
+          ...this.runReport('completed', { backupId: 'backup-fallback-runtime' }),
+          cutPath: 'fallback',
+        };
+      }
+    }
+    setBridge(new FallbackReportBridge({ instant: true }));
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(await screen.findByRole('heading', { name: 'Finished' })).toBeInTheDocument();
+    expect(screen.getByText('Slower cut path')).toBeInTheDocument();
+    expect(
+      screen.getByText(/UXP companion is not connected, so this run uses the slower Quick Edit fallback/),
+    ).toBeInTheDocument();
+  }, 15_000);
+
   it('restores the backup automatically when the bridge returns after a lost bridge', async () => {
     class LostBridge extends MockBridge {
       restoreCalls = 0;
