@@ -685,7 +685,11 @@ impl HostAdapter for FakeHost {
                 ..BatchCounts::default()
             },
             elapsed_ms: 1,
-            transitions: state.transitions.clone(),
+            transitions: if self.hide_readback_transitions.load(Ordering::SeqCst) {
+                Vec::new()
+            } else {
+                state.transitions.clone()
+            },
         })
     }
 
@@ -1688,7 +1692,7 @@ async fn closed_bridge_mid_batch_maps_to_host_disconnected() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn missing_transition_readback_fails_verification() {
+async fn uxp_unchanged_transition_verifies_from_transitions_read() {
     let dir = tempfile::tempdir().unwrap();
     let wav = dir.path().join("late-silence.wav");
     let rate = 16_000_u32;
@@ -1726,6 +1730,44 @@ async fn missing_transition_readback_fails_verification() {
             end: frames(15),
         }];
     }
+    // Real UXP clips.read returns transitions: []; the earlier transitions_read
+    // verified the unchanged transition and must be kept as the readback.
+    host.hide_readback_transitions.store(true, Ordering::SeqCst);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.transitions_match, Some(true));
+    assert!(report.transitions_report.is_none());
+    assert!(!report.restore_offered);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_transition_readback_fails_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), true);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    {
+        let mut state = host.state.lock().unwrap();
+        state.markers.clear();
+        state.transitions = vec![TransitionInfo {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            name: "Cross Dissolve".to_string(),
+            start: frames(23),
+            end: frames(25),
+        }];
+    }
+    // The removal before this transition shifts its expected position; UXP
+    // moves do not move it, so transitions_apply runs. With both the apply
+    // report and UXP clips.read hiding transitions, no transition readback
+    // exists and verification must fail.
     host.hide_readback_transitions.store(true, Ordering::SeqCst);
     let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
     let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
