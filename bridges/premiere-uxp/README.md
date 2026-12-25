@@ -11,8 +11,11 @@ handles per batch), `markers.apply` and `clips.read`.
 The UXP cut is the primary Premiere cut. All host times cross the bridge as
 decimal tick strings and become `TickTime` values through `createWithTicks`;
 the plugin never computes float seconds. Every request error is caught and
-answered with a stable error code. When this companion is not connected the
-app falls back to the CEP sequence-razor cut and shows a slower-path notice.
+answered with a stable error code. Each batch constructs all actions before
+adding them to the transaction, so a Premiere action-constructor failure
+(`item_handle_invalid`) leaves the timeline untouched and the app can retry
+that batch safely. When this companion is not connected the app falls back to
+the CEP sequence-razor cut and shows a slower-path notice.
 
 It is loaded in development through the Adobe UXP Developer Tool; UPIA `.ccx`
 packaging is T7. Both components are product code: no probe project names, no

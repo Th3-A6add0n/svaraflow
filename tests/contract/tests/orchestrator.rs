@@ -94,6 +94,7 @@ struct FakeHost {
     error_batch: Mutex<Option<u32>>,
     uxp_timeout_batch: Mutex<Option<u32>>,
     uxp_error_batch: Mutex<Option<u32>>,
+    uxp_fail_once: AtomicBool,
     leak_lock: Mutex<Option<TrackLockState>>,
     corrupt_after_cut: AtomicBool,
     render_silent_middle: AtomicBool,
@@ -228,6 +229,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
         error_batch: Mutex::new(None),
         uxp_timeout_batch: Mutex::new(None),
         uxp_error_batch: Mutex::new(None),
+        uxp_fail_once: AtomicBool::new(false),
         leak_lock: Mutex::new(None),
         corrupt_after_cut: AtomicBool::new(false),
         render_silent_middle: AtomicBool::new(true),
@@ -522,6 +524,12 @@ impl HostAdapter for FakeHost {
     async fn uxp_cut_batch(&self, request: &UxpCutBatchRequest) -> core_host::Result<BatchReport> {
         let mut state = self.state.lock().unwrap();
         state.uxp_cut_calls.push(request.clone());
+        if self.uxp_fail_once.swap(false, Ordering::SeqCst) {
+            return Err(Error::Host {
+                code: "item_handle_invalid".to_string(),
+                message: "injected intermittent UXP action-handle failure".to_string(),
+            });
+        }
         if *self.uxp_error_batch.lock().unwrap() == Some(request.batch_index) {
             return Err(Error::Host {
                 code: "uxp_batch_failed".to_string(),
@@ -928,6 +936,7 @@ fn runtime(callbacks: Arc<RecordingCallbacks>, sampler: ScriptedSampler) -> RunR
         sampler: Arc::new(sampler),
         mb_per_cut: 2.57,
         mb_per_cut_source: "placeholder-m1".to_string(),
+        uxp_retry_delay_ms: 0,
     }
 }
 
@@ -1102,6 +1111,40 @@ async fn uxp_path_timeout_stops_at_boundary_and_keeps_lock_check() {
     assert_eq!(state.uxp_cut_calls.len(), 2);
     assert!(state.cut_calls.is_empty());
     assert_eq!(state.lock_restore_calls.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn uxp_path_retries_intermittent_invalid_action_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.components = vec![BridgeComponent::Cep, BridgeComponent::Uxp];
+    host.uxp_fail_once.store(true, Ordering::SeqCst);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert_eq!(report.cut_path, CutPath::Uxp);
+    assert_eq!(report.uxp_batch_retries, 1);
+    assert_eq!(report.batches_applied, report.batches_total);
+    let verification = report.verification.as_ref().expect("verification");
+    assert!(verification.passed, "verification: {verification:?}");
+    let state = host.state.lock().unwrap();
+    assert!(state.cut_calls.is_empty());
+    assert_eq!(state.uxp_cut_calls.len(), report.batches_total as usize + 1);
+    // The failed attempt happened before any transaction; the retried
+    // request carries the same batch index and expected track count.
+    assert_eq!(
+        state.uxp_cut_calls[0].batch_index,
+        state.uxp_cut_calls[1].batch_index
+    );
+    assert_eq!(
+        state.uxp_cut_calls[0].expected_before,
+        state.uxp_cut_calls[1].expected_before
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

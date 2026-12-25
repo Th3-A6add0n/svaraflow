@@ -524,6 +524,18 @@ async function handleRestoreBatch(payload) {
 
 async function handleUxpCutBatch(payload) {
   const started = performance.now();
+  try {
+    return await runUxpCutBatchAttempt(payload, started);
+  } catch (error) {
+    const message = String((error && error.message) || error);
+    if (/no longer valid/i.test(message)) {
+      throw errorCodeError("item_handle_invalid", message);
+    }
+    throw error;
+  }
+}
+
+async function runUxpCutBatchAttempt(payload, started) {
   const project = await ppro.Project.getActiveProject();
   if (!project) throw errorCodeError("no_project", "no active project");
   const sequenceId = String(payload.sequenceId || "");
@@ -545,14 +557,12 @@ async function handleUxpCutBatch(payload) {
   if (!track) {
     throw errorCodeError("track_missing", "track " + kind + " " + index + " is missing");
   }
-  const items = (await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
-  const rows = [];
+  let items = (await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+  const starts = [];
+  const ends = phase === "removeOriginals" ? [] : null;
   for (const item of items) {
-    rows.push({
-      item,
-      start: ticksOf(await item.getStartTime()),
-      end: ticksOf(await item.getEndTime())
-    });
+    starts.push(item ? ticksOf(await item.getStartTime()) : "");
+    if (ends) ends.push(item ? ticksOf(await item.getEndTime()) : "");
   }
   for (const expected of payload.expectedBefore || []) {
     const ref = (expected && expected.track) || {};
@@ -587,53 +597,124 @@ async function handleUxpCutBatch(payload) {
   if (phaseItems.length > 100) {
     throw errorCodeError("too_many_actions", "UXP cut batch has " + phaseItems.length + " actions (limit 100)");
   }
-  const findStart = (ticks) => rows.find((row) => sameTicks(row.start, ticks)) || null;
-  const findSpan = (start, end) =>
-    rows.find((row) => sameTicks(row.start, start) && sameTicks(row.end, end)) || null;
-  const prepared = [];
-  for (const item of phaseItems) {
+  if (
+    phase !== "clone" &&
+    phase !== "removeOriginals" &&
+    phase !== "setEnd" &&
+    phase !== "setOut" &&
+    phase !== "setIn" &&
+    phase !== "move"
+  ) {
+    throw errorCodeError("unknown_phase", "unknown UXP cut phase " + phase);
+  }
+  const targetField =
+    phase === "clone"
+      ? "sourceStart"
+      : phase === "removeOriginals"
+        ? "start"
+        : "clipStart";
+  const targets = phaseItems.map((item) => ({
+    start: String(item[targetField]),
+    end: phase === "removeOriginals" ? String(item.end) : null,
+    index: -1
+  }));
+  let remaining = targets.length;
+  for (let itemIndex = 0; itemIndex < starts.length && remaining > 0; itemIndex += 1) {
+    if (!starts[itemIndex]) continue;
+    for (let t = 0; t < targets.length; t += 1) {
+      if (targets[t].index !== -1) continue;
+      if (!sameTicks(starts[itemIndex], targets[t].start)) continue;
+      if (phase === "removeOriginals" && !sameTicks(ends[itemIndex], targets[t].end)) continue;
+      targets[t].index = itemIndex;
+      remaining -= 1;
+    }
+  }
+  const missingTarget = targets.findIndex((target) => target.index === -1);
+  if (missingTarget !== -1) {
+    const item = phaseItems[missingTarget];
     if (phase === "clone") {
-      const row = findStart(item.sourceStart);
-      if (!row) throw errorCodeError("source_missing", "source clip missing at " + item.sourceStart);
-      prepared.push({
+      throw errorCodeError("source_missing", "source clip missing at " + item.sourceStart);
+    }
+    if (phase === "removeOriginals") {
+      throw errorCodeError(
+        "remove_piece_missing",
+        "original clip missing [" + item.start + ", " + item.end + ")"
+      );
+    }
+    throw errorCodeError("trim_item_missing", "item missing before " + phase + " at " + item.clipStart);
+  }
+  const itemCount = items.length;
+  items = null;
+  const freshItems = (await track.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+  if (freshItems.length !== itemCount) {
+    throw errorCodeError(
+      "state_mismatch",
+      "track item count changed while preparing " + phase + ": " + itemCount + " -> " + freshItems.length
+    );
+  }
+  const prepared = phaseItems.map((item, position) => {
+    const target = targets[position];
+    const freshItem = freshItems[target.index];
+    if (!freshItem) {
+      throw errorCodeError(
+        "item_handle_invalid",
+        "item missing for " + phase + " index " + target.index + " at " + target.start +
+          " (freshLen " + freshItems.length + ", valueType " + typeof freshItem + ")"
+      );
+    }
+    const row = { item: freshItem, start: target.start };
+    if (phase === "clone") {
+      return {
         kind: "clone",
         row,
         deltaTicks: subtractTicks(item.scratchStart, item.sourceStart)
-      });
-    } else if (phase === "removeOriginals") {
-      const row = findSpan(item.start, item.end);
-      if (!row) {
-        throw errorCodeError(
-          "remove_piece_missing",
-          "original clip missing [" + item.start + ", " + item.end + ")"
-        );
-      }
-      prepared.push({ kind: "removeOriginals", row });
-    } else if (phase === "setEnd") {
-      const row = findStart(item.clipStart);
-      if (!row) throw errorCodeError("trim_item_missing", "item missing before setEnd at " + item.clipStart);
-      prepared.push({ kind: "setEnd", row, end: String(item.end) });
-    } else if (phase === "setOut") {
-      const row = findStart(item.clipStart);
-      if (!row) throw errorCodeError("trim_item_missing", "item missing before setOut at " + item.clipStart);
-      prepared.push({ kind: "setOut", row, outPoint: String(item.outPoint) });
-    } else if (phase === "setIn") {
-      const row = findStart(item.clipStart);
-      if (!row) throw errorCodeError("trim_item_missing", "item missing before setIn at " + item.clipStart);
-      prepared.push({ kind: "setIn", row, inPoint: String(item.inPoint) });
-    } else if (phase === "move") {
-      const row = findStart(item.clipStart);
-      if (!row) throw errorCodeError("move_item_missing", "item missing before move at " + item.clipStart);
-      prepared.push({ kind: "move", row, delta: String(item.delta) });
-    } else {
-      throw errorCodeError("unknown_phase", "unknown UXP cut phase " + phase);
+      };
     }
-  }
+    if (phase === "removeOriginals") {
+      return { kind: "removeOriginals", row };
+    }
+    if (phase === "setEnd") {
+      return { kind: "setEnd", row, end: String(item.end) };
+    }
+    if (phase === "setOut") {
+      return { kind: "setOut", row, outPoint: String(item.outPoint) };
+    }
+    if (phase === "setIn") {
+      return { kind: "setIn", row, inPoint: String(item.inPoint) };
+    }
+    return { kind: "move", row, delta: String(item.delta) };
+  });
   const editor = ppro.SequenceEditor.getEditor(sequence);
   if (!editor) throw errorCodeError("editor_missing", "sequence editor is unavailable");
   const media =
     kind === "video" ? ppro.Constants.MediaType.VIDEO : ppro.Constants.MediaType.AUDIO;
-  let ok = true;
+  const buildAction = (entry) => {
+    if (entry.kind === "clone") {
+      return editor.createCloneTrackItemAction(
+        entry.row.item,
+        tick(entry.deltaTicks),
+        kind === "video" ? 0 : -1,
+        kind === "audio" ? 0 : -1,
+        true,
+        false
+      );
+    }
+    if (entry.kind === "removeOriginals") {
+      return editor.createRemoveItemsAction(entry.selection, false, media, false);
+    }
+    if (entry.kind === "setEnd") {
+      return entry.row.item.createSetEndAction(tick(entry.end));
+    }
+    if (entry.kind === "setOut") {
+      return entry.row.item.createSetOutPointAction(tick(entry.outPoint));
+    }
+    if (entry.kind === "setIn") {
+      return entry.row.item.createSetInPointAction(tick(entry.inPoint));
+    }
+    return entry.row.item.createMoveAction(tick(entry.delta));
+  };
+  let ok = false;
+  let constructionError = null;
   project.lockedAccess(() => {
     for (const entry of prepared) {
       if (entry.kind === "removeOriginals") {
@@ -643,38 +724,53 @@ async function handleUxpCutBatch(payload) {
           selection = candidate;
         });
         if (!selection) {
-          throw errorCodeError("selection_failed", "could not select original clip for removal");
+          constructionError = errorCodeError(
+            "selection_failed",
+            "could not select original clip for removal"
+          );
+          return;
         }
         entry.selection = selection;
       }
     }
+    // Construct every action before adding any of them to the compound: a
+    // failed constructor leaves the timeline untouched so the host can retry
+    // the whole batch after Premiere's intermittent script-object failure.
     ok = project.executeTransaction((compound) => {
-      for (const entry of prepared) {
-        if (entry.kind === "clone") {
-          compound.addAction(
-            editor.createCloneTrackItemAction(
-              entry.row.item,
-              tick(entry.deltaTicks),
-              kind === "video" ? 0 : -1,
-              kind === "audio" ? 0 : -1,
-              true,
-              false
-            )
-          );
-        } else if (entry.kind === "removeOriginals") {
-          compound.addAction(editor.createRemoveItemsAction(entry.selection, false, media, false));
-        } else if (entry.kind === "setEnd") {
-          compound.addAction(entry.row.item.createSetEndAction(tick(entry.end)));
-        } else if (entry.kind === "setOut") {
-          compound.addAction(entry.row.item.createSetOutPointAction(tick(entry.outPoint)));
-        } else if (entry.kind === "setIn") {
-          compound.addAction(entry.row.item.createSetInPointAction(tick(entry.inPoint)));
-        } else if (entry.kind === "move") {
-          compound.addAction(entry.row.item.createMoveAction(tick(entry.delta)));
+      const actions = [];
+      for (let actionIndex = 0; actionIndex < prepared.length; actionIndex += 1) {
+        const entry = prepared[actionIndex];
+        let action = null;
+        let lastMessage = "";
+        for (let tryIndex = 1; tryIndex <= 4 && !action; tryIndex += 1) {
+          try {
+            action = buildAction(entry);
+          } catch (error) {
+            lastMessage = String((error && error.message) || error);
+          }
         }
+        if (!action) {
+          constructionError = errorCodeError(
+            /no longer valid|invalid parameter|illegal parameter/i.test(lastMessage)
+              ? "item_handle_invalid"
+              : "cut_action_failed",
+            "UXP cut " + phase + " on " + kind + " " + index + " action " + actionIndex +
+              " at " + entry.row.start +
+              (entry.deltaTicks !== undefined ? " (delta " + entry.deltaTicks + ")" : "") +
+              ": " + lastMessage
+          );
+          return;
+        }
+        actions.push(action);
+      }
+      for (const action of actions) {
+        compound.addAction(action);
       }
     }, "SvaraFlow UXP cut " + phase);
   });
+  if (constructionError) {
+    throw constructionError;
+  }
   if (!ok) {
     throw errorCodeError("cut_transaction_failed", "UXP cut transaction returned false for " + phase);
   }

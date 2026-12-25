@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -136,6 +136,9 @@ pub struct RunRuntime {
     pub mb_per_cut: f64,
     /// Source label of the factor.
     pub mb_per_cut_source: String,
+    /// Delay before retrying a UXP batch after the host's intermittent
+    /// invalid-action-handle error (milliseconds).
+    pub uxp_retry_delay_ms: u64,
 }
 
 impl RunRuntime {
@@ -147,6 +150,7 @@ impl RunRuntime {
             sampler: Arc::new(SysInfoSampler::new()),
             mb_per_cut: MB_PER_CUT_MEASURED,
             mb_per_cut_source: "measured-m5".to_string(),
+            uxp_retry_delay_ms: 5_000,
         }
     }
 }
@@ -243,6 +247,10 @@ pub struct RunReport {
     pub batches_total: u32,
     /// Batches applied successfully.
     pub batches_applied: u32,
+    /// Retry attempts made after the host's intermittent UXP action-handle
+    /// error (`item_handle_invalid`).
+    #[serde(default)]
+    pub uxp_batch_retries: u32,
     /// Results of applied cut batches.
     pub batch_reports: Vec<crate::protocol::BatchReport>,
     /// Transition step report when it ran.
@@ -439,6 +447,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         operations: 0,
         batches_total: 0,
         batches_applied: 0,
+        uxp_batch_retries: 0,
         batch_reports: Vec::new(),
         transitions_report: None,
         markers_report: None,
@@ -905,26 +914,53 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 transaction: batch.transaction.clone(),
             };
             cut_attempted = true;
-            match host.uxp_cut_batch(&request).await {
-                Ok(batch_report)
-                    if batch_report.applied == batch.action_count as u64
-                        && batch_report.batch_index == batch.index =>
-                {
-                    Ok(batch_report)
+            let mut outcome = Err(Error::Host {
+                code: "uxp_retry_exhausted".to_string(),
+                message: "UXP cut batch did not complete".to_string(),
+            });
+            for attempt in 1..=6_u32 {
+                match host.uxp_cut_batch(&request).await {
+                    Ok(batch_report) => {
+                        if batch_report.applied == batch.action_count as u64
+                            && batch_report.batch_index == batch.index
+                        {
+                            outcome = Ok(batch_report);
+                        } else {
+                            outcome = Err(Error::Host {
+                                code: "batch_action_mismatch".to_string(),
+                                message: format!(
+                                    "UXP batch {} applied {} actions (index {}), expected {} actions (index {})",
+                                    batch.index,
+                                    batch_report.applied,
+                                    batch_report.batch_index,
+                                    batch.action_count,
+                                    batch.index
+                                ),
+                            });
+                        }
+                        break;
+                    }
+                    Err(error) => {
+                        let retry = attempt < 6
+                            && matches!(&error, Error::Host { code, .. } if code == "item_handle_invalid");
+                        if retry {
+                            // Premiere 26.5.2 intermittently throws
+                            // "script object is no longer valid" from native
+                            // action constructors under load. The UXP plugin
+                            // constructs every action before adding any, so a
+                            // failed request leaves the timeline untouched and
+                            // a fresh request after a short settle succeeds.
+                            report.uxp_batch_retries += 1;
+                            tokio::time::sleep(Duration::from_millis(runtime.uxp_retry_delay_ms))
+                                .await;
+                            continue;
+                        }
+                        outcome = Err(error);
+                        break;
+                    }
                 }
-                Ok(batch_report) => Err(Error::Host {
-                    code: "batch_action_mismatch".to_string(),
-                    message: format!(
-                        "UXP batch {} applied {} actions (index {}), expected {} actions (index {})",
-                        batch.index,
-                        batch_report.applied,
-                        batch_report.batch_index,
-                        batch.action_count,
-                        batch.index
-                    ),
-                }),
-                Err(error) => Err(error),
             }
+            outcome
         } else {
             let batch = &plan.batches[index];
             let cut_request = CutBatchRequest {

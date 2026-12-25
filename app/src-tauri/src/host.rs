@@ -560,6 +560,7 @@ pub async fn silence_run(
             operations: 0,
             batches_total: 0,
             batches_applied: 0,
+            uxp_batch_retries: 0,
             batch_reports: Vec::new(),
             transitions_report: None,
             markers_report: None,
@@ -595,6 +596,7 @@ pub async fn silence_run(
         sampler: Arc::new(core_host::SysInfoSampler::new()),
         mb_per_cut: core_host::MB_PER_CUT_MEASURED,
         mb_per_cut_source: "measured-m5".to_string(),
+        uxp_retry_delay_ms: 5_000,
     };
     let run_request = core_host::RunRequest {
         scope: request.scope,

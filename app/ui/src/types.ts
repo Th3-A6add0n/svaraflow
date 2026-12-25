@@ -406,6 +406,7 @@ export interface RunReport {
   operations: number;
   batchesTotal: number;
   batchesApplied: number;
+  uxpBatchRetries?: number;
   batchReports: unknown[];
   transitionsReport?: unknown;
   markersReport?: unknown;
