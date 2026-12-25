@@ -7,7 +7,8 @@
 //! with the expected track state before each batch, the expected clip list
 //! and a verifier for the host read-back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use serde::{Deserialize, Serialize};
 
@@ -548,71 +549,188 @@ fn uxp_transaction_track(transaction: &UxpCutTransaction) -> TrackRef {
     }
 }
 
-fn apply_uxp_sim_transaction(
-    clips: &mut BTreeMap<u64, UxpSimClip>,
-    transaction: &UxpCutTransaction,
-) {
-    match transaction {
-        UxpCutTransaction::Clone { items, .. } => {
-            let mut added = Vec::with_capacity(items.len());
-            for item in items {
-                if let Some(source) = clips.get(&item.source_start.0).copied() {
-                    let length = source.end.saturating_sub(source.start);
-                    let mut clone = source;
-                    clone.start = item.scratch_start.0;
-                    clone.end = item.scratch_start.0.saturating_add(length);
-                    added.push(clone);
+#[derive(Default)]
+struct U64Hasher(u64);
+
+impl Hasher for U64Hasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+        for byte in bytes {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = hash;
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        let mut mixed = value.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed ^= mixed >> 32;
+        self.0 = mixed;
+    }
+}
+
+type SimMap = HashMap<u64, UxpSimClip, BuildHasherDefault<U64Hasher>>;
+
+#[derive(Default)]
+struct UxpSimState {
+    clips: SimMap,
+    first_start: Option<u64>,
+    last_end: Option<u64>,
+}
+
+impl UxpSimState {
+    fn from_clips(clips: &[ClipInfo]) -> Self {
+        let mut state = Self::default();
+        for clip in clips {
+            let row = UxpSimClip {
+                start: clip.start.0,
+                end: clip.end.0,
+                in_point: clip.in_point.0,
+                out_point: clip.out_point.0,
+            };
+            state.clips.insert(row.start, row);
+            state.first_start = Some(match state.first_start {
+                Some(current) => current.min(row.start),
+                None => row.start,
+            });
+            state.last_end = Some(match state.last_end {
+                Some(current) => current.max(row.end),
+                None => row.end,
+            });
+        }
+        state
+    }
+
+    fn recompute_span(&mut self) {
+        self.first_start = self.clips.keys().min().copied();
+        self.last_end = self.clips.values().map(|clip| clip.end).max();
+    }
+
+    fn note_removed(
+        &mut self,
+        old_start: u64,
+        old_end: u64,
+        first_changed: &mut bool,
+        last_changed: &mut bool,
+    ) {
+        if self.first_start == Some(old_start) {
+            *first_changed = true;
+        }
+        if self.last_end == Some(old_end) {
+            *last_changed = true;
+        }
+    }
+
+    fn apply(&mut self, transaction: &UxpCutTransaction) {
+        let mut first_changed = false;
+        let mut last_changed = false;
+        match transaction {
+            UxpCutTransaction::Clone { items, .. } => {
+                for item in items {
+                    if let Some(source) = self.clips.get(&item.source_start.0).copied() {
+                        let length = source.end.saturating_sub(source.start);
+                        let mut clone = source;
+                        clone.start = item.scratch_start.0;
+                        clone.end = item.scratch_start.0.saturating_add(length);
+                        self.first_start = Some(match self.first_start {
+                            Some(current) => current.min(clone.start),
+                            None => clone.start,
+                        });
+                        self.last_end = Some(match self.last_end {
+                            Some(current) => current.max(clone.end),
+                            None => clone.end,
+                        });
+                        self.clips.insert(clone.start, clone);
+                    }
                 }
             }
-            for clone in added {
-                clips.insert(clone.start, clone);
+            UxpCutTransaction::RemoveOriginals { items, .. } => {
+                for item in items {
+                    if self
+                        .clips
+                        .get(&item.start.0)
+                        .is_some_and(|clip| clip.end == item.end.0)
+                    {
+                        if let Some(removed) = self.clips.remove(&item.start.0) {
+                            self.note_removed(
+                                removed.start,
+                                removed.end,
+                                &mut first_changed,
+                                &mut last_changed,
+                            );
+                        }
+                    }
+                }
+            }
+            UxpCutTransaction::SetEnd { items, .. } => {
+                for item in items {
+                    if let Some(clip) = self.clips.get_mut(&item.clip_start.0) {
+                        let old_end = clip.end;
+                        clip.end = item.end.0;
+                        if self.last_end == Some(old_end) && clip.end < old_end {
+                            last_changed = true;
+                        }
+                    }
+                }
+            }
+            UxpCutTransaction::SetOut { items, .. } => {
+                for item in items {
+                    if let Some(clip) = self.clips.get_mut(&item.clip_start.0) {
+                        let old_end = clip.end;
+                        clip.out_point = item.out_point.0;
+                        let length = clip.out_point.saturating_sub(clip.in_point);
+                        clip.end = clip.start.saturating_add(length);
+                        if self.last_end == Some(old_end) && clip.end < old_end {
+                            last_changed = true;
+                        }
+                    }
+                }
+            }
+            UxpCutTransaction::SetIn { items, .. } => {
+                for item in items {
+                    if let Some(mut clip) = self.clips.remove(&item.clip_start.0) {
+                        let old_start = clip.start;
+                        let delta = item.in_point.0 as i128 - clip.in_point as i128;
+                        clip.start = (clip.start as i128 + delta).max(0) as u64;
+                        clip.in_point = item.in_point.0;
+                        if self.first_start == Some(old_start)
+                            || self.first_start.is_some_and(|first| clip.start < first)
+                        {
+                            first_changed = true;
+                        }
+                        self.clips.insert(clip.start, clip);
+                    }
+                }
+            }
+            UxpCutTransaction::Move { items, .. } => {
+                for item in items {
+                    if let Some(mut clip) = self.clips.remove(&item.clip_start.0) {
+                        let old_start = clip.start;
+                        let old_end = clip.end;
+                        let delta = item.delta as i128;
+                        clip.start = (clip.start as i128 + delta).max(0) as u64;
+                        clip.end = (clip.end as i128 + delta).max(0) as u64;
+                        if self.first_start == Some(old_start)
+                            || self.first_start.is_some_and(|first| clip.start < first)
+                        {
+                            first_changed = true;
+                        }
+                        if self.last_end == Some(old_end)
+                            || self.last_end.is_some_and(|last| clip.end > last)
+                        {
+                            last_changed = true;
+                        }
+                        self.clips.insert(clip.start, clip);
+                    }
+                }
             }
         }
-        UxpCutTransaction::RemoveOriginals { items, .. } => {
-            for item in items {
-                if clips
-                    .get(&item.start.0)
-                    .is_some_and(|clip| clip.end == item.end.0)
-                {
-                    clips.remove(&item.start.0);
-                }
-            }
-        }
-        UxpCutTransaction::SetEnd { items, .. } => {
-            for item in items {
-                if let Some(clip) = clips.get_mut(&item.clip_start.0) {
-                    clip.end = item.end.0;
-                }
-            }
-        }
-        UxpCutTransaction::SetOut { items, .. } => {
-            for item in items {
-                if let Some(clip) = clips.get_mut(&item.clip_start.0) {
-                    clip.out_point = item.out_point.0;
-                    let length = clip.out_point.saturating_sub(clip.in_point);
-                    clip.end = clip.start.saturating_add(length);
-                }
-            }
-        }
-        UxpCutTransaction::SetIn { items, .. } => {
-            for item in items {
-                if let Some(mut clip) = clips.remove(&item.clip_start.0) {
-                    let delta = item.in_point.0 as i128 - clip.in_point as i128;
-                    clip.start = (clip.start as i128 + delta).max(0) as u64;
-                    clip.in_point = item.in_point.0;
-                    clips.insert(clip.start, clip);
-                }
-            }
-        }
-        UxpCutTransaction::Move { items, .. } => {
-            for item in items {
-                if let Some(mut clip) = clips.remove(&item.clip_start.0) {
-                    let delta = item.delta as i128;
-                    clip.start = (clip.start as i128 + delta).max(0) as u64;
-                    clip.end = (clip.end as i128 + delta).max(0) as u64;
-                    clips.insert(clip.start, clip);
-                }
-            }
+        if first_changed || last_changed {
+            self.recompute_span();
         }
     }
 }
@@ -621,33 +739,17 @@ fn fill_uxp_expectations(
     batches: &mut [UxpPlanBatch],
     clips_by_track: &BTreeMap<(u8, u32), Vec<ClipInfo>>,
 ) {
-    let mut sims: BTreeMap<(u8, u32), BTreeMap<u64, UxpSimClip>> = clips_by_track
+    let mut sims: BTreeMap<(u8, u32), UxpSimState> = clips_by_track
         .iter()
-        .map(|(key, clips)| {
-            let rows = clips
-                .iter()
-                .map(|clip| {
-                    (
-                        clip.start.0,
-                        UxpSimClip {
-                            start: clip.start.0,
-                            end: clip.end.0,
-                            in_point: clip.in_point.0,
-                            out_point: clip.out_point.0,
-                        },
-                    )
-                })
-                .collect();
-            (*key, rows)
-        })
+        .map(|(key, clips)| (*key, UxpSimState::from_clips(clips)))
         .collect();
     for batch in batches.iter_mut() {
         let track = uxp_transaction_track(&batch.transaction);
         let key = track_order(track);
-        let clips = sims.entry(key).or_default();
-        let count = clips.len() as u32;
-        let first_start = clips.keys().next().copied().map(Tick);
-        let last_end = clips.values().map(|clip| clip.end).max().map(Tick);
+        let sim = sims.entry(key).or_default();
+        let count = sim.clips.len() as u32;
+        let first_start = sim.first_start.map(Tick);
+        let last_end = sim.last_end.map(Tick);
         for expectation in batch.expected_before.iter_mut() {
             if expectation.track == track {
                 expectation.clip_count = count;
@@ -655,7 +757,7 @@ fn fill_uxp_expectations(
                 expectation.last_end = last_end;
             }
         }
-        apply_uxp_sim_transaction(clips, &batch.transaction);
+        sim.apply(&batch.transaction);
     }
 }
 
