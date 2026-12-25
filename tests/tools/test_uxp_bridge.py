@@ -31,6 +31,7 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn('errorCodeError("item_handle_invalid", message)', source)
         self.assertNotIn("freshItems", source)
         self.assertIn("const matchedItem = items[target.index];", source)
+        self.assertIn("Re-fetching by index after", source)
 
 
 if __name__ == "__main__":
