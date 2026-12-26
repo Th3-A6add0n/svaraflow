@@ -264,14 +264,38 @@ pub(crate) fn mix_cached(
     Ok(mixed)
 }
 
+/// Product silence analysis: the AI threshold from the verified Silero v6
+/// speech detector when auto is on and the model is installed, otherwise the
+/// energy auto-dB threshold.
+pub(crate) fn analyze_with_vad_pcm(
+    models_dir: &Path,
+    pcm: &[f32],
+    settings: &core_audio::SilenceSettings,
+) -> Result<core_audio::SilenceResult, AppError> {
+    if settings.auto {
+        if let Some(vad_path) = crate::models::vad_model_path(models_dir) {
+            if let Ok(detector) =
+                core_audio::SileroVad::new(&vad_path, core_audio::VadSettings::default())
+            {
+                if let Ok(speech) = detector.speech(pcm) {
+                    return core_audio::analyze_with_vad(pcm, settings, &speech)
+                        .map_err(audio_error);
+                }
+            }
+        }
+    }
+    core_audio::analyze(pcm, settings).map_err(audio_error)
+}
+
 /// Waveform transform used by `waveform_map`; state-free so tests call the
 /// same code as the command.
 pub(crate) fn waveform_map_from_pcm(pcm: &[f32], window_ms: u32) -> WaveformData {
     waveform_data(pcm, window_ms.clamp(5, 200))
 }
 
-/// Silence transform used by `analyze_silence_map`; state-free so tests call
-/// the same code as the command.
+/// Silence transform used by `analyze_silence_map_cached`; state-free helper
+/// kept for the playback tests.
+#[cfg(test)]
 pub(crate) fn analyze_silence_map_from_pcm(
     pcm: &[f32],
     settings: &core_audio::SilenceSettings,
@@ -291,7 +315,8 @@ pub(crate) fn waveform_map_cached(
     Ok(waveform_map_from_pcm(&pcm, window_ms))
 }
 
-/// Command body for `analyze_silence_map`, including the shared cache path.
+/// Cached clip-map analysis used by the playback tests.
+#[cfg(test)]
 pub(crate) fn analyze_silence_map_cached(
     clips: &[core_audio::ClipSpec],
     range: core_audio::Range,
@@ -330,8 +355,10 @@ pub async fn analyze_silence_map(
 ) -> Result<core_audio::SilenceResult, AppError> {
     let pcm_cache = state.pcm_cache.clone();
     let mix_cache = state.mix_cache.clone();
+    let models_dir = state.models.models_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        analyze_silence_map_cached(&clips, range, &settings, &pcm_cache, &mix_cache)
+        let pcm = mix_cached(&clips, range, &pcm_cache, &mix_cache)?;
+        analyze_with_vad_pcm(&models_dir, &pcm, &settings)
     })
     .await
     .map_err(|error| AppError::new("worker_failed", error.to_string()))?
@@ -435,7 +462,7 @@ pub async fn analyze_silence_file(
         store_pcm(&state, &media, decoded.clone());
         decoded
     };
-    core_audio::analyze(&pcm, &settings).map_err(audio_error)
+    analyze_with_vad_pcm(&state.models.models_dir, &pcm, &settings)
 }
 
 /// Decode a media file and return waveform peaks and the dB frame series.

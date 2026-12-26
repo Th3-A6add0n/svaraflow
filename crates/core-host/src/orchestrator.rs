@@ -56,6 +56,10 @@ pub struct RunRequest {
     pub batch_range_limit: u32,
     /// Folder for temporary host-render WAV files.
     pub work_dir: PathBuf,
+    /// Path to the installed Silero v6 ONNX model. Product runs always set
+    /// this; legacy callers without it keep the energy-only analyzer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vad_model_path: Option<PathBuf>,
 }
 
 /// Cancellation flag checked between batches.
@@ -617,6 +621,12 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let mut first_result = true;
     let mut used_decode = false;
     let mut used_host_render = false;
+    let vad = match request.vad_model_path.as_ref() {
+        Some(path) if request.settings.auto => {
+            core_audio::SileroVad::new(path, core_audio::VadSettings::default()).ok()
+        }
+        _ => None,
+    };
     let ranges_count = selection.ranges.len().max(1);
     for (range_index, range) in selection.ranges.iter().enumerate() {
         if runtime.cancel.is_cancelled() {
@@ -724,11 +734,23 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 decoded
             }
         };
-        let analysis =
+        let analysis = if let Some(detector) = vad.as_ref() {
+            let speech = detector.speech(&pcm).map_err(|error| Error::Host {
+                code: "vad_failed".to_string(),
+                message: error.to_string(),
+            })?;
+            core_audio::analyze_with_vad(&pcm, &request.settings, &speech).map_err(|error| {
+                Error::Host {
+                    code: "silence_analysis".to_string(),
+                    message: error.to_string(),
+                }
+            })?
+        } else {
             core_audio::analyze(&pcm, &request.settings).map_err(|error| Error::Host {
                 code: "silence_analysis".to_string(),
                 message: error.to_string(),
-            })?;
+            })?
+        };
         if first_result {
             detected_db = analysis.detected_db;
             first_result = false;

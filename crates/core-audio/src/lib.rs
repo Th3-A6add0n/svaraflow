@@ -28,7 +28,8 @@ pub use error::{AudioError, Result};
 pub use mix::{mix, mix_with, ClipSpec, MixResult, Range};
 pub use resample::resample_mono;
 pub use silence::{
-    analyze, analyze_with_speech, SilenceMode, SilenceResult, SilenceSettings, SilenceTiming,
+    analyze, analyze_with_speech, analyze_with_vad, SilenceMode, SilenceResult, SilenceSettings,
+    SilenceTiming,
 };
 pub use waveform::{peak_windows, quiet_split, rms_db_frames, DbFrame, WindowPeak};
 

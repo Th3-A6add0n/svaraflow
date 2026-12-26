@@ -385,6 +385,18 @@ pub fn download_pack_files(
     Ok(())
 }
 
+/// Return the installed Silero v6 speech detector path when the pack is
+/// installed and verifies against its core-models manifest entry.
+///
+/// `None` means the model is missing or damaged; the caller then falls back to
+/// the energy auto-dB threshold.
+pub fn vad_model_path(models_dir: &Path) -> Option<PathBuf> {
+    let catalog = catalog().ok()?;
+    let pack = catalog.find("silero-v6")?;
+    verify_pack_files(models_dir, pack).ok()?;
+    Some(target_path(models_dir, pack, 0))
+}
+
 /// Verify every file of a pack against its manifest size and hash.
 ///
 /// Errors are structured: `pack_missing` (absent file), `pack_size` (wrong
