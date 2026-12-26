@@ -94,7 +94,10 @@ fn core_silence_defaults_equal_the_default_preset() {
         .expect("silence bundle");
     let preset = bundle.default_preset().expect("default preset");
     let settings = SilenceSettings::default();
-    assert_eq!(settings.remove_longer_than_ms, preset.value.remove_longer_than_ms);
+    assert_eq!(
+        settings.remove_longer_than_ms,
+        preset.value.remove_longer_than_ms
+    );
     assert_eq!(
         settings.keep_talks_longer_than_ms,
         preset.value.keep_talks_longer_than_ms

@@ -160,7 +160,7 @@ fn auto_threshold_scales_with_the_noise_floor() {
 }
 
 #[test]
-fn vad_guided_threshold_ignores_digital_silence() {
+fn vad_threshold_uses_only_non_speech_frames() {
     let signal = concat(&[
         vec![0.0; 16 * 1_000],
         noise(-50.0, 1_000, 51),
@@ -174,8 +174,8 @@ fn vad_guided_threshold_ignores_digital_silence() {
     let floor = noise_floor(&signal[16 * 1_000..16 * 2_000]);
     assert!(!result.threshold_fallback);
     assert!(
-        result.detected_db > floor && result.detected_db < -20.0,
-        "threshold {} is not between noise {} and speech -20",
+        result.detected_db > floor + 6.0 && result.detected_db < -20.0,
+        "threshold {} is not above noise {} and below speech -20",
         result.detected_db,
         floor
     );
@@ -190,7 +190,7 @@ fn vad_guided_threshold_ignores_digital_silence() {
 }
 
 #[test]
-fn vad_guided_threshold_protects_word_edges_near_vad_speech() {
+fn vad_threshold_does_not_protect_word_edges() {
     let mut signal = noise(-50.0, 1_600, 61);
     for (start_ms, duration_ms) in [(200_u32, 60_u32), (750, 60), (900, 400)] {
         let burst = tone(-20.0, duration_ms);
@@ -199,38 +199,53 @@ fn vad_guided_threshold_protects_word_edges_near_vad_speech() {
             signal[offset + index] += *value;
         }
     }
-    // Only the main 900..1300 ms tone is declared as VAD speech. The burst at
-    // 750..810 ms lies within the keep-talk guard of that region and must not
-    // be swallowed; the far burst at 200..260 ms is not protected.
+    // Only the main 900..1300 ms tone is VAD speech. The 750..810 ms burst is
+    // a short energy run and must still be swallowed by the normal keep-talk
+    // rule: the AI sets the threshold only, it never protects word edges.
     let speech = 900 * 16..1_300 * 16;
-    let result = analyze_with_vad(&signal, &settings(300, 100, 0, 0), &[speech])
+    let result = analyze_with_vad(&signal, &settings(200, 300, 0, 0), &[speech])
         .expect("VAD-guided analysis");
     assert_eq!(
         result.keep,
         vec![Range {
-            start_ms: 750,
+            start_ms: 900,
             end_ms: 1_300
-        }],
-        "word-edge burst near VAD speech must stay, far short burst must be swallowed"
+        }]
     );
     assert_tiles(&result, 1_600);
+
+    // The cut is exactly the energy method with the detected threshold.
+    let manual = SilenceSettings {
+        auto: false,
+        threshold_db: result.detected_db,
+        ..settings(200, 300, 0, 0)
+    };
+    let reference = analyze(&signal, &manual).expect("manual analysis");
+    assert_eq!(result.keep, reference.keep);
+    assert_eq!(result.remove, reference.remove);
+    assert_eq!(result.saved_ms, reference.saved_ms);
 }
 
 #[test]
-fn vad_guided_noise_only_and_speech_only_use_the_safe_fallback() {
+fn vad_threshold_noise_only_removes_the_noise() {
     let noise_only = noise(-50.0, 2_000, 63);
     let result = analyze_with_vad(&noise_only, &settings(300, 100, 0, 0), &[])
         .expect("noise-only VAD-guided analysis");
-    assert!(result.threshold_fallback);
+    assert!(!result.threshold_fallback);
+    assert!(result.detected_db > noise_floor(&noise_only));
+    assert!(result.keep.is_empty());
     assert_eq!(
-        result.keep,
+        result.remove,
         vec![Range {
             start_ms: 0,
             end_ms: 2_000
         }]
     );
     assert_tiles(&result, 2_000);
+}
 
+#[test]
+fn vad_threshold_speech_only_falls_back_safely() {
     let speech_only = tone(-20.0, 2_000);
     let range = 0..speech_only.len();
     let result = analyze_with_vad(&speech_only, &settings(300, 100, 0, 0), &[range])
@@ -241,6 +256,63 @@ fn vad_guided_noise_only_and_speech_only_use_the_safe_fallback() {
         vec![Range {
             start_ms: 0,
             end_ms: 2_000
+        }]
+    );
+    assert!(result.remove.is_empty());
+    assert_tiles(&result, 2_000);
+}
+
+#[test]
+fn manual_threshold_ignores_vad_ranges() {
+    let signal = concat(&[noise(-50.0, 600, 71), tone(-20.0, 600)]);
+    let manual = SilenceSettings {
+        auto: false,
+        threshold_db: -45.0,
+        ..settings(200, 100, 0, 0)
+    };
+    let full = 0..signal.len();
+    let with_vad =
+        analyze_with_vad(&signal, &manual, std::slice::from_ref(&full)).expect("with ranges");
+    let without = analyze(&signal, &manual).expect("without ranges");
+    assert_eq!(with_vad, without);
+}
+
+#[test]
+fn energy_auto_threshold_excludes_digital_silence() {
+    let signal = concat(&[
+        vec![0.0; 16 * 1_000],
+        noise(-50.0, 1_000, 81),
+        tone(-20.0, 1_000),
+        vec![0.0; 16 * 1_000],
+    ]);
+    let result = analyze(&signal, &settings(300, 100, 0, 0)).expect("analyze");
+    assert!(!result.threshold_fallback);
+    let floor = noise_floor(&signal[16 * 1_000..16 * 2_000]);
+    assert!(
+        result.detected_db > floor && result.detected_db < -20.0,
+        "threshold {} must stay between noise {floor} and speech -20",
+        result.detected_db
+    );
+    assert_eq!(
+        result.keep,
+        vec![Range {
+            start_ms: 2_000,
+            end_ms: 3_000
+        }]
+    );
+    assert_tiles(&result, 4_000);
+
+    // Speech plus digital zeros only: the histogram has one non-digital class,
+    // so the safe fallback keeps speech and lets the zeros be removed.
+    let mixed = concat(&[tone(-20.0, 1_000), vec![0.0; 16 * 1_000]]);
+    let result = analyze(&mixed, &settings(300, 100, 0, 0)).expect("analyze");
+    assert!(result.threshold_fallback);
+    assert!(result.detected_db > MIN_DB && result.detected_db <= MIN_DB + 1.0);
+    assert_eq!(
+        result.keep,
+        vec![Range {
+            start_ms: 0,
+            end_ms: 1_000
         }]
     );
     assert_tiles(&result, 2_000);

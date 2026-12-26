@@ -109,14 +109,14 @@ const MAX_OFFSET_FRACTION: f32 = 0.4;
 /// Safe fallback: classify only digital silence as quiet.
 const FALLBACK_THRESHOLD_DB: f32 = MIN_DB + 1.0;
 /// Frames at or below this level count as digital silence and are excluded
-/// from the VAD-guided noise and speech levels.
+/// from both automatic threshold estimates (exact zero and below -90 dBFS).
 const DIGITAL_SILENCE_DB: f32 = -90.0;
-/// Fraction of the noise-to-VAD-speech gap placed above the VAD non-speech
-/// noise floor, plus a 1 dB guard, keeping the threshold strictly between the
-/// two classes.
-const VAD_THRESHOLD_GAP_FRACTION: f32 = 0.5;
-/// Guard above the class midpoint used by the VAD-guided threshold.
-const VAD_MIDPOINT_GUARD_DB: f32 = 1.0;
+/// Gate above the measured non-speech noise floor used by the AI threshold.
+/// The floor is the lower quartile of the non-speech frames, which is robust
+/// to the occasional loud non-speech frame the detector misses.
+const VAD_THRESHOLD_OFFSET_DB: f32 = 16.0;
+/// Lower-quartile fraction used for the non-speech noise floor.
+const VAD_NOISE_QUARTILE: f64 = 0.25;
 
 fn samples_to_ms_floor(samples: usize) -> u64 {
     samples as u64 / (u64::from(TARGET_SAMPLE_RATE) / 1000)
@@ -141,13 +141,23 @@ fn push_interval(intervals: &mut Vec<Range>, start_ms: u64, end_ms: u64) {
 
 /// Estimate a threshold from the frame energy histogram.
 ///
-/// The frames are split into two classes with Otsu's method over 1 dB bins.
-/// The lower class mean is the noise floor; a small offset above it (up to 40%
-/// of the gap to the speech mean) is the threshold. A histogram without two
+/// Digital-silence frames (at or below [`DIGITAL_SILENCE_DB`]) are excluded
+/// first so exact zero gaps can never form the lower class. The remaining
+/// frames are split into two classes with Otsu's method over 1 dB bins. The
+/// lower class mean is the noise floor; a small offset above it (up to 40% of
+/// the gap to the speech mean) is the threshold. A histogram without two
 /// distinct energy classes falls back to [`FALLBACK_THRESHOLD_DB`] and reports
 /// `true` so the caller knows the result is conservative.
 fn automatic_threshold(frames: &[f32]) -> (f32, bool) {
-    let (min_db, max_db) = frames
+    let usable: Vec<f32> = frames
+        .iter()
+        .copied()
+        .filter(|db| db.is_finite() && *db > DIGITAL_SILENCE_DB)
+        .collect();
+    if usable.is_empty() {
+        return (FALLBACK_THRESHOLD_DB, true);
+    }
+    let (min_db, max_db) = usable
         .iter()
         .fold((f32::INFINITY, f32::NEG_INFINITY), |acc, db| {
             (acc.0.min(*db), acc.1.max(*db))
@@ -163,12 +173,12 @@ fn automatic_threshold(frames: &[f32]) -> (f32, bool) {
     }
     let bin_count = (max_bin - min_bin + 1) as usize;
     let mut histogram = vec![0_u64; bin_count];
-    for db in frames {
+    for db in &usable {
         let index = (db.floor() as i32 - min_bin).clamp(0, bin_count as i32 - 1) as usize;
         histogram[index] += 1;
     }
 
-    let total: u64 = frames.len() as u64;
+    let total: u64 = usable.len() as u64;
     let weighted_sum: f64 = histogram
         .iter()
         .enumerate()
@@ -313,24 +323,53 @@ pub fn analyze(pcm: &[f32], settings: &SilenceSettings) -> Result<SilenceResult>
             "manual silence threshold is not finite".to_string(),
         ));
     }
+    let energy = if pcm.is_empty() {
+        Vec::new()
+    } else {
+        rms_db_frames(pcm, TARGET_SAMPLE_RATE)
+    };
+    let (threshold, threshold_fallback) = if settings.auto {
+        if energy.is_empty() {
+            (FALLBACK_THRESHOLD_DB, true)
+        } else {
+            let dbs: Vec<f32> = energy.iter().map(|frame| frame.db).collect();
+            automatic_threshold(&dbs)
+        }
+    } else {
+        (settings.threshold_db, false)
+    };
+    Ok(analyze_energy_with_threshold(
+        pcm.len(),
+        settings,
+        &energy,
+        threshold,
+        threshold_fallback,
+    ))
+}
 
-    let duration_ms = samples_to_ms_ceil(pcm.len());
-    if pcm.is_empty() {
-        return Ok(SilenceResult {
+/// The energy cut of 03_ARCHITECTURE section 5 with a given threshold.
+///
+/// The speech decision uses only the frame energy, the keep-talks cleanup,
+/// margins and removal length; a caller-supplied threshold (manual or AI)
+/// cannot change any other rule.
+fn analyze_energy_with_threshold(
+    sample_len: usize,
+    settings: &SilenceSettings,
+    energy: &[crate::waveform::DbFrame],
+    threshold: f32,
+    threshold_fallback: bool,
+) -> SilenceResult {
+    let duration_ms = samples_to_ms_ceil(sample_len);
+    if energy.is_empty() {
+        return SilenceResult {
             keep: Vec::new(),
             remove: Vec::new(),
             saved_ms: 0,
-            detected_db: if settings.auto {
-                FALLBACK_THRESHOLD_DB
-            } else {
-                settings.threshold_db
-            },
-            threshold_fallback: settings.auto,
+            detected_db: threshold,
+            threshold_fallback,
             mode: SilenceMode::Remove,
-        });
+        };
     }
-
-    let energy = rms_db_frames(pcm, TARGET_SAMPLE_RATE);
     let frame_times: Vec<(u64, u64)> = energy
         .iter()
         .map(|frame| {
@@ -341,15 +380,7 @@ pub fn analyze(pcm: &[f32], settings: &SilenceSettings) -> Result<SilenceResult>
         })
         .collect();
 
-    let (threshold, threshold_fallback) = if settings.auto {
-        let dbs: Vec<f32> = energy.iter().map(|frame| frame.db).collect();
-        automatic_threshold(&dbs)
-    } else {
-        (settings.threshold_db, false)
-    };
-
     let mut quiet: Vec<bool> = energy.iter().map(|frame| frame.db < threshold).collect();
-
     let speech_flags: Vec<bool> = quiet.iter().map(|quiet| !quiet).collect();
     // Speech runs shorter than keep_talks_longer_than_ms become quiet.
     for run in build_runs(&speech_flags, &frame_times)
@@ -376,41 +407,32 @@ pub fn analyze(pcm: &[f32], settings: &SilenceSettings) -> Result<SilenceResult>
         })
         .collect();
 
-    Ok(finish_result(
+    finish_result(
         duration_ms,
         settings,
         &speech_ranges,
         threshold,
         threshold_fallback,
         SilenceMode::Remove,
-    ))
+    )
 }
 
-/// Median of a non-empty list of finite values.
-fn median(values: &mut [f32]) -> f32 {
-    values.sort_by(f32::total_cmp);
-    let middle = values.len() / 2;
-    if values.len() % 2 == 1 {
-        values[middle]
-    } else {
-        (values[middle - 1] + values[middle]) * 0.5
-    }
-}
-
-/// Analyse silence with Silero VAD speech regions guiding the noise floor and
-/// protecting word edges.
+/// Analyse silence with the AI threshold derived from Silero VAD labels.
 ///
-/// The caller runs the VAD (for example [`crate::SileroVad`]) and passes its
-/// speech sample ranges. Frames outside those ranges and above
-/// [`DIGITAL_SILENCE_DB`] estimate the room-noise floor; frames inside the
-/// ranges and above that floor estimate the speech level. Their median values
-/// place the automatic threshold between the two classes, so digital-zero gaps
-/// can never pull the threshold toward [`MIN_DB`]. A short energy speech run
-/// near a VAD speech region (within `keep_talks_longer_than_ms`) is protected
-/// from the short-talk cleanup, protecting word edges. Manual settings still
-/// use `threshold_db`; a missing class or too small a separation falls back to
-/// [`FALLBACK_THRESHOLD_DB`] with `threshold_fallback` set. The remaining
-/// minimum-talk, margin and removal rules match [`analyze`].
+/// The caller runs the VAD (for example [`crate::SileroVad`]) over the whole
+/// timeline and passes its speech sample ranges. Only frames in the
+/// non-speech ranges above [`DIGITAL_SILENCE_DB`] are used: their lower
+/// quartile is the room-noise floor and the automatic threshold is the floor
+/// plus [`VAD_THRESHOLD_OFFSET_DB`], floored to a whole dB. Digital-zero gaps
+/// and speech frames never move the threshold. No VAD range is used by the cut
+/// itself: the energy method of [`analyze`] runs unchanged with that threshold,
+/// so short-talk cleanup, margins and removal length behave exactly as before.
+///
+/// Manual settings ignore `speech_ranges`. When the VAD labelled every audible
+/// frame as speech (no non-speech frame is left to measure), or the input is
+/// empty, the safe [`FALLBACK_THRESHOLD_DB`] is returned with
+/// `threshold_fallback` set to `true`; the caller uses the energy auto-dB
+/// fallback when the model itself is missing.
 pub fn analyze_with_vad(
     pcm: &[f32],
     settings: &SilenceSettings,
@@ -418,7 +440,7 @@ pub fn analyze_with_vad(
 ) -> Result<SilenceResult> {
     if settings.mode == SilenceMode::SpeechAware {
         return Err(AudioError::Invalid(
-            "VAD-guided silence uses SilenceMode::Remove; analyze_with_speech is the VAD-only mode"
+            "VAD-guided threshold uses SilenceMode::Remove; analyze_with_speech is the VAD-only mode"
                 .to_string(),
         ));
     }
@@ -427,137 +449,51 @@ pub fn analyze_with_vad(
             "manual silence threshold is not finite".to_string(),
         ));
     }
-    let duration_ms = samples_to_ms_ceil(pcm.len());
-    if pcm.is_empty() {
-        return Ok(SilenceResult {
-            keep: Vec::new(),
-            remove: Vec::new(),
-            saved_ms: 0,
-            detected_db: if settings.auto {
-                FALLBACK_THRESHOLD_DB
-            } else {
-                settings.threshold_db
-            },
-            threshold_fallback: settings.auto,
-            mode: SilenceMode::Remove,
-        });
+    if !settings.auto {
+        return analyze(pcm, settings);
     }
-
-    let energy = rms_db_frames(pcm, TARGET_SAMPLE_RATE);
-    let frame_times: Vec<(u64, u64)> = energy
-        .iter()
-        .map(|frame| {
-            (
-                samples_to_ms_floor(frame.start_sample),
-                samples_to_ms_ceil(frame.end_sample),
-            )
-        })
-        .collect();
-    let mut vad_speech = vec![false; energy.len()];
-    for range in speech_ranges {
-        let start = range.start.min(pcm.len());
-        let end = range.end.min(pcm.len());
-        if end <= start {
-            continue;
-        }
-        for (index, frame) in energy.iter().enumerate() {
-            if frame.end_sample > start && frame.start_sample < end {
-                vad_speech[index] = true;
-            }
-        }
-    }
-
-    let (threshold, threshold_fallback) = if settings.auto {
-        let mut noise = Vec::new();
-        let mut speech = Vec::new();
-        for (index, frame) in energy.iter().enumerate() {
-            if !frame.db.is_finite() || frame.db <= DIGITAL_SILENCE_DB {
-                continue;
-            }
-            if vad_speech[index] {
-                speech.push(frame.db);
-            } else {
-                noise.push(frame.db);
-            }
-        }
-        if noise.is_empty() || speech.is_empty() {
-            (FALLBACK_THRESHOLD_DB, true)
-        } else {
-            let noise_floor = median(&mut noise);
-            let speech_level = median(&mut speech);
-            let gap = speech_level - noise_floor;
-            if gap < MIN_SEPARATION_DB {
-                (FALLBACK_THRESHOLD_DB, true)
-            } else {
-                let offset = (gap * VAD_THRESHOLD_GAP_FRACTION + VAD_MIDPOINT_GUARD_DB)
-                    .min(gap - 1.0)
-                    .max(1.0);
-                (noise_floor + offset, false)
-            }
-        }
+    let energy = if pcm.is_empty() {
+        Vec::new()
     } else {
-        (settings.threshold_db, false)
+        rms_db_frames(pcm, TARGET_SAMPLE_RATE)
     };
-
-    // Protect word edges: VAD speech regions and the keep-talk window around
-    // them are never swallowed by the short-talk cleanup.
-    let guard_frames = usize::try_from(settings.keep_talks_longer_than_ms.div_ceil(10))
-        .unwrap_or(usize::MAX / 2)
-        .min(energy.len());
-    let mut protected = vec![false; energy.len()];
-    if guard_frames > 0 {
-        for index in 0..vad_speech.len() {
-            if !vad_speech[index] {
-                continue;
-            }
-            let start = index.saturating_sub(guard_frames);
-            let end = (index + guard_frames + 1).min(protected.len());
-            for flag in &mut protected[start..end] {
-                *flag = true;
-            }
-        }
-    } else {
-        protected = vad_speech.clone();
-    }
-
-    let mut quiet: Vec<bool> = energy.iter().map(|frame| frame.db < threshold).collect();
-    let speech_flags: Vec<bool> = quiet.iter().map(|quiet| !quiet).collect();
-    for run in build_runs(&speech_flags, &frame_times)
-        .into_iter()
-        .filter(|run| run.value)
-    {
-        if run.end_ms - run.start_ms < settings.keep_talks_longer_than_ms
-            && !protected[run.first_frame..run.last_frame]
-                .iter()
-                .any(|value| *value)
-        {
-            for flag in &mut quiet[run.first_frame..run.last_frame] {
-                *flag = true;
-            }
-        }
-    }
-
-    let speech_flags: Vec<bool> = quiet.iter().map(|quiet| !quiet).collect();
-    let speech_runs: Vec<Run> = build_runs(&speech_flags, &frame_times)
-        .into_iter()
-        .filter(|run| run.value)
-        .collect();
-    let speech_ranges_ms: Vec<Range> = speech_runs
-        .iter()
-        .map(|run| Range {
-            start_ms: run.start_ms,
-            end_ms: run.end_ms,
-        })
-        .collect();
-
-    Ok(finish_result(
-        duration_ms,
+    let (threshold, threshold_fallback) = vad_threshold(&energy, pcm.len(), speech_ranges);
+    Ok(analyze_energy_with_threshold(
+        pcm.len(),
         settings,
-        &speech_ranges_ms,
+        &energy,
         threshold,
         threshold_fallback,
-        SilenceMode::Remove,
     ))
+}
+
+/// Threshold from VAD non-speech frames only.
+fn vad_threshold(
+    energy: &[crate::waveform::DbFrame],
+    sample_len: usize,
+    speech_ranges: &[std::ops::Range<usize>],
+) -> (f32, bool) {
+    let mut non_speech = Vec::new();
+    for frame in energy {
+        if !frame.db.is_finite() || frame.db <= DIGITAL_SILENCE_DB {
+            continue;
+        }
+        let in_speech = speech_ranges.iter().any(|range| {
+            let start = range.start.min(sample_len);
+            let end = range.end.min(sample_len);
+            end > start && frame.end_sample > start && frame.start_sample < end
+        });
+        if !in_speech {
+            non_speech.push(frame.db);
+        }
+    }
+    if non_speech.is_empty() {
+        return (FALLBACK_THRESHOLD_DB, true);
+    }
+    non_speech.sort_by(f32::total_cmp);
+    let index = ((non_speech.len() - 1) as f64 * VAD_NOISE_QUARTILE).round() as usize;
+    let noise_floor = non_speech[index];
+    ((noise_floor + VAD_THRESHOLD_OFFSET_DB).floor(), false)
 }
 
 /// Remove the gaps between speech ranges supplied by a voice detector.

@@ -622,15 +622,10 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let mut used_decode = false;
     let mut used_host_render = false;
     let vad = match request.vad_model_path.as_ref() {
-        Some(path) => Some(
-            core_audio::SileroVad::new(path, core_audio::VadSettings::default()).map_err(|error| {
-                Error::Host {
-                    code: "vad_model_failed".to_string(),
-                    message: error.to_string(),
-                }
-            })?,
-        ),
-        None => None,
+        Some(path) if request.settings.auto => {
+            core_audio::SileroVad::new(path, core_audio::VadSettings::default()).ok()
+        }
+        _ => None,
     };
     let ranges_count = selection.ranges.len().max(1);
     for (range_index, range) in selection.ranges.iter().enumerate() {
