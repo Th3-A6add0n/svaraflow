@@ -18,7 +18,7 @@ import { RunJournalBanner } from '../RunJournalBanner';
 import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
-import { COPY, hostDifference, stateCopy } from '../strings';
+import { COPY, hostDifference, restoreNotice, stateCopy } from '../strings';
 import {
   absoluteRemovals,
   advancePlayhead,
@@ -253,9 +253,15 @@ function SectionsStep() {
   const restore = async (run: RunRecord) => {
     setRestoring(run.id);
     try {
-      await bridge().restore(run.backupId);
+      const outcome = await bridge().restore(run.backupId);
       setRuns(await bridge().runHistory());
-      notify(`${COPY.silences.restoredSequence}${run.sequenceName}.`, 'success');
+      notify(
+        restoreNotice(
+          `${COPY.silences.restoredSequence}${run.sequenceName}.`,
+          outcome,
+        ),
+        'success',
+      );
     } catch (error) {
       notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');
     } finally {
@@ -1183,9 +1189,9 @@ function SettingsStep() {
                 disabled={restored}
                 onClick={async () => {
                   try {
-                    await bridge().restore(finished.backupId);
+                    const outcome = await bridge().restore(finished.backupId);
                     setRestored(true);
-                    notify(COPY.silences.backupRestored, 'success');
+                    notify(restoreNotice(COPY.silences.backupRestored, outcome), 'success');
                   } catch (error) {
                     notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');
                   }
@@ -1286,8 +1292,8 @@ function RunDialog({
 
   const restoreWithNotice = async (backupId: string, successMessage: string) => {
     try {
-      await bridge().restore(backupId);
-      notifyRef.current(successMessage, 'warning');
+      const outcome = await bridge().restore(backupId);
+      notifyRef.current(restoreNotice(successMessage, outcome), 'warning');
       return true;
     } catch (error) {
       notifyRef.current(
@@ -1429,10 +1435,13 @@ function RunDialog({
       if (!alive || !backupRef.current) return;
       void bridge()
         .restore(backupRef.current)
-        .then(() => {
+        .then((outcome) => {
           if (!alive) return;
           window.clearInterval(timer);
-          notifyRef.current(COPY.silences.backupRestored, 'warning');
+          notifyRef.current(
+            restoreNotice(COPY.silences.backupRestored, outcome),
+            'warning',
+          );
           setFailed(null);
           onCancelledRef.current(true);
         })

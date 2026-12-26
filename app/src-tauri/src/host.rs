@@ -295,12 +295,25 @@ async fn restore_record_locks(state: &AppState, record: &RunRecord) -> Result<()
     Ok(())
 }
 
+/// What a successful restore changed or rebuilt; returned to the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOutcome {
+    /// Native graphics that could not be kept and were rebuilt from a template.
+    pub rebuilt_graphics: u64,
+}
+
 /// Restore a backup by id through the product restore path.
 #[tauri::command]
-pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Result<(), AppError> {
+pub async fn restore_backup(
+    state: State<'_, AppState>,
+    backup_id: String,
+) -> Result<RestoreOutcome, AppError> {
     if let Some(demo) = demo_for(&state).await {
         demo.restore(&backup_id);
-        return Ok(());
+        return Ok(RestoreOutcome {
+            rebuilt_graphics: 0,
+        });
     }
     let host = core_host::RemoteHost::new(server(&state)?);
     let record = state.runs.find(&backup_id);
@@ -339,8 +352,11 @@ pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Re
                 .unwrap_or_else(|| "restore did not verify".to_string()),
         ));
     }
+    let outcome = RestoreOutcome {
+        rebuilt_graphics: report.batch_report.counts.rebuilt_graphics,
+    };
     state.runs.mark_restored(&backup_id);
-    Ok(())
+    Ok(outcome)
 }
 
 /// Build the nested caption sequence.

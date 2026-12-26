@@ -30,6 +30,7 @@ import type {
   PresetDocuments,
   ProgressInfo,
   Range,
+  RestoreOutcome,
   RunRecord,
   RunProgressInfo,
   RunReport,
@@ -125,7 +126,7 @@ export interface Bridge {
 
   backupCreate(): Promise<string>;
   cutApply(backupId: string, ranges: Range[]): Promise<{ applied: number; elapsedMs: number }>;
-  restore(backupId: string): Promise<void>;
+  restore(backupId: string): Promise<RestoreOutcome>;
   captionsApply(plan: {
     sequenceId: string;
     chunks: Chunk[];
@@ -338,8 +339,8 @@ export class TauriBridge implements Bridge {
     return invoke('cut_apply', { backupId, ranges });
   }
 
-  async restore(backupId: string): Promise<void> {
-    await invoke('restore_backup', { backupId });
+  async restore(backupId: string): Promise<RestoreOutcome> {
+    return invoke<RestoreOutcome>('restore_backup', { backupId });
   }
 
   async captionsApply(

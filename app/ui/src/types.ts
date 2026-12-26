@@ -365,6 +365,10 @@ export interface RunRecord {
   restoreStep?: string;
 }
 
+export interface RestoreOutcome {
+  rebuiltGraphics: number;
+}
+
 export type RunStatus =
   | 'completed'
   | 'noChanges'

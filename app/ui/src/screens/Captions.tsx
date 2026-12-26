@@ -15,7 +15,7 @@ import { describeError, isPackError } from '../errors';
 import { readTextFile } from '../file';
 import { formatDuration } from '../format';
 import { guardRetryCount, resolvedLanguage } from '../timeline';
-import { COPY, hostDifference, stateCopy } from '../strings';
+import { COPY, hostDifference, restoreNotice, stateCopy } from '../strings';
 import type {
   CaptionStyle,
   Chunk,
@@ -1137,8 +1137,8 @@ function CaptionsSettings() {
       let suffix = '';
       if (backupId) {
         try {
-          await bridge().restore(backupId);
-          suffix = ' The backup was restored.';
+          const outcome = await bridge().restore(backupId);
+          suffix = restoreNotice(COPY.captions.backupWasRestoredSuffix, outcome);
           setRunBackup(null);
         } catch {
           suffix = ' The backup could not be restored; use Restore.';
@@ -1159,8 +1159,11 @@ function CaptionsSettings() {
 
   const cancelCaptions = async () => {
     if (runBackup) {
-      await bridge().restore(runBackup);
-      notify(COPY.captions.cancelledTheBackupWasRestored, 'warning');
+      const outcome = await bridge().restore(runBackup);
+      notify(
+        restoreNotice(COPY.captions.cancelledTheBackupWasRestored, outcome),
+        'warning',
+      );
     }
     setRunOpen(false);
   };
@@ -1482,11 +1485,14 @@ function CaptionsSettings() {
                   variant="secondary"
                   onClick={async () => {
                     try {
-                      await bridge().restore(runBackup);
+                      const outcome = await bridge().restore(runBackup);
                       setRunBackup(null);
                       setRunError(null);
                       setRunErrorCode(undefined);
-                      notify(COPY.captions.backupRestored, 'success');
+                      notify(
+                        restoreNotice(COPY.captions.backupRestored, outcome),
+                        'success',
+                      );
                     } catch (error) {
                       notify(`Restore failed: ${describeError(error)}`, 'error');
                     }
@@ -1522,8 +1528,8 @@ function CaptionsSettings() {
             <Button
               variant="secondary"
               onClick={async () => {
-                await bridge().restore(runBackup);
-                notify(COPY.captions.backupRestored, 'success');
+                const outcome = await bridge().restore(runBackup);
+                notify(restoreNotice(COPY.captions.backupRestored, outcome), 'success');
               }}
             >
               {COPY.captions.restoreBackup}</Button>

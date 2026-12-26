@@ -34,6 +34,7 @@ import type {
   PresetDocuments,
   ProgressInfo,
   Range,
+  RestoreOutcome,
   RunRecord,
   RunReport,
   ScopeMode,
@@ -1009,7 +1010,7 @@ export class MockBridge implements Bridge {
     return { applied: ranges.length, elapsedMs: 900 };
   }
 
-  async restore(backupId: string): Promise<void> {
+  async restore(backupId: string): Promise<RestoreOutcome> {
     if (mockFlag('bridge-lost')) {
       throw Object.assign(new Error('bridge still lost'), { code: 'host_disconnected' });
     }
@@ -1024,6 +1025,7 @@ export class MockBridge implements Bridge {
     if (pending?.backupId === backupId) {
       localStorage.removeItem('svaraflow.pending-restore');
     }
+    return { rebuiltGraphics: 0 };
   }
 
   async captionsApply(

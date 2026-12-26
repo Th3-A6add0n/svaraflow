@@ -1018,6 +1018,9 @@ pub struct BatchCounts {
     /// Backup clips cloned back.
     #[serde(default)]
     pub cloned: u64,
+    /// Native graphics rebuilt from a template because no original survived.
+    #[serde(default)]
+    pub rebuilt_graphics: u64,
     /// Clips read back.
     #[serde(default)]
     pub read: u64,

@@ -116,9 +116,34 @@ class UxpSequenceActivationTests(unittest.TestCase):
         # Timeline keyframes need addKey(Time) before setValueAtKey(Time, value).
         self.assertIn("newProp.addKey(keyTime);", ops)
         self.assertIn("newProp.setValueAtKey(keyTime,", ops)
-        # Native graphics with no project item are retrimmed from a surviving piece.
+        # Native graphics with no project item are rebuilt from the backup.
         self.assertIn("function svfRestoreRetrimGraphic(", ops)
         self.assertIn("svfRestoreRemoveOtherTrackGhosts(", ops)
+
+    def test_cep_restore_keeps_native_graphic_and_rebuilds_only_when_missing(self) -> None:
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        self.assertIn("function svfRestoreNativeGraphicTemplate(", ops)
+        self.assertIn("Essential Graphics/Basic Title.mogrt", ops)
+        self.assertIn("working.importMGT(", ops)
+        self.assertIn("function svfRestoreCreateGraphic(", ops)
+        self.assertNotIn("no surviving piece", ops)
+        self.assertNotIn("if (!insertable && preserveUnsupported)", ops)
+        self.assertIn(
+            "var preserveUnsupported = Boolean(payload.preserveUnsupported);", ops
+        )
+        self.assertIn("function svfRestoreComponentSignature(", ops)
+        prepare = ops[ops.index("function svfRestorePrepare(") : ops.index("function svfRemoveTransitionItem(")]
+        self.assertIn("workingClip.remove(false, false);", prepare)
+        self.assertIn("svfRestoreWorkingMatchScore(", prepare)
+        self.assertIn("keep[bestWorking] = true;", prepare)
+        self.assertIn("if (keep[ci]) {", prepare)
+        batch = ops[ops.index("function svfRestoreBatch(") : ops.index("function svfRestoreWorkingMatchScore(")]
+        self.assertIn("svfRestoreRetrimGraphic(wTrack, srcGraphic, chosen);", batch)
+        self.assertIn("svfRestoreCopyComponents(srcGraphic, chosen, refRow.kind, refRow);", batch)
+        self.assertIn("svfRestoreCreateGraphic(working, refRow, wTrack, srcGraphic);", batch)
+        self.assertIn("rebuiltGraphics += 1;", batch)
+        self.assertIn("counts: { cloned: cloned, rebuiltGraphics: rebuiltGraphics }", batch)
+        self.assertIn("if (chosen) {", batch)
 
 
 if __name__ == "__main__":

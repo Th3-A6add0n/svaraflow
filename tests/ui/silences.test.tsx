@@ -8,6 +8,7 @@ import { MockBridge } from './mock-bridge';
 import type {
   AudioMap,
   Range,
+  RestoreOutcome,
   RunRecord,
   RunReport,
   ScopeSelection,
@@ -60,7 +61,7 @@ describe('Silences flow', () => {
     localStorage.setItem('svaraflow.pending-restore', JSON.stringify(pending));
     class JournalBridge extends MockBridge {
       restored: string[] = [];
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
@@ -91,7 +92,7 @@ describe('Silences flow', () => {
     localStorage.setItem('svaraflow.settings', JSON.stringify(completedSettings));
     class HomeJournalBridge extends MockBridge {
       restored: string[] = [];
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
@@ -106,6 +107,32 @@ describe('Silences flow', () => {
     expect(await screen.findByText(/Restored Podcast episode 12/)).toBeInTheDocument();
     expect(bridge.restored).toEqual(['backup-journal-home']);
     expect(localStorage.getItem('svaraflow.pending-restore')).toBeNull();
+  });
+
+  it('tells the user when restore had to rebuild a graphic from a template', async () => {
+    const pending: RunRecord = {
+      id: 'journal-rebuilt',
+      kind: 'silence',
+      sequenceName: 'Podcast episode 12',
+      backupId: 'backup-journal-rebuilt',
+      at: '2026-12-26T00:00:00Z',
+      restoreAvailable: true,
+    };
+    localStorage.setItem('svaraflow.pending-restore', JSON.stringify(pending));
+    class RebuiltBridge extends MockBridge {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
+        await super.restore(backupId);
+        return { rebuiltGraphics: 1 };
+      }
+    }
+    setBridge(new RebuiltBridge({ instant: true }));
+    const user = await openSilences();
+    expect(await screen.findByText('A run was interrupted')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Restore now' }));
+    expect(await screen.findByText(/Restored Podcast episode 12/)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/graphic could not be kept and was rebuilt from a template/),
+    ).toBeInTheDocument();
   });
 
   it('blocks a new run while an unfinished cut journal exists for the sequence', async () => {
@@ -246,7 +273,7 @@ describe('Silences flow', () => {
   it('restores the backup from the finish dialog', async () => {
     class FinishRestoreBridge extends MockBridge {
       restored: string[] = [];
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
@@ -495,7 +522,7 @@ describe('Silences apply results', () => {
           batchesApplied: 1,
         });
       }
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
@@ -683,7 +710,7 @@ describe('Silences apply results', () => {
         await new Promise((resolve) => setTimeout(resolve, 20));
         throw Object.assign(new Error('bridge lost'), { code: 'host_disconnected' });
       }
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restoreCalls += 1;
         if (this.restoreCalls === 1) {
           throw Object.assign(new Error('still disconnected'), { code: 'host_disconnected' });
@@ -789,7 +816,7 @@ describe('Silences apply results', () => {
           restoreOffered: true,
         });
       }
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
@@ -821,7 +848,7 @@ describe('Silences apply results', () => {
           restoreOffered: true,
         });
       }
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }
