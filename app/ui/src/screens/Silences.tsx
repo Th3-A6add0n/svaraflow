@@ -845,6 +845,11 @@ function SettingsStep() {
     if (!sequence || hostRemovals.length === 0 || qeMissing || checkingCut) return;
     setCheckingCut(true);
     try {
+      const pending = await bridge().pendingRestore();
+      if (pending && pending.sequenceId === sequence.id) {
+        notify(COPY.silences.restoreRequired, 'warning');
+        return;
+      }
       const usage = await bridge().sequenceUsage(sequence.id, sequence.name);
       if (usage.containingCount > 0) {
         setGuard({ kind: 'usage', usage });

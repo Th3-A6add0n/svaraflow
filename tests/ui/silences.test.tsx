@@ -108,6 +108,40 @@ describe('Silences flow', () => {
     expect(localStorage.getItem('svaraflow.pending-restore')).toBeNull();
   });
 
+  it('blocks a new run while an unfinished cut journal exists for the sequence', async () => {
+    const pending: RunRecord = {
+      id: 'journal-block',
+      kind: 'silence',
+      sequenceName: 'Podcast episode 12',
+      sequenceId: 'mock-sequence',
+      backupId: 'backup-journal-block',
+      at: '2026-12-20T00:00:00Z',
+      restoreAvailable: true,
+    };
+    localStorage.setItem('svaraflow.pending-restore', JSON.stringify(pending));
+    class BlockedRunBridge extends MockBridge {
+      runCalls = 0;
+      override async silenceRun(
+        ...args: Parameters<MockBridge['silenceRun']>
+      ): ReturnType<MockBridge['silenceRun']> {
+        this.runCalls += 1;
+        return super.silenceRun(...args);
+      }
+    }
+    const bridge = new BlockedRunBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(
+      await screen.findByText(/unfinished cut was recorded for this sequence/i),
+    ).toBeInTheDocument();
+    expect(bridge.runCalls).toBe(0);
+  });
+
   it('requires a scope before validating sections', async () => {
     const user = await openSilences();
     const validate = screen.getByRole('button', { name: 'Validate sections' });

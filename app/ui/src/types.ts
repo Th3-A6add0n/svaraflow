@@ -356,6 +356,7 @@ export interface RunRecord {
   id: string;
   kind: 'silence' | 'captions';
   sequenceName: string;
+  sequenceId?: string;
   backupId: string;
   at: string;
   savedMs?: number;
