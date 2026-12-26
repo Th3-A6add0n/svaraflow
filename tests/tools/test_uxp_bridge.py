@@ -70,20 +70,23 @@ class UxpSequenceActivationTests(unittest.TestCase):
     def test_uxp_restore_uses_fresh_handles_per_action_and_settle_readback(self) -> None:
         source = MAIN.read_text(encoding="utf-8")
         self.assertNotIn("tryCloneBatch", source)
-        self.assertIn("async function cloneOneRestoreItem(", source)
+        self.assertIn("async function cloneRestoreTrack(", source)
         self.assertIn("async function settleRestoreTrack(", source)
         self.assertIn("async function handleRestoreBatch(payload)", source)
         self.assertIn("restoreClipListMatches(actual, expectedRows)", source)
-        self.assertIn('errorCodeError(\n          "restore_clone_failed"', source)
+        self.assertIn('"restore_clone_failed"', source)
         self.assertIn('"project_save_failed"', source)
-        # The cloneOneRestoreItem function re-fetches backupContext and fresh
-        # source items inside its bounded per-item attempt loop.
-        start = source.index("async function cloneOneRestoreItem(")
+        # cloneRestoreTrack re-fetches backupContext and fresh source items
+        # inside its bounded per-track attempt loop (one transaction per track,
+        # fresh handles every attempt, no handle reused across edits).
+        start = source.index("async function cloneRestoreTrack(")
         body = source[start : source.index("async function handleRestoreBatch(", start)]
         self.assertIn("const context = await backupContext(", body)
         self.assertIn("getTrackItems(ppro.Constants.TrackItemType.CLIP, false)", body)
         self.assertIn("createCloneTrackItemAction(", body)
-        self.assertIn("for (let attempt = 1; attempt <= 5", body)
+        self.assertIn("for (let attempt = 1; attempt <= 10", body)
+        self.assertIn("await sleep(150);", body)
+        self.assertIn("for (const sourceItem of items)", body)
         # settleRestoreTrack re-fetches fresh context before every read-back.
         settle_start = source.index("async function settleRestoreTrack(")
         settle_body = source[settle_start:start]

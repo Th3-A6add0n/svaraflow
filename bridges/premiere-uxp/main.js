@@ -323,88 +323,169 @@ async function handleClipsRead(payload) {
 
 async function handleMarkersApply(payload) {
   const started = performance.now();
-  const project = await ppro.Project.getActiveProject();
-  if (!project) throw errorCodeError("no_project", "no active project");
-  const sequence = await activateWorkingSequence(project, payload.sequenceId, payload.sequenceName);
-  const markers = await ppro.Markers.getMarkers(sequence);
-  const rows = await markers.getMarkers();
   let moved = 0;
   let deleted = 0;
-  const actions = [];
-  // Resolve marker fields once asynchronously.
-  const resolved = [];
-  for (const marker of rows || []) {
-    resolved.push({
-      marker,
-      name: String(await marker.getName()),
-      comments: String(await marker.getComments()),
-      start: ticksOf(await marker.getStart())
-    });
-  }
-  for (const del of payload.deletes || []) {
-    const from = String(del.from === undefined ? "0" : del.from);
-    const match = resolved.find(
-      (row) => row.name === String(del.name) && row.comments === String(del.comments) && sameTicks(row.start, from)
-    );
-    if (match) {
-      actions.push({ kind: "remove", marker: match.marker });
-      resolved.splice(resolved.indexOf(match), 1);
-      deleted += 1;
-    }
-  }
-  for (const move of payload.moves || []) {
-    const from = String(move.from === undefined ? "0" : move.from);
-    const match = resolved.find(
-      (row) => row.name === String(move.name) && row.comments === String(move.comments) && sameTicks(row.start, from)
-    );
-    if (!match) throw errorCodeError("marker_missing", "marker " + move.name + " at " + move.from + " was not found");
-    actions.push({ kind: "remove", marker: match.marker });
-    actions.push({
-      kind: "add",
-      name: String(move.name),
-      comments: String(move.comments),
-      ticks: String(move.to)
-    });
-    resolved.splice(resolved.indexOf(match), 1);
-    moved += 1;
-  }
   let added = 0;
-  for (const item of payload.adds || []) {
-    actions.push({
-      kind: "add",
-      name: String(item.name),
-      comments: String(item.comments),
-      ticks: String(item.start)
-    });
-    added += 1;
-  }
-  if (actions.length > 0) {
-    let ok = false;
-    project.lockedAccess(() => {
-      ok = project.executeTransaction((compound) => {
-        for (const action of actions) {
-          if (action.kind === "remove") {
-            compound.addAction(markers.createRemoveMarkerAction(action.marker));
-          } else {
-            compound.addAction(
-              markers.createAddMarkerAction(
-                action.name,
-                "Comment",
-                tick(action.ticks),
-                tick("0"),
-                action.comments
-              )
-            );
-          }
+  const addCount = (payload.adds || []).length;
+  let lastFailure = null;
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    if (attempt > 1) await sleep(150);
+    try {
+      // Fresh project, sequence, markers collection and marker objects on
+      // every attempt; the transaction uses the handles fetched immediately
+      // before it and is retried whole on an Adobe invalid-object error.
+      const project = await ppro.Project.getActiveProject();
+      if (!project) throw errorCodeError("no_project", "no active project");
+      // Re-read the target sequence from the project list and activate that
+      // fresh handle; the cached getActiveSequence proxy can become stale
+      // after a long restore edit sequence and invalidate marker actions.
+      const sequences = await project.getSequences();
+      const target = (sequences || []).find(
+        (item) =>
+          (payload.sequenceId && String(item.guid) === String(payload.sequenceId)) ||
+          (!payload.sequenceId && payload.sequenceName && String(item.name) === String(payload.sequenceName))
+      );
+      if (!target) throw errorCodeError("sequence_missing", "sequence " + payload.sequenceId + " is missing");
+      const sequence = await switchActiveSequence(project, target);
+      if (!sequence) throw errorCodeError("active_sequence_mismatch", "could not activate target sequence");
+      const markers = await ppro.Markers.getMarkers(sequence);
+      const rows = await markers.getMarkers();
+      const resolved = [];
+      for (let index = 0; index < (rows || []).length; index += 1) {
+        const marker = rows[index];
+        resolved.push({
+          index,
+          name: String(await marker.getName()),
+          comments: String(await marker.getComments()),
+          start: ticksOf(await marker.getStart())
+        });
+      }
+      // Match payload semantics against the resolved marker fields.
+      const planned = [];
+      let attemptMoved = 0;
+      let attemptDeleted = 0;
+      for (const del of payload.deletes || []) {
+        const from = String(del.from === undefined ? "0" : del.from);
+        const match = resolved.find(
+          (row) => row.name === String(del.name) && row.comments === String(del.comments) && sameTicks(row.start, from)
+        );
+        if (match) {
+          planned.push({ kind: "remove", index: match.index });
+          resolved.splice(resolved.indexOf(match), 1);
+          attemptDeleted += 1;
         }
-      }, "SvaraFlow markers apply");
-    });
-    if (!ok) throw errorCodeError("markers_apply_failed", "marker transaction returned false");
-    if (payload.lastBatch) {
-      try {
-        await project.save();
-      } catch (ignoredSave) {}
+      }
+      for (const move of payload.moves || []) {
+        const from = String(move.from === undefined ? "0" : move.from);
+        const match = resolved.find(
+          (row) => row.name === String(move.name) && row.comments === String(move.comments) && sameTicks(row.start, from)
+        );
+        if (!match) throw errorCodeError("marker_missing", "marker " + move.name + " at " + move.from + " was not found");
+        planned.push({ kind: "remove", index: match.index });
+        planned.push({
+          kind: "add",
+          name: String(move.name),
+          comments: String(move.comments),
+          ticks: String(move.to)
+        });
+        resolved.splice(resolved.indexOf(match), 1);
+        attemptMoved += 1;
+      }
+      for (const item of payload.adds || []) {
+        planned.push({
+          kind: "add",
+          name: String(item.name),
+          comments: String(item.comments),
+          ticks: String(item.start)
+        });
+      }
+      if (planned.length > 0) {
+        // Re-fetch the marker collection and marker objects after all field
+        // awaits, then construct the actions without any further async calls.
+        const freshMarkers = await ppro.Markers.getMarkers(sequence);
+        const freshRows = (await freshMarkers.getMarkers()) || [];
+        let ok = false;
+        let constructionError = null;
+        try {
+          project.lockedAccess(() => {
+            const nativeActions = [];
+            let stage = "";
+            try {
+              for (const action of planned) {
+                if (action.kind === "remove") {
+                  stage = "remove index " + String(action.index);
+                  const marker = freshRows[action.index];
+                  if (!marker) throw new Error("marker missing at index " + action.index);
+                  nativeActions.push(freshMarkers.createRemoveMarkerAction(marker));
+                } else {
+                  stage = "add " + String(action.name);
+                  nativeActions.push(
+                    freshMarkers.createAddMarkerAction(
+                      action.name,
+                      "Comment",
+                      tick(action.ticks),
+                      tick("0"),
+                      action.comments
+                    )
+                  );
+                }
+              }
+            } catch (error) {
+              constructionError = new Error(
+                stage + ": " + String(error && error.message ? error.message : error)
+              );
+              return;
+            }
+            ok = project.executeTransaction((compound) => {
+              for (const nativeAction of nativeActions) compound.addAction(nativeAction);
+            }, "SvaraFlow markers apply");
+          });
+        } catch (error) {
+          lastFailure = String(error && error.message ? error.message : error);
+          if (!/no longer valid|invalid parameter|illegal parameter|not valid/i.test(lastFailure)) {
+            throw error;
+          }
+          continue;
+        }
+        if (constructionError) {
+          lastFailure = String(
+            constructionError && constructionError.message
+              ? constructionError.message
+              : constructionError
+          );
+          if (!/no longer valid|invalid parameter|illegal parameter|not valid/i.test(lastFailure)) {
+            throw errorCodeError("markers_apply_failed", "could not build marker action: " + lastFailure);
+          }
+          continue;
+        }
+        if (!ok) {
+          lastFailure = "marker transaction returned false";
+          continue;
+        }
+        if (payload.lastBatch) {
+          try {
+            await project.save();
+          } catch (ignoredSave) {}
+        }
+      }
+      moved = attemptMoved;
+      deleted = attemptDeleted;
+      added = addCount;
+      lastFailure = null;
+      break;
+    } catch (error) {
+      if (error && (error.svfCode === "marker_missing" || error.svfCode === "no_project")) throw error;
+      lastFailure = String(error && error.message ? error.message : error);
+      if (!/no longer valid|invalid parameter|illegal parameter|not valid/i.test(lastFailure)) {
+        throw error;
+      }
     }
+  }
+  if (lastFailure) {
+    throw errorCodeError(
+      "markers_apply_failed",
+      "markers apply failed after retries: " + lastFailure
+    );
   }
   return {
     requestId: String(payload.requestId || ""),
@@ -483,13 +564,16 @@ async function settleRestoreTrack(payload, ref, expectedRows) {
   return { settled: false, attempts: 12, actual: [] };
 }
 
-async function cloneOneRestoreItem(payload, ref, itemIndex, expectedCount, label) {
+async function cloneRestoreTrack(payload, ref, expectedRows, label) {
   let lastFailure = null;
-  for (let attempt = 1; attempt <= 5; attempt += 1) {
-    if (attempt > 1) await sleep(30);
+  const videoOffset = ref.kind === "video" ? 0 : -1;
+  const audioOffset = ref.kind === "audio" ? 0 : -1;
+  for (let attempt = 1; attempt <= 10; attempt += 1) {
+    if (attempt > 1) await sleep(150);
     try {
       // Fresh handles before every action: project, working sequence, backup
-      // sequence, editor, source track and track items are all re-fetched.
+      // sequence, editor, source track and track items are all re-fetched per
+      // track transaction; each transaction edits once and is retried whole.
       const context = await backupContext(payload.backupName, payload.workingName, payload.sequenceId);
       const sourceTrack =
         ref.kind === "video"
@@ -498,40 +582,52 @@ async function cloneOneRestoreItem(payload, ref, itemIndex, expectedCount, label
       if (!sourceTrack) {
         throw errorCodeError("track_missing", "backup track " + ref.kind + " " + ref.index + " is missing");
       }
-      const items = await sourceTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false);
-      if (items.length !== expectedCount) {
-        lastFailure = "source count changed on " + ref.kind + " " + ref.index + " (" + items.length + " vs " + expectedCount + ")";
+      const items = (await sourceTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+      if (items.length !== expectedRows.length) {
+        lastFailure = "source count changed on " + ref.kind + " " + ref.index + " (" + items.length + " vs " + expectedRows.length + ")";
         continue;
       }
-      const sourceItem = items[itemIndex];
-      if (!sourceItem) {
-        lastFailure = "source item missing at index " + itemIndex;
-        continue;
-      }
-      const videoOffset = ref.kind === "video" ? 0 : -1;
-      const audioOffset = ref.kind === "audio" ? 0 : -1;
       let ok = false;
       let failure = null;
+      let constructionError = null;
       try {
         context.project.lockedAccess(() => {
+          // Construct every action before the transaction so an Adobe
+          // invalid-object exception cannot leave a partially applied edit.
+          const nativeActions = [];
+          try {
+            for (const sourceItem of items) {
+              nativeActions.push(
+                context.editor.createCloneTrackItemAction(
+                  sourceItem,
+                  tick("0"),
+                  videoOffset,
+                  audioOffset,
+                  true,
+                  false
+                )
+              );
+            }
+          } catch (error) {
+            constructionError = error;
+            return;
+          }
           ok = context.project.executeTransaction((compound) => {
-            compound.addAction(
-              context.editor.createCloneTrackItemAction(
-                sourceItem,
-                tick("0"),
-                videoOffset,
-                audioOffset,
-                true,
-                false
-              )
-            );
-          }, label + " item " + itemIndex + " attempt " + attempt);
+            for (const nativeAction of nativeActions) compound.addAction(nativeAction);
+          }, label + " attempt " + attempt);
         });
       } catch (error) {
         failure = String(error && error.message ? error.message : error);
       }
+      if (constructionError) {
+        failure = String(
+          constructionError && constructionError.message
+            ? constructionError.message
+            : constructionError
+        );
+      }
       if (ok) {
-        return { ok: true, attempts: attempt, failure: null };
+        return { ok: true, attempts: attempt, cloned: items.length, failure: null };
       }
       lastFailure = failure || "clone transaction returned false";
       const retryable = /no longer valid|invalid parameter|illegal parameter|not valid/i.test(lastFailure);
@@ -546,7 +642,7 @@ async function cloneOneRestoreItem(payload, ref, itemIndex, expectedCount, label
       }
     }
   }
-  return { ok: false, attempts: 5, failure: lastFailure || "clone failed" };
+  return { ok: false, attempts: 10, failure: lastFailure || "clone failed" };
 }
 
 async function handleRestoreBatch(payload) {
@@ -567,45 +663,26 @@ async function handleRestoreBatch(payload) {
       throw error;
     }
     if (expectedRows.length === 0) continue;
-    let clonedOnTrack = 0;
-    let trackDone = false;
-    for (let itemIndex = 0; itemIndex < expectedRows.length && !trackDone; itemIndex += 1) {
-      const label = "SvaraFlow restore " + ref.kind + " " + ref.index;
-      const outcome = await cloneOneRestoreItem(payload, ref, itemIndex, expectedRows.length, label);
-      if (!outcome.ok) {
-        failures.push(outcome.failure || "clone failed");
-        throw errorCodeError(
-          "restore_clone_failed",
-          "could not clone " + ref.kind + " " + ref.index + " item " + itemIndex + ": " + (outcome.failure || "clone failed")
-        );
-      }
-      retries += outcome.attempts - 1;
-      clonedOnTrack += 1;
-      cloned += 1;
-      const settled = await settleRestoreTrack(
-        payload,
-        ref,
-        expectedRows.slice(0, clonedOnTrack)
-      );
-      if (!settled.settled) {
-        failures.push("settle check failed after " + ref.kind + " " + ref.index + " item " + itemIndex);
-        throw errorCodeError(
-          "restore_clone_failed",
-          "settle check failed after cloning " + ref.kind + " " + ref.index + " item " + itemIndex +
-            " (" + settled.actual.length + " of " + clonedOnTrack + " clips read back)"
-        );
-      }
-      if (clonedOnTrack === expectedRows.length) {
-        trackDone = true;
-      }
-    }
-    // Step verification: the whole restored track must equal the backup list.
-    const verified = await settleRestoreTrack(payload, ref, expectedRows);
-    if (!verified.settled) {
-      failures.push("track verification failed for " + ref.kind + " " + ref.index);
+    const label = "SvaraFlow restore " + ref.kind + " " + ref.index;
+    const outcome = await cloneRestoreTrack(payload, ref, expectedRows, label);
+    if (!outcome.ok) {
+      failures.push(outcome.failure || "clone failed");
       throw errorCodeError(
-        "restore_verification_failed",
-        "restored " + ref.kind + " " + ref.index + " does not match the backup clip list"
+        "restore_clone_failed",
+        "could not clone " + ref.kind + " " + ref.index + ": " + (outcome.failure || "clone failed")
+      );
+    }
+    retries += outcome.attempts - 1;
+    cloned += outcome.cloned;
+    // Settle check after the track action: wait (bounded) until our read-back
+    // equals the backup clip list for this track before the next track action.
+    const settled = await settleRestoreTrack(payload, ref, expectedRows);
+    if (!settled.settled) {
+      failures.push("settle check failed after " + ref.kind + " " + ref.index);
+      throw errorCodeError(
+        "restore_clone_failed",
+        "settle check failed after cloning " + ref.kind + " " + ref.index +
+          " (" + settled.actual.length + " of " + expectedRows.length + " clips read back)"
       );
     }
   }

@@ -1,10 +1,11 @@
 //! Restore one sequence from its host backup through the CEP and UXP bridges.
 //!
 //! B2 route: CEP clears the unlocked working tracks and reads the backup
-//! clips/transitions/markers; UXP clones the backup clips back with fresh
-//! handles per batch; CEP re-adds transitions with QE; UXP replaces the
-//! sequence marker set with the backup markers; then the clip list, markers and
-//! transitions are read back and verified.
+//! clips/transitions/markers; markers are replaced with the backup markers
+//! first (UXP marker action handles become invalid after UXP clip edits on
+//! 26.5.2); UXP clones the backup clips back with fresh handles per track
+//! transaction; CEP re-adds transitions with QE; then the clip list, markers
+//! and transitions are read back and verified.
 
 use std::time::Instant;
 
@@ -179,6 +180,52 @@ where
     };
     let locked = prepare.locked.clone();
 
+    // Replace markers before restoring clips: on Premiere 26.5.2 UXP marker
+    // action constructors reject marker handles after UXP clip edits, while
+    // they work immediately after the CEP prepare edit.
+    on_step("restoreMarkers");
+    let markers_started = Instant::now();
+    let current_markers = host
+        .clips_read(&ClipsReadRequest {
+            request_id: "restore-markers-read".to_string(),
+            batch_index: 0,
+            sequence_id: request.sequence_id.clone(),
+            sequence_name: request.sequence_name.clone(),
+            tracks: Vec::new(),
+        })
+        .await?;
+    let mut markers_report: Option<BatchReport> = None;
+    if canonical_markers(current_markers.markers.clone())
+        != canonical_markers(prepare.markers.clone())
+    {
+        let deletes = current_markers
+            .markers
+            .iter()
+            .map(|marker| MarkerDelete {
+                name: marker.name.clone(),
+                comments: marker.comments.clone(),
+                from: marker.start,
+            })
+            .collect();
+        markers_report = Some(
+            host.markers_apply(&MarkersApplyRequest {
+                request_id: "restore-markers".to_string(),
+                batch_index: 0,
+                sequence_id: request.sequence_id.clone(),
+                sequence_name: request.sequence_name.clone(),
+                moves: Vec::new(),
+                deletes,
+                adds: prepare.markers.clone(),
+                last_batch: true,
+            })
+            .await?,
+        );
+    }
+    phases.push(PhaseTiming {
+        phase: "restoreMarkers".to_string(),
+        elapsed_ms: elapsed_ms(markers_started),
+    });
+
     on_step("restoreClips");
     let batch_started = Instant::now();
     let batch_report = host
@@ -229,49 +276,6 @@ where
     phases.push(PhaseTiming {
         phase: "restoreTransitions".to_string(),
         elapsed_ms: elapsed_ms(transitions_started),
-    });
-
-    on_step("restoreMarkers");
-    let markers_started = Instant::now();
-    let current_markers = host
-        .clips_read(&ClipsReadRequest {
-            request_id: "restore-markers-read".to_string(),
-            batch_index: 0,
-            sequence_id: request.sequence_id.clone(),
-            sequence_name: request.sequence_name.clone(),
-            tracks: Vec::new(),
-        })
-        .await?;
-    let mut markers_report: Option<BatchReport> = None;
-    if canonical_markers(current_markers.markers.clone())
-        != canonical_markers(prepare.markers.clone())
-    {
-        let deletes = current_markers
-            .markers
-            .iter()
-            .map(|marker| MarkerDelete {
-                name: marker.name.clone(),
-                comments: marker.comments.clone(),
-                from: marker.start,
-            })
-            .collect();
-        markers_report = Some(
-            host.markers_apply(&MarkersApplyRequest {
-                request_id: "restore-markers".to_string(),
-                batch_index: 0,
-                sequence_id: request.sequence_id.clone(),
-                sequence_name: request.sequence_name.clone(),
-                moves: Vec::new(),
-                deletes,
-                adds: prepare.markers.clone(),
-                last_batch: true,
-            })
-            .await?,
-        );
-    }
-    phases.push(PhaseTiming {
-        phase: "restoreMarkers".to_string(),
-        elapsed_ms: elapsed_ms(markers_started),
     });
 
     on_step("readBackVerify");

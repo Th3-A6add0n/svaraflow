@@ -1562,7 +1562,10 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
         failed_recorded.last().map(String::as_str),
         Some("restoreClips")
     );
-    assert!(!failed_recorded.iter().any(|step| step == "restoreMarkers"));
+    assert!(!failed_recorded
+        .iter()
+        .any(|step| step == "restoreTransitions"));
+    assert!(!failed_recorded.iter().any(|step| step == "readBackVerify"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
