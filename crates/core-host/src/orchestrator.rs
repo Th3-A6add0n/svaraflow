@@ -418,6 +418,48 @@ fn host_failure_code(error: &Error, fallback: &str) -> String {
     }
 }
 
+/// Maximum removal ranges per minute of analysed audio that a plan may ask
+/// for. A normal 1,000-cut 15-minute run is about 66 ranges/min; the limit is
+/// deliberately far outside any plausible silence density.
+pub const MAX_RANGES_PER_MINUTE: f64 = 600.0;
+/// Maximum planned operations per expected clip. Normal plans use about 3-8
+/// operations per expected clip; implausible plans are refused before any
+/// host edit or backup.
+pub const MAX_OPERATIONS_PER_CLIP: f64 = 50.0;
+
+/// Sanity-check a cut plan before anything is executed or backed up.
+///
+/// Returns `plan_implausible` when the plan's range density per minute of
+/// analysed audio or its operation count per expected clip is far outside the
+/// plausible range.
+pub fn validate_plan_sanity(
+    ranges: usize,
+    operations: u32,
+    expected_clips: usize,
+    analysed_audio_ms: u64,
+) -> Result<()> {
+    let minutes = (analysed_audio_ms.max(1) as f64) / 60_000.0;
+    let ranges_per_minute = ranges as f64 / minutes;
+    if ranges > 0 && ranges_per_minute > MAX_RANGES_PER_MINUTE {
+        return Err(Error::Host {
+            code: "plan_implausible".to_string(),
+            message: format!(
+                "plan has {ranges} removal ranges over {minutes:.2} min of analysed audio ({ranges_per_minute:.1} ranges/min, limit {MAX_RANGES_PER_MINUTE:.1})"
+            ),
+        });
+    }
+    if expected_clips > 0 && operations as f64 / expected_clips as f64 > MAX_OPERATIONS_PER_CLIP {
+        return Err(Error::Host {
+            code: "plan_implausible".to_string(),
+            message: format!(
+                "plan has {operations} operations for {expected_clips} expected clips ({:.1} per clip, limit {MAX_OPERATIONS_PER_CLIP:.1})",
+                operations as f64 / expected_clips as f64
+            ),
+        });
+    }
+    Ok(())
+}
+
 async fn failure_report(
     mut report: RunReport,
     status: RunStatus,
@@ -771,6 +813,17 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         },
         batch_range_limit: request.batch_range_limit,
     })?;
+    let analysed_audio_ms: u64 = selection
+        .ranges
+        .iter()
+        .map(|range| range.end_ms.saturating_sub(range.start_ms))
+        .sum();
+    validate_plan_sanity(
+        plan.ranges.len(),
+        plan.operation_count,
+        plan.expected_clips.len(),
+        analysed_audio_ms,
+    )?;
     let components = host.connected_components().await;
     let use_uxp =
         cfg!(feature = "uxp-dev") && runtime.uxp_dev && components.contains(&BridgeComponent::Uxp);

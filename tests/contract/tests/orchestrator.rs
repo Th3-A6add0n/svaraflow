@@ -968,6 +968,73 @@ fn runtime_uxp_dev(callbacks: Arc<RecordingCallbacks>, sampler: ScriptedSampler)
     run_time
 }
 
+fn write_dense_audio(path: &PathBuf) {
+    let rate = 16_000_u32;
+    let mut samples = Vec::with_capacity(rate as usize * 3);
+    for index in 0..rate as usize * 3 {
+        // 40 ms loud, 40 ms silence at 25 fps frame boundaries: ~37 removable
+        // ranges in 3 s (about 750 ranges/min, above the 600/min limit) that
+        // survive frame snapping without merging.
+        let loud = (index / 640) % 2 == 0;
+        let sample = if loud {
+            0.5 * (2.0 * std::f32::consts::PI * 440.0 * index as f32 / rate as f32).sin()
+        } else {
+            0.0
+        };
+        samples.push(sample);
+    }
+    core_audio::testing::write_wav(
+        path,
+        rate,
+        1,
+        &samples,
+        core_audio::testing::WavFormat::Pcm16,
+    )
+    .expect("write dense wav");
+}
+
+#[test]
+fn plan_sanity_rejects_implausible_density_or_operations_per_clip() {
+    // Normal 1,000-cut 15-minute run: ~66 ranges/min, ~5 ops per clip.
+    assert!(core_host::validate_plan_sanity(989, 10_061, 2_000, 900_000).is_ok());
+    let dense = core_host::validate_plan_sanity(10_000, 40_000, 10_000, 60_000)
+        .expect_err("10,000 ranges in one minute must be refused");
+    assert!(
+        matches!(&dense, core_host::Error::Host { code, .. } if code == "plan_implausible"),
+        "unexpected error: {dense:?}"
+    );
+    let ops = core_host::validate_plan_sanity(10, 51, 1, 900_000)
+        .expect_err("51 operations for one clip must be refused");
+    assert!(
+        matches!(&ops, core_host::Error::Host { code, .. } if code == "plan_implausible"),
+        "unexpected error: {ops:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn implausible_plan_is_refused_before_backup_or_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("dense.wav");
+    write_dense_audio(&wav);
+    let host = build_host(&wav, &wav.to_string_lossy(), false);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let mut run_request = request(dir.path());
+    run_request.settings.remove_longer_than_ms = 10;
+    run_request.settings.keep_talks_longer_than_ms = 5;
+    let error = execute_silence_run(&host, &run_request, &run_time)
+        .await
+        .expect_err("dense plan must be refused");
+    assert!(
+        matches!(&error, core_host::Error::Host { code, .. } if code == "plan_implausible"),
+        "unexpected error: {error:?}"
+    );
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.backup_calls, 0, "nothing may be backed up or touched");
+    assert!(state.cut_calls.is_empty(), "no CEP cut batch may run");
+    assert!(state.uxp_cut_calls.is_empty(), "no UXP cut batch may run");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn completed_run_does_all_phases_and_verifies() {
     let dir = tempfile::tempdir().unwrap();

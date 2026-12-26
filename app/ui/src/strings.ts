@@ -507,6 +507,7 @@ export const COPY = {
     stopAndRestore: "Stop and restore",
     restoringBackup: "Restoring the backup.",
     restoreFromJournalTitle: "A run was interrupted",
+    restoreRequired: "An unfinished cut was recorded for this sequence. Restore its backup before starting another run.",
     restoreFromJournalBody: "SvaraFlow closed during a run. Restore the backup made before cutting?",
     restoreNow: "Restore now",
     dismissJournal: "Dismiss",

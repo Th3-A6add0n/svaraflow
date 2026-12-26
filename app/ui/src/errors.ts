@@ -84,7 +84,9 @@ export const ERROR_MESSAGES: Record<string, string> = {
   uxp_retry_exhausted: 'Premiere did not complete the cut after several retries. Restore the backup and try again.',
   batch_action_mismatch: 'The host reported a different number of cut actions than planned. Restore the backup and try again.',
   restore_failed: 'The backup could not be restored. Open the host bin and restore it by hand.',
+  restore_required: 'An unfinished cut was recorded for this sequence. Restore its backup before starting another run.',
   lock_restore_failed: 'The original track lock state could not be restored. Restore the backup or restart the app.',
+  plan_implausible: 'The cut plan looked implausible for this audio, so nothing was changed.',
   run_state: 'The run state is unavailable. Restart the app and try again.',
 };
 

@@ -38,6 +38,27 @@ fn memory_warning_without_premiere_rss_projects_from_zero() {
 }
 
 #[test]
+fn pending_journal_blocks_only_its_own_sequence() {
+    let mut record = RunRecord {
+        id: "journal-1".to_string(),
+        kind: "silence".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        sequence_id: "seq-1".to_string(),
+        backup_id: "backup-1".to_string(),
+        backup_name: "backup-1".to_string(),
+        at: "2026-12-20T00:00:00Z".to_string(),
+        saved_ms: None,
+        restore_available: true,
+        original_locks: Vec::new(),
+    };
+    assert!(pending_blocks_sequence(Some(&record), "seq-1"));
+    assert!(!pending_blocks_sequence(Some(&record), "seq-2"));
+    assert!(!pending_blocks_sequence(None, "seq-1"));
+    record.sequence_id.clear();
+    assert!(!pending_blocks_sequence(Some(&record), "seq-1"));
+}
+
+#[test]
 fn host_connection_serializes_connected_bridge_components() {
     let connection = HostConnection {
         connected: true,

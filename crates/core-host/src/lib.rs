@@ -42,9 +42,9 @@ pub use memory::{
     TARGET_PC_RAM_MB,
 };
 pub use orchestrator::{
-    clips_of, default_work_dir, execute_silence_run, CancelToken, CutPath, NoopCallbacks,
-    PhaseTiming, RunCallbacks, RunProgress, RunReport, RunRequest, RunRuntime, RunStatus,
-    TrackModeChoice,
+    clips_of, default_work_dir, execute_silence_run, validate_plan_sanity, CancelToken, CutPath,
+    NoopCallbacks, PhaseTiming, RunCallbacks, RunProgress, RunReport, RunRequest, RunRuntime,
+    RunStatus, TrackModeChoice, MAX_OPERATIONS_PER_CLIP, MAX_RANGES_PER_MINUTE,
 };
 pub use planner::{
     plan_cut, sort_clips, track_order, verify_clips, ClipDiff, ClipVerification, CutPlan,

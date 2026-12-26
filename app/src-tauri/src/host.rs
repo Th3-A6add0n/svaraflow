@@ -509,6 +509,11 @@ pub async fn sequence_usage(
     .map_err(bridge_error)
 }
 
+fn pending_blocks_sequence(pending: Option<&RunRecord>, sequence_id: &str) -> bool {
+    pending
+        .is_some_and(|record| !record.sequence_id.is_empty() && record.sequence_id == sequence_id)
+}
+
 fn memory_check_for(cuts: usize, sample: &core_host::MemorySample) -> MemoryCheck {
     let projected = core_host::projected_growth_mb(cuts, core_host::MB_PER_CUT_MEASURED);
     MemoryCheck {
@@ -580,6 +585,17 @@ pub async fn silence_run(
         });
     }
     let host = core_host::RemoteHost::new(server(&state)?);
+    if let Some(pending) = state.runs.pending() {
+        let active = core_host::HostAdapter::sequence_get(&host)
+            .await
+            .map_err(bridge_error)?;
+        if pending_blocks_sequence(Some(&pending), &active.id) {
+            return Err(AppError::new(
+                "restore_required",
+                "an unfinished cut was recorded for this sequence; restore its backup before starting another run",
+            ));
+        }
+    }
     let cancel = core_host::CancelToken::new();
     if let Ok(mut jobs) = state.run_jobs.lock() {
         jobs.insert(job_id.clone(), cancel.clone());
