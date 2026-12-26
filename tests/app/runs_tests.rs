@@ -29,6 +29,7 @@ fn record(id: &str, backup_id: &str) -> RunRecord {
         saved_ms: Some(1200),
         restore_available: true,
         original_locks: Vec::new(),
+        restore_step: None,
     }
 }
 
@@ -132,4 +133,39 @@ fn journal_persists_original_track_lock_states() {
         &locks,
         &pending.original_locks
     ));
+}
+
+#[test]
+fn restore_step_is_journaled_and_cleared_after_restore() {
+    let dir = temp_dir("restore-step");
+    let store = RunStore::open(&dir);
+    store.write_journal(record("journal-step", "backup-step"));
+    store.mark_restore_step("backup-step", "restoreClips");
+    let reopened = RunStore::open(&dir);
+    let pending = reopened.pending().expect("pending journal");
+    assert_eq!(pending.restore_step.as_deref(), Some("restoreClips"));
+    assert_eq!(pending.backup_id, "backup-step");
+    reopened.mark_restore_step("backup-step", "readBackVerify");
+    let second = RunStore::open(&dir).pending().expect("pending journal");
+    assert_eq!(second.restore_step.as_deref(), Some("readBackVerify"));
+    reopened.mark_restored("backup-step");
+    assert!(reopened.pending().is_none());
+}
+
+#[test]
+fn restore_from_history_creates_a_resumable_journal() {
+    let dir = temp_dir("restore-history-step");
+    let store = RunStore::open(&dir);
+    store.record(record("run-1", "backup-1"));
+    assert!(store.pending().is_none());
+    store.mark_restore_step("backup-1", "restoreClips");
+    let reopened = RunStore::open(&dir);
+    let pending = reopened.pending().expect("pending journal from history");
+    assert_eq!(pending.backup_id, "backup-1");
+    assert_eq!(pending.sequence_id, "seq-1");
+    assert_eq!(pending.restore_step.as_deref(), Some("restoreClips"));
+    assert!(pending.restore_available);
+    reopened.mark_restored("backup-1");
+    assert!(reopened.pending().is_none());
+    assert!(!reopened.history()[0].restore_available);
 }

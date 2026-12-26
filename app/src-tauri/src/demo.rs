@@ -46,6 +46,10 @@ pub struct RunRecord {
     /// Original lock state of every track before any temporary cut lock.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub original_locks: Vec<core_host::TrackLockState>,
+    /// Last restore step recorded in the crash journal (for resume after a
+    /// bridge loss or host crash mid-restore).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_step: Option<String>,
 }
 
 /// Demo host state.
@@ -219,6 +223,7 @@ impl DemoHost {
             ),
             restore_available: true,
             original_locks: Vec::new(),
+            restore_step: None,
         });
         ApplyReport {
             applied: valid.len() as u64,
@@ -245,6 +250,7 @@ impl DemoHost {
             saved_ms: None,
             restore_available: true,
             original_locks: Vec::new(),
+            restore_step: None,
         });
         ApplyReport {
             applied: plan.chunks.len() as u64,

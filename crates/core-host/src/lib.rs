@@ -69,7 +69,7 @@ pub use protocol::{
     RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TICKS_PER_MS, TICKS_PER_SECOND,
     TRANSITIONS_APPLY, TRANSITIONS_READ, UXP_CUT_BATCH,
 };
-pub use restore::{execute_restore, RestoreReport, RestoreRequest};
+pub use restore::{execute_restore, execute_restore_with_progress, RestoreReport, RestoreRequest};
 pub use security::{constant_time_eq, generate_token};
 pub use server::{
     protocol_major, protocol_version, BridgeServer, HANDSHAKE_TIMEOUT, MAX_MESSAGE_BYTES,

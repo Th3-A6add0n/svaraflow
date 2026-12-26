@@ -1,10 +1,11 @@
 //! Restore one sequence from its host backup through the CEP and UXP bridges.
 //!
 //! B2 route: CEP clears the unlocked working tracks and reads the backup
-//! clips/transitions/markers; UXP clones the backup clips back with fresh
-//! handles per batch; CEP re-adds transitions with QE; UXP replaces the
-//! sequence marker set with the backup markers; then the clip list, markers and
-//! transitions are read back and verified.
+//! clips/transitions/markers; markers are replaced with the backup markers
+//! first (UXP marker action handles become invalid after UXP clip edits on
+//! 26.5.2); UXP clones the backup clips back with fresh handles per track
+//! transaction; CEP re-adds transitions with QE; then the clip list, markers
+//! and transitions are read back and verified.
 
 use std::time::Instant;
 
@@ -134,6 +135,19 @@ pub async fn execute_restore<H: HostAdapter + ?Sized>(
     host: &H,
     request: &RestoreRequest,
 ) -> Result<RestoreReport> {
+    execute_restore_with_progress(host, request, |_| {}).await
+}
+
+/// Restore one sequence and report each step as it starts, so a crash journal
+/// can record how far a restore got and the next session can resume it.
+pub async fn execute_restore_with_progress<H: HostAdapter + ?Sized, F>(
+    host: &H,
+    request: &RestoreRequest,
+    on_step: F,
+) -> Result<RestoreReport>
+where
+    F: Fn(&str) + Send + Sync,
+{
     let started = Instant::now();
     let mut phases = Vec::new();
     let components = host.connected_components().await;
@@ -141,6 +155,7 @@ pub async fn execute_restore<H: HostAdapter + ?Sized>(
         && crate::dev_switch::uxp_dev_enabled()
         && components.contains(&BridgeComponent::Uxp);
 
+    on_step("prepare");
     let prepare_started = Instant::now();
     let prepare = host
         .restore_prepare(&RestorePrepareRequest {
@@ -165,56 +180,10 @@ pub async fn execute_restore<H: HostAdapter + ?Sized>(
     };
     let locked = prepare.locked.clone();
 
-    let batch_started = Instant::now();
-    let batch_report = host
-        .restore_batch(&RestoreBatchRequest {
-            request_id: "restore".to_string(),
-            batch_index: 0,
-            batch_count: 1,
-            sequence_id: request.sequence_id.clone(),
-            working_name: request.sequence_name.clone(),
-            backup_name: request.backup_name.clone(),
-            tracks: tracks.clone(),
-            locked: locked.clone(),
-            last_batch: true,
-        })
-        .await?;
-    phases.push(PhaseTiming {
-        phase: "restoreClips".to_string(),
-        elapsed_ms: elapsed_ms(batch_started),
-    });
-
-    let transitions_started = Instant::now();
-    let mut transitions_report: Option<BatchReport> = None;
-    if !prepare.transitions.is_empty() {
-        let add: Vec<TransitionReAdd> = prepare
-            .transitions
-            .iter()
-            .map(|transition| TransitionReAdd {
-                track: transition.track,
-                name: transition.name.clone(),
-                start: transition.start,
-                end: transition.end,
-                target_start: transition.end,
-            })
-            .collect();
-        transitions_report = Some(
-            host.transitions_apply(&TransitionsApplyRequest {
-                request_id: "restore-transitions".to_string(),
-                batch_index: 0,
-                sequence_id: request.sequence_id.clone(),
-                sequence_name: request.sequence_name.clone(),
-                remove: Vec::new(),
-                add,
-            })
-            .await?,
-        );
-    }
-    phases.push(PhaseTiming {
-        phase: "restoreTransitions".to_string(),
-        elapsed_ms: elapsed_ms(transitions_started),
-    });
-
+    // Replace markers before restoring clips: on Premiere 26.5.2 UXP marker
+    // action constructors reject marker handles after UXP clip edits, while
+    // they work immediately after the CEP prepare edit.
+    on_step("restoreMarkers");
     let markers_started = Instant::now();
     let current_markers = host
         .clips_read(&ClipsReadRequest {
@@ -257,6 +226,59 @@ pub async fn execute_restore<H: HostAdapter + ?Sized>(
         elapsed_ms: elapsed_ms(markers_started),
     });
 
+    on_step("restoreClips");
+    let batch_started = Instant::now();
+    let batch_report = host
+        .restore_batch(&RestoreBatchRequest {
+            request_id: "restore".to_string(),
+            batch_index: 0,
+            batch_count: 1,
+            sequence_id: request.sequence_id.clone(),
+            working_name: request.sequence_name.clone(),
+            backup_name: request.backup_name.clone(),
+            tracks: tracks.clone(),
+            locked: locked.clone(),
+            last_batch: true,
+        })
+        .await?;
+    phases.push(PhaseTiming {
+        phase: "restoreClips".to_string(),
+        elapsed_ms: elapsed_ms(batch_started),
+    });
+
+    on_step("restoreTransitions");
+    let transitions_started = Instant::now();
+    let mut transitions_report: Option<BatchReport> = None;
+    if !prepare.transitions.is_empty() {
+        let add: Vec<TransitionReAdd> = prepare
+            .transitions
+            .iter()
+            .map(|transition| TransitionReAdd {
+                track: transition.track,
+                name: transition.name.clone(),
+                start: transition.start,
+                end: transition.end,
+                target_start: transition.end,
+            })
+            .collect();
+        transitions_report = Some(
+            host.transitions_apply(&TransitionsApplyRequest {
+                request_id: "restore-transitions".to_string(),
+                batch_index: 0,
+                sequence_id: request.sequence_id.clone(),
+                sequence_name: request.sequence_name.clone(),
+                remove: Vec::new(),
+                add,
+            })
+            .await?,
+        );
+    }
+    phases.push(PhaseTiming {
+        phase: "restoreTransitions".to_string(),
+        elapsed_ms: elapsed_ms(transitions_started),
+    });
+
+    on_step("readBackVerify");
     let verify_started = Instant::now();
     let readback = host
         .clips_read(&ClipsReadRequest {

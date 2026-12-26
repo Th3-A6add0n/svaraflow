@@ -96,6 +96,57 @@ impl RunStore {
         self.journal.lock().ok().and_then(|journal| journal.clone())
     }
 
+    /// Record the restore step in the pending journal so the next session
+    /// can resume restore after a bridge loss or host crash mid-restore.
+    /// A restore started from history (no cut journal) creates a journal
+    /// entry, so a crash mid-restore is still offered on the next start.
+    pub fn mark_restore_step(&self, backup_id: &str, step: &str) {
+        if let Ok(mut runs) = self.runs.lock() {
+            let mut changed = false;
+            for run in runs.iter_mut() {
+                if run.backup_id == backup_id && run.restore_available {
+                    run.restore_step = Some(step.to_string());
+                    changed = true;
+                }
+            }
+            if changed {
+                self.save_runs(&runs);
+            }
+        }
+        let updated = {
+            let mut journal = match self.journal.lock() {
+                Ok(journal) => journal,
+                Err(_) => return,
+            };
+            if let Some(entry) = journal.as_mut() {
+                if entry.backup_id == backup_id {
+                    entry.restore_step = Some(step.to_string());
+                    self.save_journal(&journal);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        };
+        if updated {
+            return;
+        }
+        let source = self
+            .runs
+            .lock()
+            .ok()
+            .and_then(|runs| runs.iter().find(|run| run.backup_id == backup_id).cloned());
+        if let Some(mut entry) = source {
+            entry.restore_step = Some(step.to_string());
+            if let Ok(mut journal) = self.journal.lock() {
+                *journal = Some(entry);
+                self.save_journal(&journal);
+            }
+        }
+    }
+
     /// Mark matching runs restored and clear a matching journal.
     pub fn mark_restored(&self, backup_id: &str) {
         if let Ok(mut runs) = self.runs.lock() {

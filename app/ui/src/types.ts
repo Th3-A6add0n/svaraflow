@@ -362,6 +362,7 @@ export interface RunRecord {
   savedMs?: number;
   restoreAvailable: boolean;
   originalLocks?: TrackLockState[];
+  restoreStep?: string;
 }
 
 export type RunStatus =

@@ -316,13 +316,14 @@ pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Re
             (sequence.id, sequence.name)
         }
     };
-    let report = core_host::execute_restore(
+    let report = core_host::execute_restore_with_progress(
         &host,
         &core_host::RestoreRequest {
             sequence_id,
             sequence_name,
             backup_name: backup_id.clone(),
         },
+        |step| state.runs.mark_restore_step(&backup_id, step),
     )
     .await
     .map_err(bridge_error)?;
@@ -433,6 +434,7 @@ impl core_host::RunCallbacks for AppRunCallbacks {
                 saved_ms: None,
                 restore_available: true,
                 original_locks: snapshot.original_locks,
+                restore_step: None,
             });
         }
         let _ = self.app.emit(
@@ -654,6 +656,7 @@ pub async fn silence_run(
                         | core_host::RunStatus::MemoryStopped
                 ) && (report.batches_applied > 0 || report.restore_offered),
                 original_locks: sequence_snapshot.original_locks.clone(),
+                restore_step: None,
             });
         }
     }
