@@ -421,18 +421,18 @@ fn analyze_energy_with_threshold(
 ///
 /// The caller runs the VAD (for example [`crate::SileroVad`]) over the whole
 /// timeline and passes its speech sample ranges. Only frames in the
-/// non-speech ranges above [`DIGITAL_SILENCE_DB`] are used: their lower
-/// quartile is the room-noise floor and the automatic threshold is the floor
-/// plus [`VAD_THRESHOLD_OFFSET_DB`], floored to a whole dB. Digital-zero gaps
-/// and speech frames never move the threshold. No VAD range is used by the cut
-/// itself: the energy method of [`analyze`] runs unchanged with that threshold,
-/// so short-talk cleanup, margins and removal length behave exactly as before.
+/// non-speech ranges above -90 dBFS are used: their lower quartile is the
+/// room-noise floor and the automatic threshold is the floor plus a 16 dB
+/// gate, floored to a whole dB. Digital-zero gaps and speech frames never move
+/// the threshold. No VAD range is used by the cut itself: the energy method of
+/// [`analyze`] runs unchanged with that threshold, so short-talk cleanup,
+/// margins and removal length behave exactly as before.
 ///
 /// Manual settings ignore `speech_ranges`. When the VAD labelled every audible
 /// frame as speech (no non-speech frame is left to measure), or the input is
-/// empty, the safe [`FALLBACK_THRESHOLD_DB`] is returned with
-/// `threshold_fallback` set to `true`; the caller uses the energy auto-dB
-/// fallback when the model itself is missing.
+/// empty, the safe fallback threshold is returned with `threshold_fallback`
+/// set to `true`; the caller uses the energy auto-dB fallback when the model
+/// itself is missing.
 pub fn analyze_with_vad(
     pcm: &[f32],
     settings: &SilenceSettings,
