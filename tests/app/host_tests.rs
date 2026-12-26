@@ -50,6 +50,7 @@ fn pending_journal_blocks_only_its_own_sequence() {
         saved_ms: None,
         restore_available: true,
         original_locks: Vec::new(),
+        restore_step: None,
     };
     assert!(pending_blocks_sequence(Some(&record), "seq-1"));
     assert!(!pending_blocks_sequence(Some(&record), "seq-2"));

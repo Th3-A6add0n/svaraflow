@@ -39,6 +39,8 @@ class UxpSequenceActivationTests(unittest.TestCase):
         source = MAIN.read_text(encoding="utf-8")
         self.assertIn('errorCodeError("cut_transaction_failed"', source)
         self.assertIn('errorCodeError("item_handle_invalid", message)', source)
+        self.assertIn('"cut_verify_failed"', source)
+        self.assertIn("const expectedAfter =", source)
         self.assertNotIn("freshItems", source)
         self.assertIn("const matchedItem = items[target.index];", source)
         self.assertIn("Re-fetching by index after", source)
@@ -64,6 +66,39 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn('if (type === "clips.read") return svfClipsRead(payload);', ops)
         self.assertIn("function svfClipsRead(payload)", ops)
         self.assertIn("function svfMarkersApply(payload)", ops)
+
+    def test_uxp_restore_uses_fresh_handles_per_action_and_settle_readback(self) -> None:
+        source = MAIN.read_text(encoding="utf-8")
+        self.assertNotIn("tryCloneBatch", source)
+        self.assertIn("async function cloneOneRestoreItem(", source)
+        self.assertIn("async function settleRestoreTrack(", source)
+        self.assertIn("async function handleRestoreBatch(payload)", source)
+        self.assertIn("restoreClipListMatches(actual, expectedRows)", source)
+        self.assertIn('errorCodeError(\n          "restore_clone_failed"', source)
+        self.assertIn('"project_save_failed"', source)
+        # The cloneOneRestoreItem function re-fetches backupContext and fresh
+        # source items inside its bounded per-item attempt loop.
+        start = source.index("async function cloneOneRestoreItem(")
+        body = source[start : source.index("async function handleRestoreBatch(", start)]
+        self.assertIn("const context = await backupContext(", body)
+        self.assertIn("getTrackItems(ppro.Constants.TrackItemType.CLIP, false)", body)
+        self.assertIn("createCloneTrackItemAction(", body)
+        self.assertIn("for (let attempt = 1; attempt <= 5", body)
+        # settleRestoreTrack re-fetches fresh context before every read-back.
+        settle_start = source.index("async function settleRestoreTrack(")
+        settle_body = source[settle_start:start]
+        self.assertIn("const check = await backupContext(", settle_body)
+        self.assertIn("await readRestoreTrack(check", settle_body)
+
+    def test_both_executors_define_read_markers_and_restore(self) -> None:
+        uxp = MAIN.read_text(encoding="utf-8")
+        for operation in ('"restore.batch"', '"markers.apply"', '"clips.read"', '"uxp.cut.batch"'):
+            self.assertIn(f"{operation}:", uxp, operation)
+        main = CEP_MAIN.read_text(encoding="utf-8")
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        for operation in ('"restore.batch"', '"markers.apply"', '"clips.read"', '"cut.batch"'):
+            self.assertIn(f"{operation}: true", main, operation)
+            self.assertIn(f'if (type === "{operation[1:-1]}") return svf', ops, operation)
 
     def test_cep_implements_stable_restore_batch(self) -> None:
         main = CEP_MAIN.read_text(encoding="utf-8")

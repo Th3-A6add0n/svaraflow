@@ -429,30 +429,124 @@ async function backupContext(backupName, workingName, sequenceId) {
   return { project: base.project, working: base.working, backup, editor };
 }
 
-async function tryCloneBatch(context, slice, videoOffset, audioOffset, label) {
-  let ok = false;
-  let failure = null;
-  try {
-    context.project.lockedAccess(() => {
-      ok = context.project.executeTransaction((compound) => {
-        for (const item of slice) {
-          compound.addAction(
-            context.editor.createCloneTrackItemAction(
-              item,
-              tick("0"),
-              videoOffset,
-              audioOffset,
-              true,
-              false
-            )
-          );
-        }
-      }, label);
-    });
-  } catch (error) {
-    failure = String(error && error.message ? error.message : error);
+function restoreClipSignature(row) {
+  return [
+    String(row.track.kind),
+    String(row.track.index),
+    String(row.name),
+    String(row.start),
+    String(row.end),
+    String(row.inPoint),
+    String(row.outPoint),
+    String(row.speed),
+    row.enabled ? "1" : "0",
+    String(row.projectItem || "")
+  ].join("|");
+}
+
+function restoreClipListMatches(actual, expected) {
+  if (actual.length !== expected.length) return false;
+  for (let index = 0; index < expected.length; index += 1) {
+    if (restoreClipSignature(actual[index]) !== restoreClipSignature(expected[index])) {
+      return false;
+    }
   }
-  return { ok, failure };
+  return true;
+}
+
+async function readRestoreTrack(context, kind, index) {
+  return readClips(context.working, [{ kind, index: Number(index) }]);
+}
+
+async function readBackupTrack(context, kind, index) {
+  return readClips(context.backup, [{ kind, index: Number(index) }]);
+}
+
+async function settleRestoreTrack(payload, ref, expectedRows) {
+  // Bounded settle check: re-fetch every handle and wait until our read-back
+  // equals the expected clip list for this track.
+  for (let attempt = 1; attempt <= 12; attempt += 1) {
+    try {
+      const check = await backupContext(payload.backupName, payload.workingName, payload.sequenceId);
+      const actual = await readRestoreTrack(check, ref.kind, ref.index);
+      if (restoreClipListMatches(actual, expectedRows)) {
+        return { settled: true, attempts: attempt, actual };
+      }
+      if (attempt === 12) {
+        return { settled: false, attempts: attempt, actual };
+      }
+    } catch (ignoredSettle) {
+      // Transient reconnect; retry the fresh read-back within the bound.
+    }
+    await sleep(25);
+  }
+  return { settled: false, attempts: 12, actual: [] };
+}
+
+async function cloneOneRestoreItem(payload, ref, itemIndex, expectedCount, label) {
+  let lastFailure = null;
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    if (attempt > 1) await sleep(30);
+    try {
+      // Fresh handles before every action: project, working sequence, backup
+      // sequence, editor, source track and track items are all re-fetched.
+      const context = await backupContext(payload.backupName, payload.workingName, payload.sequenceId);
+      const sourceTrack =
+        ref.kind === "video"
+          ? await context.backup.getVideoTrack(Number(ref.index))
+          : await context.backup.getAudioTrack(Number(ref.index));
+      if (!sourceTrack) {
+        throw errorCodeError("track_missing", "backup track " + ref.kind + " " + ref.index + " is missing");
+      }
+      const items = await sourceTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false);
+      if (items.length !== expectedCount) {
+        lastFailure = "source count changed on " + ref.kind + " " + ref.index + " (" + items.length + " vs " + expectedCount + ")";
+        continue;
+      }
+      const sourceItem = items[itemIndex];
+      if (!sourceItem) {
+        lastFailure = "source item missing at index " + itemIndex;
+        continue;
+      }
+      const videoOffset = ref.kind === "video" ? 0 : -1;
+      const audioOffset = ref.kind === "audio" ? 0 : -1;
+      let ok = false;
+      let failure = null;
+      try {
+        context.project.lockedAccess(() => {
+          ok = context.project.executeTransaction((compound) => {
+            compound.addAction(
+              context.editor.createCloneTrackItemAction(
+                sourceItem,
+                tick("0"),
+                videoOffset,
+                audioOffset,
+                true,
+                false
+              )
+            );
+          }, label + " item " + itemIndex + " attempt " + attempt);
+        });
+      } catch (error) {
+        failure = String(error && error.message ? error.message : error);
+      }
+      if (ok) {
+        return { ok: true, attempts: attempt, failure: null };
+      }
+      lastFailure = failure || "clone transaction returned false";
+      const retryable = /no longer valid|invalid parameter|illegal parameter|not valid/i.test(lastFailure);
+      if (!retryable) {
+        return { ok: false, attempts: attempt, failure: lastFailure };
+      }
+    } catch (error) {
+      lastFailure = String(error && error.message ? error.message : error);
+      if (error && error.svfCode === "backup_missing") throw error;
+      if (!/no longer valid|invalid parameter|illegal parameter|not valid/i.test(lastFailure)) {
+        return { ok: false, attempts: attempt, failure: lastFailure };
+      }
+    }
+  }
+  return { ok: false, attempts: 5, failure: lastFailure || "clone failed" };
 }
 
 async function handleRestoreBatch(payload) {
@@ -465,63 +559,75 @@ async function handleRestoreBatch(payload) {
   const failures = [];
   for (const ref of payload.tracks || []) {
     if (lockedSet.has(String(ref.kind) + ":" + String(ref.index))) continue;
-    let expectedCount = 0;
-    let done = false;
-    for (let attempt = 1; attempt <= 10 && !done; attempt += 1) {
-      if (attempt > 1) {
-        retries += 1;
-        await sleep(30);
-      }
-      try {
-        const context = await backupContext(payload.backupName, payload.workingName, payload.sequenceId);
-        const sourceTrack =
-          ref.kind === "video"
-            ? await context.backup.getVideoTrack(Number(ref.index))
-            : await context.backup.getAudioTrack(Number(ref.index));
-        if (!sourceTrack) throw errorCodeError("track_missing", "backup track " + ref.kind + " " + ref.index + " is missing");
-        const items = await sourceTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false);
-        if (attempt === 1) expectedCount = items.length;
-        if (items.length !== expectedCount) {
-          failures.push("source count changed on " + ref.kind + " " + ref.index);
-          continue;
-        }
-        if (items.length === 0) {
-          done = true;
-          break;
-        }
-        const videoOffset = ref.kind === "video" ? 0 : -1;
-        const audioOffset = ref.kind === "audio" ? 0 : -1;
-        const outcome = await tryCloneBatch(
-          context,
-          items,
-          videoOffset,
-          audioOffset,
-          "SvaraFlow restore " + ref.kind + " " + ref.index + " attempt " + attempt
+    let expectedRows = [];
+    try {
+      const initial = await backupContext(payload.backupName, payload.workingName, payload.sequenceId);
+      expectedRows = await readBackupTrack(initial, ref.kind, ref.index);
+    } catch (error) {
+      throw error;
+    }
+    if (expectedRows.length === 0) continue;
+    let clonedOnTrack = 0;
+    let trackDone = false;
+    for (let itemIndex = 0; itemIndex < expectedRows.length && !trackDone; itemIndex += 1) {
+      const label = "SvaraFlow restore " + ref.kind + " " + ref.index;
+      const outcome = await cloneOneRestoreItem(payload, ref, itemIndex, expectedRows.length, label);
+      if (!outcome.ok) {
+        failures.push(outcome.failure || "clone failed");
+        throw errorCodeError(
+          "restore_clone_failed",
+          "could not clone " + ref.kind + " " + ref.index + " item " + itemIndex + ": " + (outcome.failure || "clone failed")
         );
-        if (outcome.ok) {
-          cloned += items.length;
-          done = true;
-          break;
-        }
-        if (outcome.failure) failures.push(outcome.failure);
-      } catch (error) {
-        failures.push(String(error && error.message ? error.message : error));
-        if (error && error.svfCode === "backup_missing") throw error;
+      }
+      retries += outcome.attempts - 1;
+      clonedOnTrack += 1;
+      cloned += 1;
+      const settled = await settleRestoreTrack(
+        payload,
+        ref,
+        expectedRows.slice(0, clonedOnTrack)
+      );
+      if (!settled.settled) {
+        failures.push("settle check failed after " + ref.kind + " " + ref.index + " item " + itemIndex);
+        throw errorCodeError(
+          "restore_clone_failed",
+          "settle check failed after cloning " + ref.kind + " " + ref.index + " item " + itemIndex +
+            " (" + settled.actual.length + " of " + clonedOnTrack + " clips read back)"
+        );
+      }
+      if (clonedOnTrack === expectedRows.length) {
+        trackDone = true;
       }
     }
-    if (!done) {
-      throw errorCodeError("restore_clone_failed", "could not clone " + ref.kind + " " + ref.index + ": " + failures.slice(-3).join("; "));
+    // Step verification: the whole restored track must equal the backup list.
+    const verified = await settleRestoreTrack(payload, ref, expectedRows);
+    if (!verified.settled) {
+      failures.push("track verification failed for " + ref.kind + " " + ref.index);
+      throw errorCodeError(
+        "restore_verification_failed",
+        "restored " + ref.kind + " " + ref.index + " does not match the backup clip list"
+      );
     }
   }
   if (payload.lastBatch) {
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
+    let saved = false;
+    let saveError = null;
+    for (let attempt = 1; attempt <= 3 && !saved; attempt += 1) {
       try {
         const context = await backupContext(payload.backupName, payload.workingName, payload.sequenceId);
         await context.project.save();
-        break;
-      } catch (ignoredSave) {
-        await sleep(30);
+        saved = true;
+      } catch (error) {
+        saveError = error;
+        if (attempt < 3) await sleep(30);
       }
+    }
+    if (!saved) {
+      throw errorCodeError(
+        "project_save_failed",
+        "could not save project after restore: " +
+          String(saveError && saveError.message ? saveError.message : saveError)
+      );
     }
   }
   return {
@@ -801,6 +907,34 @@ async function runUxpCutBatchAttempt(payload, started) {
   }
   if (!ok) {
     throw errorCodeError("cut_transaction_failed", "UXP cut transaction returned false for " + phase);
+  }
+  // Settle check after the transaction: re-fetch the sequence/track and wait
+  // (bounded) until the clip count matches the expected post-action count.
+  const expectedAfter =
+    starts.length +
+    (phase === "clone" ? prepared.length : phase === "removeOriginals" ? -prepared.length : 0);
+  let settled = false;
+  for (let settleAttempt = 1; settleAttempt <= 20 && !settled; settleAttempt += 1) {
+    await sleep(25);
+    try {
+      const freshSequence = await activateSequenceById(project, sequenceId);
+      const freshTrack =
+        kind === "video"
+          ? await freshSequence.getVideoTrack(index)
+          : await freshSequence.getAudioTrack(index);
+      const settledItems =
+        (await freshTrack.getTrackItems(ppro.Constants.TrackItemType.CLIP, false)) || [];
+      if (settledItems.length === expectedAfter) settled = true;
+    } catch (ignoredSettle) {
+      // Transient reconnect: retry the fresh read-back within the bound.
+    }
+  }
+  if (!settled) {
+    throw errorCodeError(
+      "cut_verify_failed",
+      "UXP cut " + phase + " on " + kind + " " + index +
+        " did not settle to " + expectedAfter + " clips"
+    );
   }
   const counts = {};
   if (phase === "clone") {

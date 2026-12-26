@@ -7,18 +7,18 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use core_host::{
-    execute_restore, execute_silence_run, lock_states_match, ApplyReport, AudioMap,
-    AudioRenderRequest, AudioRenderResponse, AudioTrack, BackupInfo, BatchCounts, BatchReport,
-    BridgeComponent, CancelToken, CaptionPlan, ClipsReadRequest, ClipsReadResponse,
-    CutBatchRequest, CutOperation, CutPath, Error, HostAdapter, LocksRestoreRequest,
-    LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, MemoryChoice,
-    MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks, RestoreBatchRequest,
-    RestorePrepareRequest, RestorePrepareResponse, RestoreRequest, RunCallbacks, RunProgress,
-    RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection, SequenceInfo,
-    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind, TrackLockState,
-    TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
-    TransitionsReadResponse, UxpCutBatchRequest, UxpCutTransaction, VideoTrack, TICKS_PER_MS,
-    TICKS_PER_SECOND,
+    execute_restore, execute_restore_with_progress, execute_silence_run, lock_states_match,
+    ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, AudioTrack, BackupInfo,
+    BatchCounts, BatchReport, BridgeComponent, CancelToken, CaptionPlan, ClipsReadRequest,
+    ClipsReadResponse, CutBatchRequest, CutOperation, CutPath, Error, HostAdapter,
+    LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove,
+    MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks,
+    RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, RestoreRequest,
+    RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection,
+    SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind,
+    TrackLockState, TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest,
+    TransitionsReadRequest, TransitionsReadResponse, UxpCutBatchRequest, UxpCutTransaction,
+    VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
 };
 
 fn frames(count: u64) -> Tick {
@@ -102,6 +102,7 @@ struct FakeHost {
     corrupt_after_cut: AtomicBool,
     render_silent_middle: AtomicBool,
     render_error: AtomicBool,
+    fail_restore_batch: AtomicBool,
 }
 
 fn clip_on(track: core_host::TrackRef, name: &str, end: Tick) -> core_host::ClipInfo {
@@ -240,6 +241,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
         corrupt_after_cut: AtomicBool::new(false),
         render_silent_middle: AtomicBool::new(true),
         render_error: AtomicBool::new(false),
+        fail_restore_batch: AtomicBool::new(false),
     }
 }
 
@@ -640,6 +642,12 @@ impl HostAdapter for FakeHost {
     }
 
     async fn restore_batch(&self, request: &RestoreBatchRequest) -> core_host::Result<BatchReport> {
+        if self.fail_restore_batch.load(Ordering::SeqCst) {
+            return Err(Error::Host {
+                code: "host_lost".to_string(),
+                message: "bridge was lost mid-restore".to_string(),
+            });
+        }
         let mut state = self.state.lock().unwrap();
         state.clips = state.backup_clips.clone();
         state.transitions.clear();
@@ -1495,6 +1503,66 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
         state.restore_prepare_requests[0].preserve_unsupported,
         "the stable CEP restore preserves non-insertable clips for retrimming"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), true);
+    let steps = Arc::new(Mutex::new(Vec::<String>::new()));
+    let recorder = steps.clone();
+    let report = execute_restore_with_progress(
+        &host,
+        &RestoreRequest {
+            sequence_id: "seq-1".to_string(),
+            sequence_name: "Test sequence".to_string(),
+            backup_name: "backup-1".to_string(),
+        },
+        move |step| recorder.lock().unwrap().push(step.to_string()),
+    )
+    .await
+    .expect("restore");
+    assert_eq!(report.status, "completed");
+    let recorded = steps.lock().unwrap().clone();
+    for expected in [
+        "prepare",
+        "restoreClips",
+        "restoreTransitions",
+        "restoreMarkers",
+        "readBackVerify",
+    ] {
+        assert!(
+            recorded.iter().any(|step| step == expected),
+            "missing step {expected} in {recorded:?}"
+        );
+    }
+    assert_eq!(recorded.first().map(String::as_str), Some("prepare"));
+    assert_eq!(recorded.last().map(String::as_str), Some("readBackVerify"));
+
+    // A bridge loss mid-restore stops at the failed step; the journal keeps
+    // the last recorded step so the next session resumes the restore.
+    host.fail_restore_batch.store(true, Ordering::SeqCst);
+    let failed_steps = Arc::new(Mutex::new(Vec::<String>::new()));
+    let failed_recorder = failed_steps.clone();
+    let failed = execute_restore_with_progress(
+        &host,
+        &RestoreRequest {
+            sequence_id: "seq-1".to_string(),
+            sequence_name: "Test sequence".to_string(),
+            backup_name: "backup-1".to_string(),
+        },
+        move |step| failed_recorder.lock().unwrap().push(step.to_string()),
+    )
+    .await;
+    assert!(failed.is_err());
+    let failed_recorded = failed_steps.lock().unwrap().clone();
+    assert_eq!(
+        failed_recorded.last().map(String::as_str),
+        Some("restoreClips")
+    );
+    assert!(!failed_recorded.iter().any(|step| step == "restoreMarkers"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
