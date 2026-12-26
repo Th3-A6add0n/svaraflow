@@ -67,9 +67,9 @@ const SPEEDS = [1, 1.2, 1.5, 1.7, 2];
 
 const DEFAULT_TIMING: SilenceTiming = {
   removeLongerThanMs: 50,
-  keepTalksLongerThanMs: 100,
-  marginBeforeMs: 60,
-  marginAfterMs: 80,
+  keepTalksLongerThanMs: 50,
+  marginBeforeMs: 50,
+  marginAfterMs: 50,
 };
 
 function defaultSettings(timing: SilenceTiming = DEFAULT_TIMING): SilenceSettings {

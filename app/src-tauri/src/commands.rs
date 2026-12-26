@@ -264,6 +264,21 @@ pub(crate) fn mix_cached(
     Ok(mixed)
 }
 
+/// Product silence analysis with the verified Silero v6 speech detector.
+pub(crate) fn analyze_with_vad_pcm(
+    models_dir: &Path,
+    pcm: &[f32],
+    settings: &core_audio::SilenceSettings,
+) -> Result<core_audio::SilenceResult, AppError> {
+    let vad_path = crate::models::vad_model_path(models_dir)?;
+    let detector = core_audio::SileroVad::new(&vad_path, core_audio::VadSettings::default())
+        .map_err(|error| AppError::new("vad_failed", error.to_string()))?;
+    let speech = detector
+        .speech(pcm)
+        .map_err(|error| AppError::new("vad_failed", error.to_string()))?;
+    core_audio::analyze_with_vad(pcm, settings, &speech).map_err(audio_error)
+}
+
 /// Waveform transform used by `waveform_map`; state-free so tests call the
 /// same code as the command.
 pub(crate) fn waveform_map_from_pcm(pcm: &[f32], window_ms: u32) -> WaveformData {
@@ -330,8 +345,10 @@ pub async fn analyze_silence_map(
 ) -> Result<core_audio::SilenceResult, AppError> {
     let pcm_cache = state.pcm_cache.clone();
     let mix_cache = state.mix_cache.clone();
+    let models_dir = state.models.models_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        analyze_silence_map_cached(&clips, range, &settings, &pcm_cache, &mix_cache)
+        let pcm = mix_cached(&clips, range, &pcm_cache, &mix_cache)?;
+        analyze_with_vad_pcm(&models_dir, &pcm, &settings)
     })
     .await
     .map_err(|error| AppError::new("worker_failed", error.to_string()))?
@@ -435,7 +452,7 @@ pub async fn analyze_silence_file(
         store_pcm(&state, &media, decoded.clone());
         decoded
     };
-    core_audio::analyze(&pcm, &settings).map_err(audio_error)
+    analyze_with_vad_pcm(&state.models.models_dir, &pcm, &settings)
 }
 
 /// Decode a media file and return waveform peaks and the dB frame series.

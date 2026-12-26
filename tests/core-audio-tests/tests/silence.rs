@@ -3,8 +3,8 @@
 
 use core_audio::testing::{sine_wave, white_noise};
 use core_audio::{
-    analyze, analyze_with_speech, rms_db_frames, Range, SilenceMode, SilenceResult,
-    SilenceSettings, MIN_DB, TARGET_SAMPLE_RATE,
+    analyze, analyze_with_speech, analyze_with_vad, rms_db_frames, Range, SilenceMode,
+    SilenceResult, SilenceSettings, MIN_DB, TARGET_SAMPLE_RATE,
 };
 use proptest::prelude::*;
 
@@ -157,6 +157,93 @@ fn auto_threshold_scales_with_the_noise_floor() {
             removals[1].start_ms
         );
     }
+}
+
+#[test]
+fn vad_guided_threshold_ignores_digital_silence() {
+    let signal = concat(&[
+        vec![0.0; 16 * 1_000],
+        noise(-50.0, 1_000, 51),
+        tone(-20.0, 1_000),
+        noise(-50.0, 1_000, 53),
+        vec![0.0; 16 * 1_000],
+    ]);
+    let speech = 2_000 * 16..3_000 * 16;
+    let result = analyze_with_vad(&signal, &settings(300, 100, 0, 0), &[speech])
+        .expect("VAD-guided analysis");
+    let floor = noise_floor(&signal[16 * 1_000..16 * 2_000]);
+    assert!(!result.threshold_fallback);
+    assert!(
+        result.detected_db > floor && result.detected_db < -20.0,
+        "threshold {} is not between noise {} and speech -20",
+        result.detected_db,
+        floor
+    );
+    assert_eq!(
+        result.keep,
+        vec![Range {
+            start_ms: 2_000,
+            end_ms: 3_000
+        }]
+    );
+    assert_tiles(&result, 5_000);
+}
+
+#[test]
+fn vad_guided_threshold_protects_word_edges_near_vad_speech() {
+    let mut signal = noise(-50.0, 1_600, 61);
+    for (start_ms, duration_ms) in [(200_u32, 60_u32), (750, 60), (900, 400)] {
+        let burst = tone(-20.0, duration_ms);
+        let offset = start_ms as usize * 16;
+        for (index, value) in burst.iter().enumerate() {
+            signal[offset + index] += *value;
+        }
+    }
+    // Only the main 900..1300 ms tone is declared as VAD speech. The burst at
+    // 750..810 ms lies within the keep-talk guard of that region and must not
+    // be swallowed; the far burst at 200..260 ms is not protected.
+    let speech = 900 * 16..1_300 * 16;
+    let result = analyze_with_vad(&signal, &settings(300, 100, 0, 0), &[speech])
+        .expect("VAD-guided analysis");
+    assert_eq!(
+        result.keep,
+        vec![Range {
+            start_ms: 750,
+            end_ms: 1_300
+        }],
+        "word-edge burst near VAD speech must stay, far short burst must be swallowed"
+    );
+    assert_tiles(&result, 1_600);
+}
+
+#[test]
+fn vad_guided_noise_only_and_speech_only_use_the_safe_fallback() {
+    let noise_only = noise(-50.0, 2_000, 63);
+    let result = analyze_with_vad(&noise_only, &settings(300, 100, 0, 0), &[])
+        .expect("noise-only VAD-guided analysis");
+    assert!(result.threshold_fallback);
+    assert_eq!(
+        result.keep,
+        vec![Range {
+            start_ms: 0,
+            end_ms: 2_000
+        }]
+    );
+    assert_tiles(&result, 2_000);
+
+    let speech_only = tone(-20.0, 2_000);
+    let range = 0..speech_only.len();
+    let result = analyze_with_vad(&speech_only, &settings(300, 100, 0, 0), &[range])
+        .expect("speech-only VAD-guided analysis");
+    assert!(result.threshold_fallback);
+    assert_eq!(
+        result.keep,
+        vec![Range {
+            start_ms: 0,
+            end_ms: 2_000
+        }]
+    );
+    assert_tiles(&result, 2_000);
 }
 
 #[test]

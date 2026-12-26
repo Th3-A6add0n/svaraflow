@@ -63,22 +63,21 @@ fn the_shipped_silence_presets_load() {
     assert_eq!(bundle.default_id.as_deref(), Some("jumpy"));
     assert_eq!(bundle.presets.len(), 5);
 
-    let ids: Vec<&str> = bundle
-        .presets
-        .iter()
-        .map(|preset| preset.id.as_str())
-        .collect();
-    assert_eq!(ids, vec!["calm", "measured", "paced", "energetic", "jumpy"]);
-    let removes: Vec<u64> = bundle
-        .presets
-        .iter()
-        .map(|preset| preset.value.remove_longer_than_ms)
-        .collect();
-    assert_eq!(removes, vec![500, 350, 200, 100, 50]);
-    for preset in &bundle.presets {
-        assert_eq!(preset.value.keep_talks_longer_than_ms, 100);
-        assert_eq!(preset.value.margin_before_ms, 60);
-        assert_eq!(preset.value.margin_after_ms, 80);
+    let expected = [
+        ("calm", "Calm", 500),
+        ("measured", "Measured", 350),
+        ("paced", "Paced", 200),
+        ("energetic", "Energetic", 100),
+        ("jumpy", "Jumpy", 50),
+    ];
+    assert_eq!(bundle.presets.len(), expected.len());
+    for (preset, (id, name, value)) in bundle.presets.iter().zip(expected) {
+        assert_eq!(preset.id, id);
+        assert_eq!(preset.name, name);
+        assert_eq!(preset.value.remove_longer_than_ms, value);
+        assert_eq!(preset.value.keep_talks_longer_than_ms, value);
+        assert_eq!(preset.value.margin_before_ms, value);
+        assert_eq!(preset.value.margin_after_ms, value);
         assert!(preset.builtin);
         assert_eq!(preset.schema_version, 1);
     }
@@ -86,6 +85,33 @@ fn the_shipped_silence_presets_load() {
         bundle.default_preset().map(|preset| preset.name.as_str()),
         Some("Jumpy")
     );
+}
+
+#[test]
+fn core_silence_defaults_equal_the_default_preset() {
+    let bundle = silence_codec()
+        .import_bundle(SILENCE)
+        .expect("silence bundle");
+    let preset = bundle.default_preset().expect("default preset");
+    let settings = SilenceSettings::default();
+    assert_eq!(settings.remove_longer_than_ms, preset.value.remove_longer_than_ms);
+    assert_eq!(
+        settings.keep_talks_longer_than_ms,
+        preset.value.keep_talks_longer_than_ms
+    );
+    assert_eq!(settings.margin_before_ms, preset.value.margin_before_ms);
+    assert_eq!(settings.margin_after_ms, preset.value.margin_after_ms);
+    assert_eq!(
+        (
+            settings.remove_longer_than_ms,
+            settings.keep_talks_longer_than_ms,
+            settings.margin_before_ms,
+            settings.margin_after_ms
+        ),
+        (50, 50, 50, 50)
+    );
+    assert!(settings.auto);
+    assert_eq!(settings.mode, core_audio::SilenceMode::Remove);
 }
 
 #[test]
@@ -102,9 +128,9 @@ fn silence_timings_apply_without_touching_the_threshold() {
     assert_eq!(settings.threshold_db, -33.0);
     assert!(!settings.auto);
     assert_eq!(settings.remove_longer_than_ms, 500);
-    assert_eq!(settings.keep_talks_longer_than_ms, 100);
-    assert_eq!(settings.margin_before_ms, 60);
-    assert_eq!(settings.margin_after_ms, 80);
+    assert_eq!(settings.keep_talks_longer_than_ms, 500);
+    assert_eq!(settings.margin_before_ms, 500);
+    assert_eq!(settings.margin_after_ms, 500);
 }
 
 #[test]

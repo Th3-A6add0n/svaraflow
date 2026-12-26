@@ -617,12 +617,14 @@ pub async fn silence_run(
         uxp_retry_delay_ms: 5_000,
         uxp_dev: false,
     };
+    let vad_model_path = crate::models::vad_model_path(&state.models.models_dir)?;
     let run_request = core_host::RunRequest {
         scope: request.scope,
         track_modes: request.track_modes,
         settings: request.settings,
         batch_range_limit: request.batch_range_limit,
         work_dir: state.run_work_dir.clone(),
+        vad_model_path: Some(vad_model_path),
     };
     let outcome = core_host::execute_silence_run(&host, &run_request, &runtime).await;
     if let Ok(mut jobs) = state.run_jobs.lock() {

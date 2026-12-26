@@ -385,6 +385,24 @@ pub fn download_pack_files(
     Ok(())
 }
 
+/// Verify the installed Silero v6 speech detector and return its model path.
+pub fn vad_model_path(models_dir: &Path) -> Result<PathBuf, AppError> {
+    let catalog = catalog()?;
+    let pack = catalog
+        .find("silero-v6")
+        .ok_or_else(|| AppError::new("pack_unknown", "unknown pack silero-v6"))?;
+    verify_pack_files(models_dir, pack).map_err(|error| {
+        AppError::new(
+            error.code,
+            format!(
+                "the silero-v6 speech detector is missing or damaged; download it first: {}",
+                error.message
+            ),
+        )
+    })?;
+    Ok(target_path(models_dir, pack, 0))
+}
+
 /// Verify every file of a pack against its manifest size and hash.
 ///
 /// Errors are structured: `pack_missing` (absent file), `pack_size` (wrong

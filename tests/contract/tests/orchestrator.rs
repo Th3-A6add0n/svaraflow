@@ -955,6 +955,7 @@ fn request(work_dir: &std::path::Path) -> RunRequest {
         settings: settings(),
         batch_range_limit: 2,
         work_dir: work_dir.to_path_buf(),
+        vad_model_path: None,
     }
 }
 
