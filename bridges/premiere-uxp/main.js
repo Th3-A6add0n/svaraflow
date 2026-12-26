@@ -589,15 +589,14 @@ async function cloneRestoreTrack(payload, ref, expectedRows, label) {
       }
       let ok = false;
       let failure = null;
-      let constructionError = null;
       try {
         context.project.lockedAccess(() => {
-          // Construct every action before the transaction so an Adobe
-          // invalid-object exception cannot leave a partially applied edit.
-          const nativeActions = [];
-          try {
+          // Construct and add each clone action one at a time inside the
+          // transaction callback (holding many native action objects before
+          // addAction caused intermittent 26.5.2 invalid-object failures).
+          ok = context.project.executeTransaction((compound) => {
             for (const sourceItem of items) {
-              nativeActions.push(
+              compound.addAction(
                 context.editor.createCloneTrackItemAction(
                   sourceItem,
                   tick("0"),
@@ -608,23 +607,10 @@ async function cloneRestoreTrack(payload, ref, expectedRows, label) {
                 )
               );
             }
-          } catch (error) {
-            constructionError = error;
-            return;
-          }
-          ok = context.project.executeTransaction((compound) => {
-            for (const nativeAction of nativeActions) compound.addAction(nativeAction);
           }, label + " attempt " + attempt);
         });
       } catch (error) {
         failure = String(error && error.message ? error.message : error);
-      }
-      if (constructionError) {
-        failure = String(
-          constructionError && constructionError.message
-            ? constructionError.message
-            : constructionError
-        );
       }
       if (ok) {
         return { ok: true, attempts: attempt, cloned: items.length, failure: null };
