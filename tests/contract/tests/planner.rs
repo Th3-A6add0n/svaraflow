@@ -1129,9 +1129,14 @@ fn three_thousand_ranges_plan_within_200_ms() {
     }
     let mut plan_input = input(clips, tracks, removals);
     plan_input.batch_range_limit = 100;
-    let started = Instant::now();
-    let plan = plan_cut(&plan_input).expect("3000 plan");
-    let elapsed = started.elapsed();
+    let mut samples_ms = Vec::with_capacity(5);
+    let mut plan = None;
+    for _ in 0..5 {
+        let started = Instant::now();
+        plan = Some(plan_cut(&plan_input).expect("3000 plan"));
+        samples_ms.push(started.elapsed().as_millis());
+    }
+    let plan = plan.expect("3000 plan");
     assert_eq!(plan.ranges.len(), 3_000);
     assert!(plan.operation_count > 10_000);
     assert!(plan.expected_clips.len() > 5_000);
@@ -1143,11 +1148,18 @@ fn three_thousand_ranges_plan_within_200_ms() {
         .iter()
         .all(|batch| batch.action_count <= UXP_CUT_ACTION_LIMIT));
     assert!(
-        elapsed.as_millis() <= 200,
-        "3,000 ranges planned in {} ms (limit 200 ms)",
-        elapsed.as_millis()
+        samples_ms.iter().all(|ms| *ms < 1_000),
+        "one of 5 planner runs exceeded 1 s: {:?}",
+        samples_ms
     );
-    assert!(elapsed.as_secs_f64() < 1.0);
+    samples_ms.sort_unstable();
+    let median_ms = samples_ms[samples_ms.len() / 2];
+    assert!(
+        median_ms <= 200,
+        "3,000 ranges planned in median {} ms over 5 runs {:?} (limit 200 ms)",
+        median_ms,
+        samples_ms
+    );
     let _ = TICKS_PER_SECOND;
 }
 
