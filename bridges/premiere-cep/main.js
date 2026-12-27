@@ -161,6 +161,7 @@
     "cut.batch": true,
     "restore.prepare": true,
     "restore.batch": true,
+    "restore.swap": true,
     "transitions.apply": true,
     "transitions.read": true,
     "locks.restore": true,

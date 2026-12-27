@@ -120,6 +120,71 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn("function svfRestoreRetrimGraphic(", ops)
         self.assertIn("svfRestoreRemoveOtherTrackGhosts(", ops)
 
+    def test_cep_route_b_swap_contract(self) -> None:
+        main = CEP_MAIN.read_text(encoding="utf-8")
+        self.assertIn('"restore.swap": true', main)
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        self.assertIn('if (type === "restore.swap") return svfRestoreSwap(payload);', ops)
+        self.assertIn("function svfRestoreSwap(payload)", ops)
+        for phase in ('"prepare"', '"rename"', '"repoint"', '"delete"', '"finalize"'):
+            self.assertIn(f"phase === {phase}", ops)
+        self.assertIn("clip.projectItem = backupSeq.projectItem;", ops)
+        for api in (
+            "setColorLabel(",
+            "setProjectMetadata(",
+            "setXMPMetadata(",
+            "setPlayerPosition(",
+            "setInPoint(",
+            "setOutPoint(",
+            "setLocked(",
+            "setTargeted(",
+            "setMuted(",
+        ):
+            self.assertIn(api, ops, api)
+        # setSettings is unsafe from ExtendScript on Premiere 26.5.2 (it can
+        # terminate the script) and work-area setters are no-ops; the clone
+        # keeps those baseline fields and route B verifies them unchanged.
+        self.assertIn("svfRestoreSwapSetPlayer(seq, seconds)", ops)
+        self.assertIn("seq.setPlayerPosition(svfTicks(seconds));", ops)
+        self.assertIn("svfRestoreSwapEditableColumns(item)", ops)
+        copy_block = ops[
+            ops.index("function svfRestoreSwapCopyIdentity(") : ops.index("function svfRestoreSwapCompareIdentity(")
+        ]
+        self.assertNotIn("setSettings(", copy_block)
+        self.assertNotIn("setWorkArea", copy_block)
+        self.assertIn("svfRestoreSwapIdentityFailed(identity)", ops)
+        self.assertIn("restore_identity_mismatch", ops)
+        self.assertIn("timelineOpen", ops)
+        # Repoint runs before the old sequence can be deleted, and the backup id
+        # locates the backup without a same-name fallback.
+        self.assertLess(
+            ops.index("function svfRestoreSwapRepointAll("),
+            ops.index("app.project.deleteSequence(oldSeq);"),
+        )
+        self.assertIn("backupSeq = svfFindSequenceById(backupSeqId);", ops)
+        self.assertIn("svfFindSequenceUniqueByName", ops)
+
+    def test_target_sequence_lookup_never_falls_back_to_a_same_name_sequence(self) -> None:
+        core = (
+            Path(__file__).resolve().parents[2]
+            / "bridges"
+            / "premiere-cep"
+            / "jsx"
+            / "core.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("if (!target && name) target = svfFindSequenceByName(name);", core)
+        self.assertIn('svfErr("sequence_ambiguous"', core)
+        self.assertIn("if (id) {", core)
+        self.assertIn("target = svfFindSequenceById(id);", core)
+        self.assertIn("matches === 1 ? found : null", core)
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        self.assertNotIn("svfFindSequenceByName(", ops)
+        self.assertIn("backupSequenceId: String(copy.sequenceID)", ops)
+        usage = ops[ops.index("function svfSequenceUsage(") :]
+        usage = usage[: usage.index("function ", 10)] if "function " in usage[10:] else usage
+        self.assertNotIn("svfFindSequenceUniqueByName", usage)
+        self.assertIn("svfFindSequenceById(payload.sequenceId)", usage)
+
     def test_cep_restore_keeps_native_graphic_and_rebuilds_only_when_missing(self) -> None:
         ops = CEP_OPS.read_text(encoding="utf-8")
         self.assertIn("function svfRestoreNativeGraphicTemplate(", ops)

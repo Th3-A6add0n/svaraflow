@@ -10,12 +10,12 @@ use crate::protocol::{
     ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, BackupInfo, BatchReport,
     BridgeComponent, CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
     LocksRestoreRequest, LocksRestoreResponse, MarkersApplyRequest, Range, RestoreBatchRequest,
-    RestorePrepareRequest, RestorePrepareResponse, ScopeMode, ScopeSelection, SequenceInfo,
-    SequenceUsageRequest, SequenceUsageResponse, TransitionsApplyRequest, TransitionsReadRequest,
-    TransitionsReadResponse, UxpCutBatchRequest, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE,
-    CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, LOCKS_RESTORE, MARKERS_APPLY, RESTORE,
-    RESTORE_BATCH, RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY,
-    TRANSITIONS_READ, UXP_CUT_BATCH,
+    RestorePrepareRequest, RestorePrepareResponse, RestoreSwapRequest, RestoreSwapResponse,
+    ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse,
+    TransitionsApplyRequest, TransitionsReadRequest, TransitionsReadResponse, UxpCutBatchRequest,
+    AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH,
+    LOCKS_RESTORE, MARKERS_APPLY, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, RESTORE_SWAP, SCOPE_GET,
+    SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY, TRANSITIONS_READ, UXP_CUT_BATCH,
 };
 use crate::server::BridgeServer;
 
@@ -68,8 +68,11 @@ pub trait HostAdapter: Send + Sync {
         request: &RestorePrepareRequest,
     ) -> Result<RestorePrepareResponse>;
 
-    /// Clone backup items back into the working sequence (UXP).
+    /// Clone backup items back into the working sequence (UXP legacy path).
     async fn restore_batch(&self, request: &RestoreBatchRequest) -> Result<BatchReport>;
+
+    /// One phase of the route B swap of the working sequence for its backup (CEP).
+    async fn restore_swap(&self, request: &RestoreSwapRequest) -> Result<RestoreSwapResponse>;
 
     /// Remove misplaced transitions and re-add mapped ones with QE (CEP).
     async fn transitions_apply(&self, request: &TransitionsApplyRequest) -> Result<BatchReport>;
@@ -180,6 +183,10 @@ impl HostAdapter for RemoteHost {
 
     async fn restore_batch(&self, request: &RestoreBatchRequest) -> Result<BatchReport> {
         self.server.call(RESTORE_BATCH, json!(request)).await
+    }
+
+    async fn restore_swap(&self, request: &RestoreSwapRequest) -> Result<RestoreSwapResponse> {
+        self.server.call(RESTORE_SWAP, json!(request)).await
     }
 
     async fn transitions_apply(&self, request: &TransitionsApplyRequest) -> Result<BatchReport> {

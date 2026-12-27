@@ -1,36 +1,52 @@
-//! Restore one sequence from its host backup through the CEP and UXP bridges.
+//! Restore one sequence from its host backup through the CEP bridge.
 //!
-//! B2 route: CEP clears the unlocked working tracks and reads the backup
-//! clips/transitions/markers; markers are replaced with the backup markers
-//! first (UXP marker action handles become invalid after UXP clip edits on
-//! 26.5.2); UXP clones the backup clips back with fresh handles per track
-//! transaction; CEP re-adds transitions with QE; then the clip list, markers
-//! and transitions are read back and verified.
+//! Route B (H-367): swap the working sequence for the backup sequence in
+//! place, re-point every nested clip that referenced the old working project
+//! item, preserve the working sequence's project-panel identity and sequence
+//! properties, then delete the old sequence and save. The backup sequence is
+//! never modified while the old sequence is being removed, so a kill at any
+//! step leaves at least the original or the backup intact.
 
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 use crate::adapter::HostAdapter;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::orchestrator::PhaseTiming;
 use crate::planner::{track_order, verify_clips};
 use crate::protocol::{
-    BatchReport, BridgeComponent, ClipsReadRequest, MarkerDelete, MarkerInfo, MarkersApplyRequest,
-    RestoreBatchRequest, RestorePrepareRequest, TransitionInfo, TransitionReAdd,
-    TransitionsApplyRequest,
+    BatchCounts, BatchReport, ClipInfo, ClipsReadRequest, MarkerInfo, RestoreSwapBinCleanup,
+    RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapTimings, TransitionInfo,
 };
 
 /// Restore request from the app or the bench.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreRequest {
-    /// Working sequence id (must stay unchanged).
+    /// Old working sequence id.
     pub sequence_id: String,
     /// Working sequence name.
     pub sequence_name: String,
     /// Backup sequence name in `SvaraFlow/Backups`.
     pub backup_name: String,
+    /// Host sequence id of the backup clone, when known. Recovery uses the id
+    /// so a renamed backup can never be confused with another same-name
+    /// sequence (P10).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sequence_id: Option<String>,
+}
+
+/// Host timings collected for one swap phase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSwapPhaseTiming {
+    /// Swap phase name.
+    pub phase: String,
+    /// Total host call time in milliseconds.
+    pub elapsed_ms: u64,
+    /// Per-step host timings reported by the host.
+    pub timings: RestoreSwapTimings,
 }
 
 /// Result of a restore.
@@ -45,15 +61,20 @@ pub struct RestoreReport {
     /// Human-readable failure detail.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
-    /// Working sequence id (unchanged).
+    /// Restored working sequence id (the backup sequence id).
     pub sequence_id: String,
+    /// Old working sequence id before the swap.
+    pub previous_sequence_id: String,
     /// Working sequence name.
     pub sequence_name: String,
     /// Backup sequence name.
     pub backup_name: String,
-    /// Clips cleared from the unlocked working tracks.
+    /// Restored backup sequence id, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sequence_id: Option<String>,
+    /// Working clips cleared (route B swaps the sequence; always 0).
     pub cleared: u64,
-    /// Backup clips cloned back.
+    /// Clips present after the swap.
     pub cloned: u64,
     /// Number of backup clips expected after restore.
     pub expected_clips: usize,
@@ -67,14 +88,50 @@ pub struct RestoreReport {
     pub transitions_expected: usize,
     /// Observed transition count.
     pub transitions_observed: usize,
-    /// Restore batch report.
+    /// Restore batch report (counts keep the shared report shape).
     pub batch_report: BatchReport,
-    /// Transition step report when transitions were restored.
+    /// Transition step report when the legacy path ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transitions_report: Option<BatchReport>,
-    /// Marker step report when markers were replaced.
+    /// Marker step report when the legacy path ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markers_report: Option<BatchReport>,
+    /// Nested clips inspected across other sequences.
+    #[serde(default)]
+    pub references_checked: u64,
+    /// Nested clips re-pointed to the restored sequence item.
+    #[serde(default)]
+    pub references_repointed: u64,
+    /// Nested clips already pointing at the restored sequence item.
+    #[serde(default)]
+    pub references_already_pointing: u64,
+    /// Nested clips that could not be re-pointed.
+    #[serde(default)]
+    pub unresolved_references: Vec<String>,
+    /// True when the old working sequence was deleted in this run.
+    #[serde(default)]
+    pub old_deleted: bool,
+    /// True when the project was saved after the swap.
+    #[serde(default)]
+    pub project_saved: bool,
+    /// True when the restored sequence is open in the Timeline panel.
+    #[serde(default)]
+    pub timeline_open: bool,
+    /// Active sequence id after the swap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_sequence_id: Option<String>,
+    /// Playhead position restored on the new working sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_restored_seconds: Option<f64>,
+    /// Identity preservation checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<RestoreSwapIdentity>,
+    /// Empty backup-bin cleanup result.
+    #[serde(default)]
+    pub bin_cleanup: RestoreSwapBinCleanup,
+    /// Per-phase host timing breakdown.
+    #[serde(default)]
+    pub swap_timings: Vec<RestoreSwapPhaseTiming>,
     /// Timed phases.
     pub phases: Vec<PhaseTiming>,
     /// Wall time in milliseconds.
@@ -85,14 +142,14 @@ fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-fn restore_compare_clips(clips: &[crate::protocol::ClipInfo]) -> Vec<crate::protocol::ClipInfo> {
+fn restore_compare_clips(clips: &[ClipInfo]) -> Vec<ClipInfo> {
     clips
         .iter()
         .cloned()
         .map(|mut clip| {
             // Native generator items (for example Graphic) can report no
-            // project item after a UXP clone while the backup reports the
-            // item's display name; the name is the clip's own display name.
+            // project item from one read path while the backup read reports
+            // the item's display name; the name is the clip's own display name.
             if clip.project_item.is_none() {
                 clip.project_item = Some(clip.name.clone());
             }
@@ -130,6 +187,76 @@ fn canonical_transitions(mut transitions: Vec<TransitionInfo>) -> Vec<Transition
     transitions
 }
 
+fn swap_request(
+    phase: &str,
+    request: &RestoreRequest,
+    backup_sequence_id: Option<String>,
+    player_seconds: Option<f64>,
+) -> RestoreSwapRequest {
+    RestoreSwapRequest {
+        request_id: "restore-swap".to_string(),
+        phase: phase.to_string(),
+        sequence_id: request.sequence_id.clone(),
+        sequence_name: request.sequence_name.clone(),
+        backup_name: request.backup_name.clone(),
+        backup_sequence_id,
+        player_seconds,
+    }
+}
+
+fn record_swap_phase(
+    phases: &mut Vec<PhaseTiming>,
+    swap_timings: &mut Vec<RestoreSwapPhaseTiming>,
+    phase: &str,
+    elapsed_ms: u64,
+    timings: RestoreSwapTimings,
+) {
+    phases.push(PhaseTiming {
+        phase: phase.to_string(),
+        elapsed_ms,
+    });
+    swap_timings.push(RestoreSwapPhaseTiming {
+        phase: phase.to_string(),
+        elapsed_ms,
+        timings,
+    });
+}
+
+fn identity_matches(identity: Option<&RestoreSwapIdentity>) -> bool {
+    match identity {
+        None => true,
+        Some(row) if !row.compared => true,
+        Some(row) => {
+            row.bin_same
+                && row.label_same
+                && row.metadata_same
+                && row.xmp_same
+                && row.settings_same
+                && row.in_out_same
+                && row.work_area_same
+                && row.caption_tracks_same
+                && row.track_flags_same
+                && row.player_same
+        }
+    }
+}
+
+async fn read_all_clips<H: HostAdapter + ?Sized>(
+    host: &H,
+    request_id: &str,
+    sequence_id: &str,
+    sequence_name: &str,
+) -> Result<crate::protocol::ClipsReadResponse> {
+    host.clips_read(&ClipsReadRequest {
+        request_id: request_id.to_string(),
+        batch_index: 0,
+        sequence_id: sequence_id.to_string(),
+        sequence_name: sequence_name.to_string(),
+        tracks: Vec::new(),
+    })
+    .await
+}
+
 /// Restore one sequence from its backup through the connected bridge.
 pub async fn execute_restore<H: HostAdapter + ?Sized>(
     host: &H,
@@ -150,171 +277,276 @@ where
 {
     let started = Instant::now();
     let mut phases = Vec::new();
-    let components = host.connected_components().await;
-    let use_uxp_restore = cfg!(feature = "uxp-dev")
-        && crate::dev_switch::uxp_dev_enabled()
-        && components.contains(&BridgeComponent::Uxp);
+    let mut swap_timings = Vec::new();
+    let old_sequence_id = request.sequence_id.clone();
+    let mut backup_sequence_id = request
+        .backup_sequence_id
+        .clone()
+        .filter(|value| !value.is_empty());
 
-    on_step("prepare");
-    let prepare_started = Instant::now();
+    // 1. Prepare: locate the old working and backup sequences by id, copy the
+    //    working sequence's project-panel identity onto the backup, and check
+    //    what was preserved. Nothing is renamed or deleted yet.
+    on_step("restoreSwapPrepare");
+    let phase_started = Instant::now();
     let prepare = host
-        .restore_prepare(&RestorePrepareRequest {
-            request_id: "restore".to_string(),
-            batch_index: 0,
-            sequence_id: request.sequence_id.clone(),
-            sequence_name: request.sequence_name.clone(),
-            backup_name: request.backup_name.clone(),
-            tracks: Vec::new(),
-            last_batch: true,
-            preserve_unsupported: !use_uxp_restore,
-        })
+        .restore_swap(&swap_request(
+            "prepare",
+            request,
+            backup_sequence_id.clone(),
+            None,
+        ))
         .await?;
-    phases.push(PhaseTiming {
-        phase: "prepare".to_string(),
-        elapsed_ms: elapsed_ms(prepare_started),
-    });
-    let tracks = if prepare.tracks.is_empty() {
-        Vec::new()
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapPrepare",
+        elapsed_ms(phase_started),
+        prepare.timings,
+    );
+    if !prepare.backup_sequence_id.is_empty() {
+        backup_sequence_id = Some(prepare.backup_sequence_id.clone());
+    }
+    let resolved_backup_id = backup_sequence_id
+        .clone()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| Error::Host {
+            code: "backup_missing".to_string(),
+            message: format!(
+                "backup sequence {} has no host sequence id",
+                request.backup_name
+            ),
+        })?;
+    let old_player_seconds = prepare.old_player_seconds;
+
+    // 2. Read the backup timeline before the swap. The backup is the
+    //    baseline and is never edited, so its read-back is the expected state.
+    on_step("restoreSwapBaselineRead");
+    let phase_started = Instant::now();
+    let baseline = read_all_clips(
+        host,
+        "restore-swap-baseline",
+        &resolved_backup_id,
+        &request.backup_name,
+    )
+    .await?;
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapBaselineRead",
+        elapsed_ms(phase_started),
+        RestoreSwapTimings::default(),
+    );
+
+    // 3. Rename the old working sequence out of the way, move the backup item
+    //    into the working bin, and give the backup the working name.
+    on_step("restoreSwapRename");
+    let phase_started = Instant::now();
+    let rename = host
+        .restore_swap(&swap_request(
+            "rename",
+            request,
+            Some(resolved_backup_id.clone()),
+            None,
+        ))
+        .await?;
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapRename",
+        elapsed_ms(phase_started),
+        rename.timings,
+    );
+    let identity = rename.identity.clone();
+
+    // 4. Re-point every nested clip in every other sequence that used the old
+    //    working sequence project item.
+    on_step("restoreSwapRepoint");
+    let phase_started = Instant::now();
+    let repoint = host
+        .restore_swap(&swap_request(
+            "repoint",
+            request,
+            Some(resolved_backup_id.clone()),
+            None,
+        ))
+        .await?;
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapRepoint",
+        elapsed_ms(phase_started),
+        repoint.timings,
+    );
+    if !repoint.unresolved_references.is_empty() {
+        return Err(Error::Host {
+            code: "restore_reference_repoint_failed".to_string(),
+            message: format!(
+                "could not re-point all nested clips: {}",
+                repoint.unresolved_references.join("; ")
+            ),
+        });
+    }
+
+    // 5. Activate the backup, delete the old working sequence and remove empty
+    //    backup bins. From here on the backup alone is the intact timeline.
+    on_step("restoreSwapDelete");
+    let phase_started = Instant::now();
+    let delete = host
+        .restore_swap(&swap_request(
+            "delete",
+            request,
+            Some(resolved_backup_id.clone()),
+            None,
+        ))
+        .await?;
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapDelete",
+        elapsed_ms(phase_started),
+        delete.timings,
+    );
+    if !delete.unresolved_references.is_empty() {
+        return Err(Error::Host {
+            code: "restore_reference_repoint_failed".to_string(),
+            message: format!(
+                "could not re-point all nested clips before delete: {}",
+                delete.unresolved_references.join("; ")
+            ),
+        });
+    }
+
+    // 6. Finalize: reopen the restored timeline, restore the playhead, verify
+    //    nested references and save the project.
+    on_step("restoreSwapFinalize");
+    let phase_started = Instant::now();
+    let finalize = host
+        .restore_swap(&swap_request(
+            "finalize",
+            request,
+            Some(resolved_backup_id.clone()),
+            old_player_seconds,
+        ))
+        .await?;
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapFinalize",
+        elapsed_ms(phase_started),
+        finalize.timings,
+    );
+    let new_sequence_id = if finalize.backup_sequence_id.is_empty() {
+        resolved_backup_id.clone()
     } else {
-        prepare.tracks.clone()
+        finalize.backup_sequence_id.clone()
     };
-    let locked = prepare.locked.clone();
 
-    // Replace markers before restoring clips: on Premiere 26.5.2 UXP marker
-    // action constructors reject marker handles after UXP clip edits, while
-    // they work immediately after the CEP prepare edit.
-    on_step("restoreMarkers");
-    let markers_started = Instant::now();
-    let current_markers = host
-        .clips_read(&ClipsReadRequest {
-            request_id: "restore-markers-read".to_string(),
-            batch_index: 0,
-            sequence_id: request.sequence_id.clone(),
-            sequence_name: request.sequence_name.clone(),
-            tracks: Vec::new(),
-        })
-        .await?;
-    let mut markers_report: Option<BatchReport> = None;
-    if canonical_markers(current_markers.markers.clone())
-        != canonical_markers(prepare.markers.clone())
-    {
-        let deletes = current_markers
-            .markers
-            .iter()
-            .map(|marker| MarkerDelete {
-                name: marker.name.clone(),
-                comments: marker.comments.clone(),
-                from: marker.start,
-            })
-            .collect();
-        markers_report = Some(
-            host.markers_apply(&MarkersApplyRequest {
-                request_id: "restore-markers".to_string(),
-                batch_index: 0,
-                sequence_id: request.sequence_id.clone(),
-                sequence_name: request.sequence_name.clone(),
-                moves: Vec::new(),
-                deletes,
-                adds: prepare.markers.clone(),
-                last_batch: true,
-            })
-            .await?,
-        );
-    }
-    phases.push(PhaseTiming {
-        phase: "restoreMarkers".to_string(),
-        elapsed_ms: elapsed_ms(markers_started),
-    });
-
-    on_step("restoreClips");
-    let batch_started = Instant::now();
-    let batch_report = host
-        .restore_batch(&RestoreBatchRequest {
-            request_id: "restore".to_string(),
-            batch_index: 0,
-            batch_count: 1,
-            sequence_id: request.sequence_id.clone(),
-            working_name: request.sequence_name.clone(),
-            backup_name: request.backup_name.clone(),
-            tracks: tracks.clone(),
-            locked: locked.clone(),
-            last_batch: true,
-        })
-        .await?;
-    phases.push(PhaseTiming {
-        phase: "restoreClips".to_string(),
-        elapsed_ms: elapsed_ms(batch_started),
-    });
-
-    on_step("restoreTransitions");
-    let transitions_started = Instant::now();
-    let mut transitions_report: Option<BatchReport> = None;
-    if !prepare.transitions.is_empty() {
-        let add: Vec<TransitionReAdd> = prepare
-            .transitions
-            .iter()
-            .map(|transition| TransitionReAdd {
-                track: transition.track,
-                name: transition.name.clone(),
-                start: transition.start,
-                end: transition.end,
-                target_start: transition.end,
-            })
-            .collect();
-        transitions_report = Some(
-            host.transitions_apply(&TransitionsApplyRequest {
-                request_id: "restore-transitions".to_string(),
-                batch_index: 0,
-                sequence_id: request.sequence_id.clone(),
-                sequence_name: request.sequence_name.clone(),
-                remove: Vec::new(),
-                add,
-            })
-            .await?,
-        );
-    }
-    phases.push(PhaseTiming {
-        phase: "restoreTransitions".to_string(),
-        elapsed_ms: elapsed_ms(transitions_started),
-    });
-
-    on_step("readBackVerify");
-    let verify_started = Instant::now();
-    let readback = host
-        .clips_read(&ClipsReadRequest {
-            request_id: "restore-verify".to_string(),
-            batch_index: 0,
-            sequence_id: request.sequence_id.clone(),
-            sequence_name: request.sequence_name.clone(),
-            tracks,
-        })
-        .await?;
-    phases.push(PhaseTiming {
-        phase: "readBackVerify".to_string(),
-        elapsed_ms: elapsed_ms(verify_started),
-    });
+    // 7. Read the restored timeline back and verify it against the backup.
+    on_step("restoreSwapReadBack");
+    let phase_started = Instant::now();
+    let readback = read_all_clips(
+        host,
+        "restore-swap-readback",
+        &new_sequence_id,
+        &request.sequence_name,
+    )
+    .await?;
+    record_swap_phase(
+        &mut phases,
+        &mut swap_timings,
+        "restoreSwapReadBack",
+        elapsed_ms(phase_started),
+        RestoreSwapTimings::default(),
+    );
 
     let verification = verify_clips(
-        &restore_compare_clips(&prepare.clips),
+        &restore_compare_clips(&baseline.clips),
         &restore_compare_clips(&readback.clips),
     );
     let markers_match =
-        canonical_markers(prepare.markers.clone()) == canonical_markers(readback.markers.clone());
-    let actual_transitions = if !readback.transitions.is_empty() {
-        readback.transitions.clone()
+        canonical_markers(baseline.markers.clone()) == canonical_markers(readback.markers.clone());
+    let transitions_match = canonical_transitions(baseline.transitions.clone())
+        == canonical_transitions(readback.transitions.clone());
+    let unresolved: Vec<String> = if finalize.unresolved_references.is_empty() {
+        delete.unresolved_references.clone()
     } else {
-        transitions_report
-            .as_ref()
-            .map(|report| report.transitions.clone())
-            .unwrap_or_default()
+        finalize.unresolved_references.clone()
     };
-    let transitions_match = canonical_transitions(prepare.transitions.clone())
-        == canonical_transitions(actual_transitions.clone());
-    let passed = verification.passed && markers_match && transitions_match;
+    let identity_ok = identity_matches(identity.as_ref());
+    let timeline_open = finalize.timeline_open
+        && finalize
+            .active_sequence_id
+            .as_deref()
+            .is_some_and(|active| active == new_sequence_id);
     phases.push(PhaseTiming {
         phase: "report".to_string(),
         elapsed_ms: elapsed_ms(started),
     });
+
+    let cloned = readback.clips.len() as u64;
+    let batch_report = BatchReport {
+        request_id: "restore-swap".to_string(),
+        batch_index: 0,
+        applied: cloned,
+        counts: BatchCounts {
+            cloned,
+            ..BatchCounts::default()
+        },
+        elapsed_ms: elapsed_ms(started),
+        transitions: readback.transitions.clone(),
+    };
+    let mut bin_cleanup = delete.bin_cleanup.clone();
+    bin_cleanup.backups_deleted |= finalize.bin_cleanup.backups_deleted;
+    bin_cleanup.svara_deleted |= finalize.bin_cleanup.svara_deleted;
+    bin_cleanup
+        .errors
+        .extend(finalize.bin_cleanup.errors.iter().cloned());
+    let passed = verification.passed
+        && markers_match
+        && transitions_match
+        && identity_ok
+        && unresolved.is_empty()
+        && timeline_open
+        && finalize.project_saved
+        && bin_cleanup.errors.is_empty();
+
+    let failure_detail = if !passed {
+        let mut parts = Vec::new();
+        if !verification.passed {
+            parts.push(format!(
+                "{} clip differences",
+                verification.difference_count
+            ));
+        }
+        if !markers_match {
+            parts.push("markers differ".to_string());
+        }
+        if !transitions_match {
+            parts.push("transitions differ".to_string());
+        }
+        if !identity_ok {
+            parts.push("sequence identity changed".to_string());
+        }
+        if !unresolved.is_empty() {
+            parts.push(format!(
+                "unresolved nested references: {}",
+                unresolved.join("; ")
+            ));
+        }
+        if !timeline_open {
+            parts.push("restored timeline is not active".to_string());
+        }
+        if !finalize.project_saved {
+            parts.push("project was not saved".to_string());
+        }
+        Some(format!(
+            "restore read-back did not match the backup ({})",
+            parts.join("; ")
+        ))
+    } else {
+        None
+    };
 
     Ok(RestoreReport {
         status: if passed {
@@ -327,30 +559,35 @@ where
         } else {
             Some("restore_verification_failed".to_string())
         },
-        error_message: if passed {
-            None
-        } else {
-            Some(format!(
-                "restore read-back did not match the backup ({} clip differences; markers {}; transitions {})",
-                verification.difference_count,
-                if markers_match { "match" } else { "differ" },
-                if transitions_match { "match" } else { "differ" }
-            ))
-        },
-        sequence_id: request.sequence_id.clone(),
+        error_message: failure_detail,
+        sequence_id: new_sequence_id,
+        previous_sequence_id: old_sequence_id,
         sequence_name: request.sequence_name.clone(),
         backup_name: request.backup_name.clone(),
-        cleared: prepare.counts.cleared,
-        cloned: batch_report.counts.cloned,
-        expected_clips: prepare.clips.len(),
+        backup_sequence_id: Some(resolved_backup_id),
+        cleared: 0,
+        cloned,
+        expected_clips: baseline.clips.len(),
         verification,
         markers_match,
         transitions_match,
-        transitions_expected: prepare.transitions.len(),
-        transitions_observed: actual_transitions.len(),
+        transitions_expected: baseline.transitions.len(),
+        transitions_observed: readback.transitions.len(),
         batch_report,
-        transitions_report,
-        markers_report,
+        transitions_report: None,
+        markers_report: None,
+        references_checked: repoint.references_checked,
+        references_repointed: repoint.references_repointed,
+        references_already_pointing: repoint.references_already_pointing,
+        unresolved_references: unresolved,
+        old_deleted: delete.old_deleted || finalize.old_deleted,
+        project_saved: finalize.project_saved,
+        timeline_open,
+        active_sequence_id: finalize.active_sequence_id.clone(),
+        player_restored_seconds: finalize.player_restored_seconds,
+        identity,
+        bin_cleanup,
+        swap_timings,
         phases,
         elapsed_ms: elapsed_ms(started),
     })

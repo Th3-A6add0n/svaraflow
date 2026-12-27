@@ -685,6 +685,41 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
     let (parsed, ()) = tokio::join!(request_future, host_future);
     assert_eq!(parsed.expect("restore").counts.cloned, 1);
 
+    // Route B swap phase on CEP.
+    let swap_request = core_host::RestoreSwapRequest {
+        request_id: "restore-b".to_string(),
+        phase: "repoint".to_string(),
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        backup_name: "Podcast episode 12 backup".to_string(),
+        backup_sequence_id: Some("seq-backup".to_string()),
+        player_seconds: Some(1.5),
+    };
+    let swap_response = core_host::RestoreSwapResponse {
+        request_id: "restore-b".to_string(),
+        phase: "repoint".to_string(),
+        old_sequence_id: "seq-1".to_string(),
+        old_sequence_present: true,
+        backup_sequence_id: "seq-backup".to_string(),
+        backup_present: true,
+        references_checked: 2,
+        references_repointed: 2,
+        ..core_host::RestoreSwapResponse::default()
+    };
+    let (sent, response) = exchange(
+        &server,
+        &mut cep,
+        core_host::RESTORE_SWAP,
+        json!(swap_request),
+        json!(swap_response),
+    )
+    .await;
+    assert_eq!(sent.payload["backupSequenceId"], "seq-backup");
+    assert_eq!(sent.payload["playerSeconds"], 1.5);
+    let parsed: core_host::RestoreSwapResponse = decode(&response);
+    assert_eq!(parsed.references_repointed, 2);
+    assert_eq!(parsed.backup_sequence_id, "seq-backup");
+
     // Audio render on CEP.
     let render_request = AudioRenderRequest {
         request_id: "render-1".to_string(),

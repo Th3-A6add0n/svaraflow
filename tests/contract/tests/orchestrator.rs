@@ -14,11 +14,12 @@ use core_host::{
     LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove,
     MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks,
     RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, RestoreRequest,
-    RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection,
-    SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind,
-    TrackLockState, TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest,
-    TransitionsReadRequest, TransitionsReadResponse, UxpCutBatchRequest, UxpCutTransaction,
-    VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
+    RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapResponse, RunCallbacks, RunProgress,
+    RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection, SequenceInfo,
+    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind, TrackLockState,
+    TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
+    TransitionsReadResponse, UxpCutBatchRequest, UxpCutTransaction, VideoTrack, TICKS_PER_MS,
+    TICKS_PER_SECOND,
 };
 
 fn frames(count: u64) -> Tick {
@@ -82,6 +83,7 @@ struct FakeState {
     actual_locks: Vec<TrackLockState>,
     lock_restore_calls: Vec<LocksRestoreRequest>,
     restore_prepare_requests: Vec<RestorePrepareRequest>,
+    restore_swap_phases: Vec<RestoreSwapRequest>,
 }
 
 struct FakeHost {
@@ -227,6 +229,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             actual_locks,
             lock_restore_calls: Vec::new(),
             restore_prepare_requests: Vec::new(),
+            restore_swap_phases: Vec::new(),
         }),
         components: vec![BridgeComponent::Cep],
         fail_backup: AtomicBool::new(false),
@@ -441,6 +444,7 @@ impl HostAdapter for FakeHost {
         state.backup_transitions = state.transitions.clone();
         Ok(BackupInfo {
             backup_id: "backup-1".to_string(),
+            backup_sequence_id: Some("backup-seq-1".to_string()),
             sequence_name: "Test sequence backup".to_string(),
             clone_ms: None,
             move_ms: None,
@@ -665,6 +669,77 @@ impl HostAdapter for FakeHost {
         })
     }
 
+    async fn restore_swap(
+        &self,
+        request: &RestoreSwapRequest,
+    ) -> core_host::Result<RestoreSwapResponse> {
+        let mut state = self.state.lock().unwrap();
+        state.restore_swap_phases.push(request.clone());
+        if self.fail_restore_batch.load(Ordering::SeqCst) && request.phase == "repoint" {
+            return Err(Error::Host {
+                code: "host_lost".to_string(),
+                message: "bridge was lost mid-restore".to_string(),
+            });
+        }
+        let mut response = RestoreSwapResponse {
+            request_id: request.request_id.clone(),
+            phase: request.phase.clone(),
+            old_sequence_id: request.sequence_id.clone(),
+            old_sequence_present: true,
+            backup_sequence_id: "backup-seq-1".to_string(),
+            backup_present: true,
+            backup_name: request.backup_name.clone(),
+            working_name: request.sequence_name.clone(),
+            elapsed_ms: 1,
+            ..RestoreSwapResponse::default()
+        };
+        match request.phase.as_str() {
+            "prepare" => {
+                response.old_player_seconds = Some(1.0);
+            }
+            "rename" => {
+                response.identity = Some(RestoreSwapIdentity {
+                    compared: true,
+                    bin_same: true,
+                    label_same: true,
+                    metadata_same: true,
+                    xmp_same: true,
+                    settings_same: true,
+                    in_out_same: true,
+                    work_area_same: true,
+                    caption_tracks_same: true,
+                    track_flags_same: true,
+                    player_same: true,
+                    details: Vec::new(),
+                });
+            }
+            "repoint" => {
+                response.references_checked = 2;
+                response.references_repointed = 2;
+            }
+            "delete" => {
+                state.clips = state.backup_clips.clone();
+                state.markers = state.backup_markers.clone();
+                state.transitions = state.backup_transitions.clone();
+                response.old_deleted = true;
+                response.old_sequence_present = false;
+            }
+            "finalize" => {
+                response.old_sequence_present = false;
+                response.active_sequence_id = Some("backup-seq-1".to_string());
+                response.player_restored_seconds = Some(1.0);
+                response.project_saved = true;
+                response.timeline_open = true;
+            }
+            other => {
+                return Err(Error::Protocol(format!(
+                    "unknown restore swap phase {other}"
+                )))
+            }
+        }
+        Ok(response)
+    }
+
     async fn transitions_apply(
         &self,
         request: &TransitionsApplyRequest,
@@ -796,12 +871,27 @@ impl HostAdapter for FakeHost {
 
     async fn clips_read(&self, request: &ClipsReadRequest) -> core_host::Result<ClipsReadResponse> {
         let state = self.state.lock().unwrap();
-        let clips = state
-            .clips
+        let reading_backup = request.sequence_id == "backup-seq-1";
+        let source_clips = if reading_backup {
+            &state.backup_clips
+        } else {
+            &state.clips
+        };
+        let clips = source_clips
             .iter()
-            .filter(|clip| request.tracks.contains(&clip.track))
+            .filter(|clip| request.tracks.is_empty() || request.tracks.contains(&clip.track))
             .cloned()
             .collect::<Vec<_>>();
+        let markers = if reading_backup {
+            state.backup_markers.clone()
+        } else {
+            state.markers.clone()
+        };
+        let transitions = if reading_backup {
+            state.backup_transitions.clone()
+        } else {
+            state.transitions.clone()
+        };
         Ok(ClipsReadResponse {
             request_id: request.request_id.clone(),
             batch_index: request.batch_index,
@@ -811,11 +901,11 @@ impl HostAdapter for FakeHost {
                 ..BatchCounts::default()
             },
             clips,
-            markers: state.markers.clone(),
+            markers,
             transitions: if self.hide_readback_transitions.load(Ordering::SeqCst) {
                 Vec::new()
             } else {
-                state.transitions.clone()
+                transitions
             },
             elapsed_ms: 1,
         })
@@ -1481,12 +1571,15 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
             sequence_id: "seq-1".to_string(),
             sequence_name: "Test sequence".to_string(),
             backup_name: "backup-1".to_string(),
+            backup_sequence_id: Some("backup-seq-1".to_string()),
         },
     )
     .await
     .expect("restore");
     assert_eq!(restore.status, "completed", "report: {restore:?}");
     assert_eq!(restore.error_code, None);
+    assert_eq!(restore.sequence_id, "backup-seq-1");
+    assert_eq!(restore.previous_sequence_id, "seq-1");
     assert_eq!(restore.cleared, 0);
     assert_eq!(restore.cloned, before_clips.len() as u64);
     assert_eq!(restore.expected_clips, before_clips.len());
@@ -1495,19 +1588,29 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
     assert!(restore.markers_match);
     assert!(restore.transitions_match);
     assert_eq!(restore.transitions_expected, before_transitions.len());
-    assert!(restore.transitions_report.is_some());
-    assert!(restore.markers_report.is_some());
+    assert!(restore.transitions_report.is_none());
+    assert!(restore.markers_report.is_none());
+    assert_eq!(restore.references_repointed, 2);
+    assert!(restore.unresolved_references.is_empty());
+    assert!(restore.old_deleted);
+    assert!(restore.project_saved);
+    assert!(restore
+        .identity
+        .as_ref()
+        .is_some_and(|identity| identity.compared));
     let phase_names: Vec<&str> = restore
         .phases
         .iter()
         .map(|phase| phase.phase.as_str())
         .collect();
     for expected in [
-        "prepare",
-        "restoreClips",
-        "restoreTransitions",
-        "restoreMarkers",
-        "readBackVerify",
+        "restoreSwapPrepare",
+        "restoreSwapBaselineRead",
+        "restoreSwapRename",
+        "restoreSwapRepoint",
+        "restoreSwapDelete",
+        "restoreSwapFinalize",
+        "restoreSwapReadBack",
         "report",
     ] {
         assert!(phase_names.contains(&expected), "missing phase {expected}");
@@ -1516,10 +1619,15 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
     assert_eq!(state.clips, before_clips);
     assert_eq!(state.markers, before_markers);
     assert_eq!(state.transitions, before_transitions);
-    assert_eq!(state.restore_prepare_requests.len(), 1);
-    assert!(
-        state.restore_prepare_requests[0].preserve_unsupported,
-        "the stable CEP restore preserves non-insertable clips for retrimming"
+    assert_eq!(state.restore_prepare_requests.len(), 0);
+    let swap_phases: Vec<&str> = state
+        .restore_swap_phases
+        .iter()
+        .map(|phase| phase.phase.as_str())
+        .collect();
+    assert_eq!(
+        swap_phases,
+        vec!["prepare", "rename", "repoint", "delete", "finalize"]
     );
 }
 
@@ -1537,6 +1645,7 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
             sequence_id: "seq-1".to_string(),
             sequence_name: "Test sequence".to_string(),
             backup_name: "backup-1".to_string(),
+            backup_sequence_id: Some("backup-seq-1".to_string()),
         },
         move |step| recorder.lock().unwrap().push(step.to_string()),
     )
@@ -1545,19 +1654,27 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
     assert_eq!(report.status, "completed");
     let recorded = steps.lock().unwrap().clone();
     for expected in [
-        "prepare",
-        "restoreClips",
-        "restoreTransitions",
-        "restoreMarkers",
-        "readBackVerify",
+        "restoreSwapPrepare",
+        "restoreSwapBaselineRead",
+        "restoreSwapRename",
+        "restoreSwapRepoint",
+        "restoreSwapDelete",
+        "restoreSwapFinalize",
+        "restoreSwapReadBack",
     ] {
         assert!(
             recorded.iter().any(|step| step == expected),
             "missing step {expected} in {recorded:?}"
         );
     }
-    assert_eq!(recorded.first().map(String::as_str), Some("prepare"));
-    assert_eq!(recorded.last().map(String::as_str), Some("readBackVerify"));
+    assert_eq!(
+        recorded.first().map(String::as_str),
+        Some("restoreSwapPrepare")
+    );
+    assert_eq!(
+        recorded.last().map(String::as_str),
+        Some("restoreSwapReadBack")
+    );
 
     // A bridge loss mid-restore stops at the failed step; the journal keeps
     // the last recorded step so the next session resumes the restore.
@@ -1570,6 +1687,7 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
             sequence_id: "seq-1".to_string(),
             sequence_name: "Test sequence".to_string(),
             backup_name: "backup-1".to_string(),
+            backup_sequence_id: Some("backup-seq-1".to_string()),
         },
         move |step| failed_recorder.lock().unwrap().push(step.to_string()),
     )
@@ -1578,12 +1696,14 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
     let failed_recorded = failed_steps.lock().unwrap().clone();
     assert_eq!(
         failed_recorded.last().map(String::as_str),
-        Some("restoreClips")
+        Some("restoreSwapRepoint")
     );
     assert!(!failed_recorded
         .iter()
-        .any(|step| step == "restoreTransitions"));
-    assert!(!failed_recorded.iter().any(|step| step == "readBackVerify"));
+        .any(|step| step == "restoreSwapDelete"));
+    assert!(!failed_recorded
+        .iter()
+        .any(|step| step == "restoreSwapReadBack"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -61,6 +61,7 @@ function svfHandle(type, payloadJson) {
         if (type === "cut.batch") return svfCutBatch(payload);
         if (type === "restore.prepare") return svfRestorePrepare(payload);
         if (type === "restore.batch") return svfRestoreBatch(payload);
+        if (type === "restore.swap") return svfRestoreSwap(payload);
         if (type === "transitions.apply") return svfTransitionsApply(payload);
         if (type === "transitions.read") return svfTransitionsRead(payload);
         if (type === "locks.restore") return svfLocksRestore(payload);
@@ -363,7 +364,7 @@ function svfBackupCreate(payload) {
         String(stamp.getTime() % 100000);
     var backupName = sourceName + " SvaraFlow backup " + stampText;
     var suffix = 1;
-    while (svfFindSequenceByName(backupName)) {
+    while (svfSequenceNameExists(backupName)) {
         suffix += 1;
         backupName = sourceName + " SvaraFlow backup " + stampText + "-" + suffix;
     }
@@ -421,6 +422,7 @@ function svfBackupCreate(payload) {
         }
         return {
             backupId: backupName,
+            backupSequenceId: String(copy.sequenceID),
             sequenceName: sourceName,
             cloneMs: cloneMs,
             moveMs: moveMs,
@@ -1458,12 +1460,1037 @@ function svfRestoreMoveGraphicsAway(working, tracks, locked, farSeconds) {
     return moved;
 }
 
+function svfRestoreSwapSafeNumber(value) {
+    var number = Number(value);
+    return isNaN(number) ? null : number;
+}
+
+function svfRestoreSwapBool(target, name) {
+    try {
+        return typeof target[name] === "function" ? Boolean(target[name]()) : null;
+    } catch (ignored) {
+        return null;
+    }
+}
+
+function svfRestoreSwapFindBinForItem(targetNodeId) {
+    var target = String(targetNodeId || "");
+    if (!target) return null;
+    var root = app.project.rootItem;
+    var i;
+    try {
+        for (i = 0; i < root.children.numItems; i++) {
+            if (String(root.children[i].nodeId || "") === target) return root;
+        }
+    } catch (ignoredRootChildren) {}
+    function searchBin(bin) {
+        var children = null;
+        try {
+            children = bin.children;
+        } catch (ignoredChildren) {
+            return null;
+        }
+        if (!children) return null;
+        for (var c = 0; c < children.numItems; c++) {
+            var child = children[c];
+            var isBin = false;
+            try {
+                isBin = typeof child.isBin === "function" && child.isBin();
+            } catch (ignoredBin) {}
+            if (!isBin) continue;
+            try {
+                for (var k = 0; k < child.children.numItems; k++) {
+                    if (String(child.children[k].nodeId || "") === target) return child;
+                }
+            } catch (ignoredGrandchildren) {}
+            var nested = searchBin(child);
+            if (nested) return nested;
+        }
+        return null;
+    }
+    return searchBin(root);
+}
+
+function svfRestoreSwapBinPath(targetNodeId) {
+    var target = String(targetNodeId || "");
+    if (!target) return "";
+    var root = app.project.rootItem;
+    function contains(children) {
+        try {
+            for (var i = 0; i < children.numItems; i++) {
+                if (String(children[i].nodeId || "") === target) return true;
+            }
+        } catch (ignored) {}
+        return false;
+    }
+    if (contains(root.children)) return "root";
+    function search(bin, prefix) {
+        var children = null;
+        try {
+            children = bin.children;
+        } catch (ignored) {
+            return "";
+        }
+        if (!children) return "";
+        for (var c = 0; c < children.numItems; c++) {
+            var child = children[c];
+            var isBin = false;
+            try {
+                isBin = typeof child.isBin === "function" && child.isBin();
+            } catch (ignoredBin) {}
+            if (!isBin) continue;
+            var name = String(child.name || "");
+            var next = prefix ? prefix + "/" + name : name;
+            if (contains(child.children)) return next;
+            var nested = search(child, next);
+            if (nested) return nested;
+        }
+        return "";
+    }
+    return search(root, "");
+}
+
+function svfRestoreSwapBinKey(bin) {
+    if (!bin) return "";
+    if (bin === app.project.rootItem) return "root";
+    try {
+        if (String(bin.nodeId || "")) return "node:" + String(bin.nodeId);
+    } catch (ignoredBinNode) {}
+    try {
+        return "name:" + String(bin.name || "");
+    } catch (ignoredBinName) {}
+    return "";
+}
+
+function svfRestoreSwapClipItem(clip) {
+    try {
+        return clip.projectItem || null;
+    } catch (ignoredItem) {
+        return null;
+    }
+}
+
+function svfRestoreSwapIsSequenceItem(item) {
+    try {
+        return !!item && typeof item.isSequence === "function" && item.isSequence();
+    } catch (ignoredSeq) {
+        return false;
+    }
+}
+
+function svfRestoreSwapItemNodeId(item) {
+    if (!item) return "";
+    try {
+        return String(item.nodeId || "");
+    } catch (ignoredNode) {
+        return "";
+    }
+}
+
+function svfRestoreSwapSerialize(value, depth) {
+    if (value === null || typeof value === "undefined") return "null";
+    var kind = typeof value;
+    if (kind === "string") return '"' + value + '"';
+    if (kind === "number" || kind === "boolean") return String(value);
+    if (kind === "function") return "";
+    if (depth <= 0) return "[obj]";
+    if (typeof value.length === "number" && typeof value !== "string") {
+        var rows = [];
+        for (var a = 0; a < value.length && a < 64; a++) {
+            rows.push(svfRestoreSwapSerialize(value[a], depth - 1));
+        }
+        return "[" + rows.join(",") + "]";
+    }
+    var keys = [];
+    try {
+        for (var key in value) {
+            if (typeof value[key] !== "function") keys.push(String(key));
+        }
+    } catch (ignoredKeys) {}
+    keys.sort();
+    var parts = [];
+    for (var k = 0; k < keys.length; k++) {
+        var item = null;
+        try {
+            item = value[keys[k]];
+        } catch (ignoredGet) {
+            continue;
+        }
+        parts.push(keys[k] + ":" + svfRestoreSwapSerialize(item, depth - 1));
+    }
+    return "{" + parts.join(",") + "}";
+}
+
+function svfRestoreSwapSettings(seq) {
+    try {
+        if (typeof seq.getSettings === "function") {
+            return svfRestoreSwapSerialize(seq.getSettings(), 4);
+        }
+    } catch (ignoredSettings) {}
+    return "";
+}
+
+function svfRestoreSwapTrackRows(seq) {
+    var out = { video: [], audio: [] };
+    var kinds = ["video", "audio"];
+    for (var k = 0; k < kinds.length; k++) {
+        var tracks = kinds[k] === "video" ? seq.videoTracks : seq.audioTracks;
+        for (var i = 0; i < tracks.numTracks; i++) {
+            var track = tracks[i];
+            out[kinds[k]].push({
+                index: i,
+                name: String(track.name),
+                locked: svfRestoreSwapBool(track, "isLocked"),
+                targeted: svfRestoreSwapBool(track, "isTargeted"),
+                muted: svfRestoreSwapBool(track, "isMuted")
+            });
+        }
+    }
+    return out;
+}
+
+function svfRestoreSwapCaptionRows(seq) {
+    var list = null;
+    try {
+        if (seq.captionTracks) list = seq.captionTracks;
+    } catch (ignoredProp) {}
+    if (!list) {
+        try {
+            if (typeof seq.getCaptionTracks === "function") list = seq.getCaptionTracks();
+        } catch (ignoredGetter) {}
+    }
+    if (!list) return { supported: false, rows: [] };
+    var rows = [];
+    var count = 0;
+    try {
+        count = Number(list.numTracks !== undefined ? list.numTracks : list.length);
+    } catch (ignoredCount) {}
+    if (isNaN(count)) count = 0;
+    for (var i = 0; i < count; i++) {
+        var track = null;
+        try {
+            track = list[i];
+        } catch (ignoredTrack) {}
+        if (!track) continue;
+        var row = { index: i, name: "", locked: null, clips: null };
+        try {
+            row.name = String(track.name || "");
+        } catch (ignoredName) {}
+        row.locked = svfRestoreSwapBool(track, "isLocked");
+        try {
+            if (track.clips && typeof track.clips.numItems === "number") {
+                row.clips = track.clips.numItems;
+            }
+        } catch (ignoredClips) {}
+        rows.push(row);
+    }
+    return { supported: true, rows: rows };
+}
+
+function svfRestoreSwapSnapshot(seq) {
+    if (!seq) return null;
+    var item = null;
+    try {
+        item = seq.projectItem || null;
+    } catch (ignoredItem) {}
+    var itemNode = svfRestoreSwapItemNodeId(item);
+    var snap = {
+        sequenceId: String(seq.sequenceID),
+        name: String(seq.name),
+        itemNodeId: itemNode,
+        binPath: svfRestoreSwapBinPath(itemNode),
+        label: null,
+        projectMetadata: null,
+        editableColumns: "",
+        xmpMetadata: null,
+        settings: svfRestoreSwapSettings(seq),
+        inPoint: null,
+        outPoint: null,
+        workAreaEnabled: null,
+        workAreaIn: null,
+        workAreaOut: null,
+        playerSeconds: null,
+        markers: [],
+        captionSupported: false,
+        captions: [],
+        tracks: { video: [], audio: [] }
+    };
+    if (item) {
+        try {
+            if (typeof item.getColorLabel === "function") snap.label = Number(item.getColorLabel());
+        } catch (ignoredLabel) {}
+        try {
+            if (typeof item.getProjectMetadata === "function") snap.projectMetadata = String(item.getProjectMetadata());
+        } catch (ignoredMeta) {}
+        snap.editableColumns = svfRestoreSwapEditableColumns(item);
+        try {
+            if (typeof item.getXMPMetadata === "function") snap.xmpMetadata = String(item.getXMPMetadata());
+        } catch (ignoredXmp) {}
+    }
+    try {
+        if (typeof seq.getInPoint === "function") snap.inPoint = svfRestoreSwapSafeNumber(seq.getInPoint());
+    } catch (ignoredIn) {}
+    try {
+        if (typeof seq.getOutPoint === "function") snap.outPoint = svfRestoreSwapSafeNumber(seq.getOutPoint());
+    } catch (ignoredOut) {}
+    try {
+        if (typeof seq.isWorkAreaEnabled === "function") snap.workAreaEnabled = Boolean(seq.isWorkAreaEnabled());
+    } catch (ignoredWaEnabled) {}
+    try {
+        if (typeof seq.getWorkAreaInPoint === "function") snap.workAreaIn = svfRestoreSwapSafeNumber(seq.getWorkAreaInPoint());
+    } catch (ignoredWaIn) {}
+    try {
+        if (typeof seq.getWorkAreaOutPoint === "function") snap.workAreaOut = svfRestoreSwapSafeNumber(seq.getWorkAreaOutPoint());
+    } catch (ignoredWaOut) {}
+    try {
+        if (typeof seq.getPlayerPosition === "function") {
+            var position = seq.getPlayerPosition();
+            if (position) snap.playerSeconds = svfRestoreSwapSafeNumber(position.seconds);
+        }
+    } catch (ignoredPlayer) {}
+    try {
+        snap.markers = svfReadMarkers(seq);
+    } catch (ignoredMarkers) {}
+    var captions = svfRestoreSwapCaptionRows(seq);
+    snap.captionSupported = captions.supported;
+    snap.captions = captions.rows;
+    snap.tracks = svfRestoreSwapTrackRows(seq);
+    return snap;
+}
+
+function svfRestoreSwapNear(left, right, tolerance) {
+    if (left === null || typeof left === "undefined") return right === null || typeof right === "undefined";
+    if (right === null || typeof right === "undefined") return false;
+    var limit = tolerance === undefined ? 0.001 : tolerance;
+    return Math.abs(Number(left) - Number(right)) <= limit;
+}
+
+function svfRestoreSwapSameText(left, right) {
+    return String(left === null || typeof left === "undefined" ? "" : left) === String(right === null || typeof right === "undefined" ? "" : right);
+}
+
+function svfRestoreSwapSameJson(left, right) {
+    var a = "";
+    var b = "";
+    try {
+        a = JSON.stringify(left);
+    } catch (ignoredA) {
+        a = String(left);
+    }
+    try {
+        b = JSON.stringify(right);
+    } catch (ignoredB) {
+        b = String(right);
+    }
+    return a === b;
+}
+
+function svfRestoreSwapSetPlayer(seq, seconds) {
+    // Premiere's Sequence.setPlayerPosition expects a tick count string
+    // (not a timecode string and not a Time object).
+    seq.setPlayerPosition(svfTicks(seconds));
+}
+
+function svfRestoreSwapEditableFieldIds(item) {
+    var fallback = [
+        "Column.PropertyText.Description",
+        "Column.Intrinsic.LogNote",
+        "Column.PropertyText.Status",
+        "Column.PropertyText.Scene",
+        "Column.PropertyText.Shot"
+    ];
+    if (!item || typeof item.getProjectColumnsMetadata !== "function") return fallback;
+    try {
+        var rows = JSON.parse(String(item.getProjectColumnsMetadata()));
+        var ids = [];
+        for (var i = 0; i < rows.length; i++) {
+            var id = String(rows[i].ColumnID || "");
+            if (!id || id.indexOf("Column.Intrinsic.") === 0 || id === "Column.PropertyText.Label") continue;
+            ids.push(id);
+        }
+        return ids.length ? ids : fallback;
+    } catch (ignoredColumns) {
+        return fallback;
+    }
+}
+
+function svfRestoreSwapEditableColumns(item) {
+    if (!item || typeof item.getProjectColumnsMetadata !== "function") return "";
+    try {
+        var rows = JSON.parse(String(item.getProjectColumnsMetadata()));
+        var out = [];
+        for (var i = 0; i < rows.length; i++) {
+            var id = String(rows[i].ColumnID || "");
+            if (!id || id.indexOf("Column.Intrinsic.") === 0 || id === "Column.PropertyText.Label") continue;
+            out.push(id + "=" + String(rows[i].ColumnValue || ""));
+        }
+        return out.join("|");
+    } catch (ignoredColumns) {
+        return "";
+    }
+}
+
+function svfRestoreSwapStripIntrinsicMetadata(metadata) {
+    var text = String(metadata || "");
+    try {
+        text = text.replace(
+            /<premierePrivateProjectMetaData:Column\.Intrinsic\.[^>]*>[^<]*<\/premierePrivateProjectMetaData:Column\.Intrinsic\.[^>]*>/g,
+            ""
+        );
+    } catch (ignoredStrip) {}
+    return text;
+}
+
+function svfRestoreSwapCopyIdentity(oldSeq, backupSeq, details) {
+    var oldSnap = svfRestoreSwapSnapshot(oldSeq);
+    var oldItem = null;
+    var backupItem = null;
+    try {
+        oldItem = oldSeq.projectItem || null;
+    } catch (ignoredOldItem) {}
+    try {
+        backupItem = backupSeq.projectItem || null;
+    } catch (ignoredBackupItem) {}
+    if (oldItem && backupItem) {
+        try {
+            if (typeof oldItem.getColorLabel === "function" && typeof backupItem.setColorLabel === "function") {
+                var oldLabel = Number(oldItem.getColorLabel());
+                var backupLabel = Number(backupItem.getColorLabel());
+                if (!isNaN(oldLabel) && !isNaN(backupLabel) && oldLabel !== backupLabel) {
+                    backupItem.setColorLabel(oldLabel);
+                }
+            }
+        } catch (labelError) {
+            details.push("label copy: " + String(labelError.message || labelError));
+        }
+        try {
+            if (typeof oldItem.getProjectMetadata === "function" && typeof backupItem.setProjectMetadata === "function") {
+                var oldEditable = svfRestoreSwapEditableColumns(oldItem);
+                var backupEditable = svfRestoreSwapEditableColumns(backupItem);
+                if (oldEditable !== backupEditable) {
+                    // setProjectMetadata(metadata, fieldNames): only the
+                    // editable description/note columns are copied; intrinsic
+                    // fields (name, media duration) follow the backup baseline
+                    // and the rename.
+                    backupItem.setProjectMetadata(
+                        String(oldItem.getProjectMetadata()),
+                        svfRestoreSwapEditableFieldIds(oldItem)
+                    );
+                }
+            }
+        } catch (metaError) {
+            details.push("project metadata copy: " + String(metaError.message || metaError));
+        }
+        try {
+            if (typeof oldItem.getXMPMetadata === "function" && typeof backupItem.setXMPMetadata === "function") {
+                var oldXmp = String(oldItem.getXMPMetadata());
+                var backupXmp = String(backupItem.getXMPMetadata());
+                if (oldXmp !== backupXmp) backupItem.setXMPMetadata(oldXmp);
+            }
+        } catch (xmpError) {
+            details.push("xmp metadata copy: " + String(xmpError.message || xmpError));
+        }
+    }
+    var kinds = ["video", "audio"];
+    for (var k = 0; k < kinds.length; k++) {
+        var oldTracks = kinds[k] === "video" ? oldSeq.videoTracks : oldSeq.audioTracks;
+        var backupTracks = kinds[k] === "video" ? backupSeq.videoTracks : backupSeq.audioTracks;
+        var count = Math.min(oldTracks.numTracks, backupTracks.numTracks);
+        for (var i = 0; i < count; i++) {
+            var oldTrack = oldTracks[i];
+            var backupTrack = backupTracks[i];
+            var oldName = String(oldTrack.name);
+            if (String(backupTrack.name) !== oldName) {
+                try {
+                    backupTrack.name = oldName;
+                } catch (nameError) {
+                    details.push(kinds[k] + " track " + i + " name copy: " + String(nameError.message || nameError));
+                }
+            }
+            var oldLocked = svfRestoreSwapBool(oldTrack, "isLocked");
+            if (oldLocked !== null && typeof backupTrack.setLocked === "function" && svfRestoreSwapBool(backupTrack, "isLocked") !== oldLocked) {
+                try {
+                    backupTrack.setLocked(oldLocked ? 1 : 0);
+                } catch (lockError) {
+                    details.push(kinds[k] + " track " + i + " lock copy: " + String(lockError.message || lockError));
+                }
+            }
+            var oldTargeted = svfRestoreSwapBool(oldTrack, "isTargeted");
+            if (oldTargeted !== null && typeof backupTrack.setTargeted === "function" && svfRestoreSwapBool(backupTrack, "isTargeted") !== oldTargeted) {
+                try {
+                    backupTrack.setTargeted(oldTargeted ? 1 : 0);
+                } catch (targetError) {
+                    details.push(kinds[k] + " track " + i + " targeting copy: " + String(targetError.message || targetError));
+                }
+            }
+            var oldMuted = svfRestoreSwapBool(oldTrack, "isMuted");
+            if (oldMuted !== null && typeof backupTrack.setMuted === "function" && svfRestoreSwapBool(backupTrack, "isMuted") !== oldMuted) {
+                try {
+                    backupTrack.setMuted(oldMuted ? 1 : 0);
+                } catch (muteError) {
+                    details.push(kinds[k] + " track " + i + " output copy: " + String(muteError.message || muteError));
+                }
+            }
+        }
+    }
+    return oldSnap;
+}
+
+function svfRestoreSwapCompareIdentity(oldSnap, backupBaseline, backupSeq, details) {
+    var backupSnap = svfRestoreSwapSnapshot(backupSeq);
+    var editableSame = oldSnap.editableColumns === backupSnap.editableColumns;
+    // The metadata document also carries timeline extents derived from the
+    // restored content (backup baseline); the user-editable description and
+    // note columns must match the working sequence.
+    var metadataSame = editableSame;
+    if (!metadataSame) {
+        details.push("project metadata columns differ: " + oldSnap.editableColumns + " vs " + backupSnap.editableColumns);
+    }
+    var workAreaSame =
+        backupBaseline.workAreaEnabled === backupSnap.workAreaEnabled &&
+        svfRestoreSwapNear(backupBaseline.workAreaIn, backupSnap.workAreaIn) &&
+        svfRestoreSwapNear(backupBaseline.workAreaOut, backupSnap.workAreaOut);
+    if (!workAreaSame) {
+        details.push(
+            "work area changed from backup baseline: " +
+                String(backupBaseline.workAreaEnabled) + "/" + String(backupBaseline.workAreaIn) + "/" + String(backupBaseline.workAreaOut) +
+                " vs " +
+                String(backupSnap.workAreaEnabled) + "/" + String(backupSnap.workAreaIn) + "/" + String(backupSnap.workAreaOut)
+        );
+    }
+    return {
+        compared: true,
+        binSame: oldSnap.binPath === backupSnap.binPath,
+        labelSame: oldSnap.label === backupSnap.label || (oldSnap.label === null && backupSnap.label === null),
+        metadataSame: metadataSame,
+        xmpSame: svfRestoreSwapSameText(oldSnap.xmpMetadata, backupSnap.xmpMetadata),
+        settingsSame: backupBaseline.settings === backupSnap.settings,
+        inOutSame: svfRestoreSwapNear(backupBaseline.inPoint, backupSnap.inPoint) && svfRestoreSwapNear(backupBaseline.outPoint, backupSnap.outPoint),
+        workAreaSame: workAreaSame,
+        captionTracksSame:
+            backupBaseline.captionSupported === backupSnap.captionSupported &&
+            svfRestoreSwapSameJson(backupBaseline.captions, backupSnap.captions),
+        trackFlagsSame: svfRestoreSwapSameJson(oldSnap.tracks, backupSnap.tracks),
+        playerSame: svfRestoreSwapNear(oldSnap.playerSeconds, backupSnap.playerSeconds, 0.05),
+        details: details
+    };
+}
+
+function svfRestoreSwapIdentityFailed(identity) {
+    if (!identity || !identity.compared) return "";
+    var rows = [];
+    if (!identity.binSame) rows.push("bin");
+    if (!identity.labelSame) rows.push("label");
+    if (!identity.metadataSame) rows.push("projectMetadata");
+    if (!identity.xmpSame) rows.push("xmpMetadata");
+    if (!identity.settingsSame) rows.push("settings");
+    if (!identity.inOutSame) rows.push("inOut");
+    if (!identity.workAreaSame) rows.push("workArea");
+    if (!identity.captionTracksSame) rows.push("captionTracks");
+    if (!identity.trackFlagsSame) rows.push("trackFlags");
+    if (!identity.playerSame) rows.push("playhead");
+    return rows.join(", ");
+}
+
+function svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, details) {
+    var moved = false;
+    if (!oldSeq || !backupSeq || !oldSeq.projectItem || !backupSeq.projectItem) return moved;
+    var oldBin = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(oldSeq.projectItem));
+    var backupBin = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(backupSeq.projectItem));
+    if (oldBin && svfRestoreSwapBinKey(oldBin) !== svfRestoreSwapBinKey(backupBin)) {
+        try {
+            moved = backupSeq.projectItem.moveBin(oldBin) !== false;
+        } catch (moveError) {
+            details.push("bin move: " + String(moveError.message || moveError));
+        }
+    }
+    return moved;
+}
+
+function svfRestoreSwapLocate(payload) {
+    var oldId = String(payload.sequenceId || "");
+    var workingName = String(payload.sequenceName || "");
+    var backupName = String(payload.backupName || "");
+    var backupSeqId = payload.backupSequenceId ? String(payload.backupSequenceId) : "";
+    var oldSeq = oldId ? svfFindSequenceById(oldId) : null;
+    var backupSeq = null;
+    if (backupSeqId) {
+        backupSeq = svfFindSequenceById(backupSeqId);
+    } else {
+        if (backupName) backupSeq = svfFindSequenceUniqueByName(backupName);
+        if (!backupSeq && !oldSeq && workingName) backupSeq = svfFindSequenceUniqueByName(workingName);
+    }
+    return {
+        oldSeq: oldSeq,
+        backupSeq: backupSeq,
+        oldId: oldId,
+        backupSeqId: backupSeqId,
+        workingName: workingName,
+        backupName: backupName
+    };
+}
+
+function svfRestoreSwapRepointAll(oldSeq, backupSeq) {
+    var oldNode = oldSeq && oldSeq.projectItem ? svfRestoreSwapItemNodeId(oldSeq.projectItem) : "";
+    var backupNode = backupSeq && backupSeq.projectItem ? svfRestoreSwapItemNodeId(backupSeq.projectItem) : "";
+    if (!backupNode) svfErr("backup_missing", "backup sequence has no project item");
+    var timed = new Date().getTime();
+    var checked = 0;
+    var repointed = 0;
+    var existing = 0;
+    var errors = [];
+    var unresolved = [];
+    var oldId = oldSeq ? String(oldSeq.sequenceID) : "";
+    var backupId = backupSeq ? String(backupSeq.sequenceID) : "";
+    for (var si = 0; si < app.project.sequences.numSequences; si++) {
+        var seq = app.project.sequences[si];
+        var sid = String(seq.sequenceID);
+        if (sid === oldId || sid === backupId) continue;
+        for (var kindIndex = 0; kindIndex < 2; kindIndex++) {
+            var tracks = kindIndex === 0 ? seq.videoTracks : seq.audioTracks;
+            var kind = kindIndex === 0 ? "video" : "audio";
+            for (var ti = 0; ti < tracks.numTracks; ti++) {
+                var track = tracks[ti];
+                for (var ci = 0; ci < track.clips.numItems; ci++) {
+                    var clip = track.clips[ci];
+                    var item = svfRestoreSwapClipItem(clip);
+                    if (!svfRestoreSwapIsSequenceItem(item)) continue;
+                    var node = svfRestoreSwapItemNodeId(item);
+                    if (oldNode && node === oldNode) {
+                        checked += 1;
+                        var originalName = String(clip.name);
+                        var originalDisabled = Boolean(clip.disabled);
+                        try {
+                            clip.projectItem = backupSeq.projectItem;
+                            if (String(clip.name) !== originalName) clip.name = originalName;
+                            if (Boolean(clip.disabled) !== originalDisabled) clip.disabled = originalDisabled;
+                            var afterItem = svfRestoreSwapClipItem(clip);
+                            if (svfRestoreSwapItemNodeId(afterItem) === backupNode) {
+                                repointed += 1;
+                            } else {
+                                unresolved.push(
+                                    seq.name +
+                                        " " +
+                                        kind +
+                                        " " +
+                                        ti +
+                                        " " +
+                                        originalName +
+                                        ": still points to old item"
+                                );
+                            }
+                        } catch (repointError) {
+                            errors.push(
+                                seq.name +
+                                    " " +
+                                    kind +
+                                    " " +
+                                    ti +
+                                    " " +
+                                    originalName +
+                                    ": " +
+                                    String(repointError.message || repointError)
+                            );
+                            unresolved.push(originalName);
+                        }
+                    } else if (node === backupNode) {
+                        checked += 1;
+                        existing += 1;
+                    }
+                }
+            }
+        }
+    }
+    return {
+        checked: checked,
+        repointed: repointed,
+        existing: existing,
+        unresolved: unresolved,
+        errors: errors,
+        elapsedMs: new Date().getTime() - timed
+    };
+}
+
+function svfRestoreSwapCleanupBins() {
+    var cleanup = { backupsDeleted: false, svaraDeleted: false, errors: [] };
+    try {
+        var root = app.project.rootItem;
+        var svara = null;
+        for (var r = 0; r < root.children.numItems; r++) {
+            if (String(root.children[r].name) === "SvaraFlow") {
+                svara = root.children[r];
+                break;
+            }
+        }
+        if (svara) {
+            var backups = null;
+            try {
+                for (var b = 0; b < svara.children.numItems; b++) {
+                    if (String(svara.children[b].name) === "Backups") {
+                        backups = svara.children[b];
+                        break;
+                    }
+                }
+            } catch (ignoredBackupsLookup) {}
+            if (backups) {
+                var backupsEmpty = false;
+                try {
+                    backupsEmpty = backups.children.numItems === 0;
+                } catch (ignoredBackupsChildren) {}
+                if (backupsEmpty) {
+                    try {
+                        cleanup.backupsDeleted = backups.deleteBin() !== false;
+                    } catch (ignoredDeleteBackups) {
+                        cleanup.errors.push("backups: " + String(ignoredDeleteBackups.message || ignoredDeleteBackups));
+                    }
+                }
+            }
+            var svaraEmpty = false;
+            try {
+                svaraEmpty = svara.children.numItems === 0;
+            } catch (ignoredSvaraChildren) {}
+            if (svaraEmpty) {
+                try {
+                    cleanup.svaraDeleted = svara.deleteBin() !== false;
+                } catch (ignoredDeleteSvara) {
+                    cleanup.errors.push("svara: " + String(ignoredDeleteSvara.message || ignoredDeleteSvara));
+                }
+            }
+        }
+    } catch (cleanupError) {
+        cleanup.errors.push(String(cleanupError.message || cleanupError));
+    }
+    return cleanup;
+}
+
+function svfRestoreSwap(payload) {
+    var started = new Date().getTime();
+    var phase = String(payload.phase || "");
+    var timings = {
+        findMs: 0,
+        renameMs: 0,
+        metadataMs: 0,
+        moveMs: 0,
+        repointMs: 0,
+        deleteMs: 0,
+        cleanupMs: 0,
+        activateMs: 0,
+        verifyMs: 0,
+        saveMs: 0
+    };
+    var findStarted = new Date().getTime();
+    var located = svfRestoreSwapLocate(payload);
+    var oldSeq = located.oldSeq;
+    var backupSeq = located.backupSeq;
+    var oldId = located.oldId;
+    var workingName = located.workingName;
+    var backupName = located.backupName;
+    var backupSeqId = located.backupSeqId;
+    timings.findMs = new Date().getTime() - findStarted;
+
+    if (phase !== "prepare" && !backupSeq) {
+        svfErr(
+            "backup_missing",
+            "backup sequence " +
+                (backupSeqId || backupName) +
+                " is missing" +
+                (oldSeq ? "" : " and the working sequence is also missing")
+        );
+    }
+    var refs = {
+        checked: 0,
+        repointed: 0,
+        existing: 0,
+        unresolved: [],
+        errors: [],
+        elapsedMs: 0
+    };
+    var oldDeleted = false;
+    var movedToBin = false;
+    var projectSaved = false;
+    var timelineOpen = false;
+    var activeSequenceId = null;
+    var playerRestored = null;
+    var oldPlayerSeconds = null;
+    var identity = null;
+    var cleanup = { backupsDeleted: false, svaraDeleted: false, errors: [] };
+
+    if (phase === "prepare") {
+        if (!oldSeq && !backupSeq) {
+            svfErr("backup_missing", "neither working nor backup sequence exists");
+        }
+        if (oldSeq && backupSeq && String(oldSeq.sequenceID) === String(backupSeq.sequenceID)) {
+            svfErr("restore_swap_invalid", "working and backup are the same sequence");
+        }
+        var prepDetails = [];
+        if (oldSeq) {
+            var oldSnapPrep = svfRestoreSwapSnapshot(oldSeq);
+            oldPlayerSeconds = oldSnapPrep.playerSeconds;
+        }
+        if (oldSeq && backupSeq) {
+            var moveStarted = new Date().getTime();
+            movedToBin = svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, prepDetails);
+            timings.moveMs = new Date().getTime() - moveStarted;
+        }
+    } else if (phase === "rename") {
+        if (!backupSeq) svfErr("backup_missing", "backup sequence is missing");
+        var previousBackupBin = null;
+        try {
+            previousBackupBin = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(backupSeq.projectItem));
+        } catch (ignoredPrevBin) {}
+        var oldWasName = oldSeq ? String(oldSeq.name) : "";
+        var oldItemWasName = oldSeq && oldSeq.projectItem ? String(oldSeq.projectItem.name) : "";
+        var backupWasName = String(backupSeq.name);
+        var backupItemWasName = backupSeq.projectItem ? String(backupSeq.projectItem.name) : "";
+        var renameDetails = [];
+        var oldSnap = null;
+        var backupBaseline = svfRestoreSwapSnapshot(backupSeq);
+        if (oldSeq) {
+            var metadataStarted = new Date().getTime();
+            oldSnap = svfRestoreSwapCopyIdentity(oldSeq, backupSeq, renameDetails);
+            oldPlayerSeconds = oldSnap.playerSeconds;
+            timings.metadataMs = new Date().getTime() - metadataStarted;
+            var moveStart = new Date().getTime();
+            movedToBin = svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, renameDetails);
+            timings.moveMs = timings.moveMs + (new Date().getTime() - moveStart);
+        }
+        var renameStarted = new Date().getTime();
+        if (oldSeq && String(oldSeq.name) === workingName) {
+            var stamp = new Date().getTime();
+            var tempName = workingName + " SvaraFlow restore old " + stamp;
+            var suffix = 1;
+            while (svfSequenceNameExists(tempName)) {
+                suffix += 1;
+                tempName = workingName + " SvaraFlow restore old " + stamp + "-" + suffix;
+            }
+            oldSeq.name = tempName;
+            try {
+                if (oldSeq.projectItem) oldSeq.projectItem.name = tempName;
+            } catch (ignoredOldItemRename) {}
+        }
+        if (String(backupSeq.name) !== workingName) {
+            backupSeq.name = workingName;
+        }
+        try {
+            if (backupSeq.projectItem && String(backupSeq.projectItem.name) !== workingName) {
+                backupSeq.projectItem.name = workingName;
+            }
+        } catch (ignoredBackupItemRename) {}
+        if (String(backupSeq.name) !== workingName) {
+            svfErr("restore_swap_rename_failed", "restored sequence could not take the working name");
+        }
+        timings.renameMs = new Date().getTime() - renameStarted;
+        if (oldSeq && oldSnap) {
+            var activateStarted = new Date().getTime();
+            try {
+                app.project.openSequence(backupSeq.sequenceID);
+            } catch (ignoredOpenForCheck) {}
+            try {
+                if (oldSnap.playerSeconds !== null) {
+                    svfRestoreSwapSetPlayer(backupSeq, oldSnap.playerSeconds);
+                }
+            } catch (playerCopyError) {
+                renameDetails.push("playhead copy: " + String(playerCopyError.message || playerCopyError));
+            }
+            timings.activateMs = new Date().getTime() - activateStarted;
+            var verifyStarted = new Date().getTime();
+            identity = svfRestoreSwapCompareIdentity(oldSnap, backupBaseline, backupSeq, renameDetails);
+            timings.verifyMs = new Date().getTime() - verifyStarted;
+            var failedFields = svfRestoreSwapIdentityFailed(identity);
+            if (failedFields) {
+                // Roll the rename back so a failed identity check leaves the
+                // working sequence exactly as it was before the restore.
+                try {
+                    oldSeq.name = oldWasName;
+                    if (oldSeq.projectItem && oldItemWasName) oldSeq.projectItem.name = oldItemWasName;
+                    backupSeq.name = backupWasName;
+                    if (backupSeq.projectItem && backupItemWasName) backupSeq.projectItem.name = backupItemWasName;
+                    if (previousBackupBin && backupSeq.projectItem) backupSeq.projectItem.moveBin(previousBackupBin);
+                    app.project.openSequence(oldSeq.sequenceID);
+                } catch (ignoredRollback) {}
+                svfErr(
+                    "restore_identity_mismatch",
+                    "identity fields did not match after copy: " +
+                        failedFields +
+                        (renameDetails.length ? " (" + renameDetails.join("; ") + ")" : "")
+                );
+            }
+            movedToBin = movedToBin || String(svfRestoreSwapBinPath(svfRestoreSwapItemNodeId(backupSeq.projectItem))) === String(svfRestoreSwapBinPath(svfRestoreSwapItemNodeId(oldSeq.projectItem)));
+        }
+    } else if (phase === "repoint") {
+        if (!backupSeq) svfErr("backup_missing", "backup sequence is missing");
+        refs = svfRestoreSwapRepointAll(oldSeq, backupSeq);
+        timings.repointMs = refs.elapsedMs;
+        if (refs.errors.length || refs.unresolved.length) {
+            svfErr(
+                "restore_reference_repoint_failed",
+                "could not re-point all nested clips: " +
+                    String(refs.errors.join("; ") || refs.unresolved.join("; "))
+            );
+        }
+    } else if (phase === "delete") {
+        if (!backupSeq) svfErr("backup_missing", "backup sequence is missing");
+        if (oldSeq) {
+            // The repoint phase verified every nested reference it re-pointed;
+            // the project was not edited between that host call and this one.
+            var deleteStarted = new Date().getTime();
+            try {
+                app.project.openSequence(backupSeq.sequenceID);
+            } catch (ignoredOpenBeforeDelete) {}
+            try {
+                $.sleep(250);
+            } catch (ignoredSleep) {}
+            try {
+                app.project.deleteSequence(oldSeq);
+                oldDeleted = true;
+                oldSeq = null;
+            } catch (deleteError) {
+                svfErr(
+                    "restore_swap_delete_failed",
+                    "could not delete the old working sequence: " +
+                        String(deleteError.message || deleteError)
+                );
+            }
+            timings.deleteMs = new Date().getTime() - deleteStarted;
+        }
+        var cleanupStarted = new Date().getTime();
+        cleanup = svfRestoreSwapCleanupBins();
+        timings.cleanupMs = new Date().getTime() - cleanupStarted;
+    } else if (phase === "finalize") {
+        if (oldSeq && !backupSeq) {
+            svfErr("backup_missing", "backup sequence is missing at finalize");
+        }
+        if (oldSeq && backupSeq) {
+            refs = svfRestoreSwapRepointAll(oldSeq, backupSeq);
+            timings.repointMs = refs.elapsedMs;
+            if (refs.errors.length || refs.unresolved.length) {
+                svfErr(
+                    "restore_reference_repoint_failed",
+                    "could not re-point all nested clips before finalize: " +
+                        String(refs.errors.join("; ") || refs.unresolved.join("; "))
+                );
+            }
+            var deleteStarted2 = new Date().getTime();
+            try {
+                app.project.openSequence(backupSeq.sequenceID);
+            } catch (ignoredOpen2) {}
+            try {
+                $.sleep(250);
+            } catch (ignoredSleep2) {}
+            try {
+                app.project.deleteSequence(oldSeq);
+                oldDeleted = true;
+                oldSeq = null;
+            } catch (deleteError2) {
+                svfErr(
+                    "restore_swap_delete_failed",
+                    "could not delete the old working sequence: " +
+                        String(deleteError2.message || deleteError2)
+                );
+            }
+            timings.deleteMs = new Date().getTime() - deleteStarted2;
+            var cleanupStarted2 = new Date().getTime();
+            cleanup = svfRestoreSwapCleanupBins();
+            timings.cleanupMs = new Date().getTime() - cleanupStarted2;
+        }
+        if (backupSeq) {
+            var activateStarted = new Date().getTime();
+            try {
+                app.project.openSequence(backupSeq.sequenceID);
+            } catch (openError) {
+                svfErr(
+                    "restore_swap_activate_failed",
+                    "could not open the restored sequence: " + String(openError.message || openError)
+                );
+            }
+            var active = app.project.activeSequence;
+            activeSequenceId = active ? String(active.sequenceID) : null;
+            if (activeSequenceId !== String(backupSeq.sequenceID)) {
+                svfErr("restore_swap_activate_failed", "restored sequence is not active after swap");
+            }
+            var targetPlayer = oldPlayerSeconds;
+            if (payload.playerSeconds !== null && typeof payload.playerSeconds !== "undefined" && !isNaN(Number(payload.playerSeconds))) {
+                targetPlayer = Number(payload.playerSeconds);
+            }
+            if (targetPlayer === null) {
+                try {
+                    var currentPosition = backupSeq.getPlayerPosition();
+                    if (currentPosition) targetPlayer = Number(currentPosition.seconds);
+                } catch (ignoredCurrentPlayer) {}
+            }
+            if (targetPlayer !== null && !isNaN(targetPlayer)) {
+                try {
+                    svfRestoreSwapSetPlayer(backupSeq, targetPlayer);
+                } catch (setPlayerError) {
+                    svfErr(
+                        "restore_swap_player_failed",
+                        "could not restore the playhead: " + String(setPlayerError.message || setPlayerError)
+                    );
+                }
+                try {
+                    playerRestored = Number(backupSeq.getPlayerPosition().seconds);
+                } catch (ignoredPlayerRead) {}
+            }
+            timelineOpen = Boolean(app.project.activeSequence) && String(app.project.activeSequence.sequenceID) === String(backupSeq.sequenceID);
+            timings.activateMs = new Date().getTime() - activateStarted;
+            timings.verifyMs = 0;
+            if (app.project.path) {
+                var saveStarted = new Date().getTime();
+                try {
+                    app.project.save();
+                    projectSaved = true;
+                } catch (saveError) {
+                    svfErr(
+                        "project_save_failed",
+                        "could not save the project after restore: " + String(saveError.message || saveError)
+                    );
+                }
+                timings.saveMs = new Date().getTime() - saveStarted;
+            } else {
+                projectSaved = true;
+            }
+            if (!oldSeq) oldDeleted = true;
+        }
+    } else {
+        svfErr("restore_swap_phase_invalid", "unknown restore swap phase " + phase);
+    }
+
+    return {
+        requestId: String(payload.requestId || ""),
+        phase: phase,
+        oldSequenceId: oldId,
+        oldSequencePresent: Boolean(oldSeq),
+        oldSequenceName: oldSeq ? String(oldSeq.name) : null,
+        backupSequenceId: backupSeq ? String(backupSeq.sequenceID) : backupSeqId,
+        backupPresent: Boolean(backupSeq),
+        backupName: backupSeq ? String(backupSeq.name) : backupName,
+        workingName: workingName,
+        workingItemNodeId: backupSeq ? svfRestoreSwapItemNodeId(backupSeq.projectItem) : null,
+        referencesChecked: refs.checked,
+        referencesRepointed: refs.repointed,
+        referencesAlreadyPointing: refs.existing,
+        unresolvedReferences: refs.unresolved,
+        movedToBin: movedToBin,
+        oldDeleted: oldDeleted,
+        swapped: Boolean(backupSeq) && !oldSeq,
+        binCleanup: cleanup,
+        activeSequenceId: activeSequenceId,
+        playerRestoredSeconds: playerRestored,
+        oldPlayerSeconds: oldPlayerSeconds,
+        projectSaved: projectSaved,
+        timelineOpen: timelineOpen,
+        identity: identity,
+        timings: timings,
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
 function svfRestoreBatch(payload) {
     var started = new Date().getTime();
     var working = svfRequireTargetSequence(payload.sequenceId, payload.workingName);
     var backupName = String(payload.backupName || "");
-    var backup = svfFindSequenceByName(backupName);
-    if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing");
+    var backup = svfFindSequenceUniqueByName(backupName);
+    if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing or not unique");
     if (typeof qe === "undefined" || !qe || !qe.project) {
         svfErr("restore_clone_failed", "Quick Edit is required to restore timeline items");
     }
@@ -1664,8 +2691,8 @@ function svfRestorePrepare(payload) {
     var started = new Date().getTime();
     var working = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
     var backupName = String(payload.backupName || "");
-    var backup = svfFindSequenceByName(backupName);
-    if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing");
+    var backup = svfFindSequenceUniqueByName(backupName);
+    if (!backup) svfErr("backup_missing", "backup sequence " + backupName + " is missing or not unique");
     // Restore is an idempotent rebuild from the backup regardless of the
     // current working-sequence contents. When preserveUnsupported is true
     // (the stable CEP path), one surviving original piece per backup native
@@ -1783,10 +2810,9 @@ function svfRemoveTransitionItem(track, index) {
 
 function svfSequenceUsage(payload) {
     var started = new Date().getTime();
-    var target = (payload.sequenceId && svfFindSequenceById(payload.sequenceId)) ||
-        (payload.sequenceName && svfFindSequenceByName(payload.sequenceName)) || null;
+    var target = payload.sequenceId ? svfFindSequenceById(payload.sequenceId) : null;
     if (!target) {
-        svfErr("sequence_missing", "sequence " + (payload.sequenceName || payload.sequenceId) + " is missing");
+        svfErr("sequence_missing", "sequence " + (payload.sequenceId || payload.sequenceName) + " is missing");
     }
     var targetId = String(target.sequenceID);
     var targetName = String(target.name);
