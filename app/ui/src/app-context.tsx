@@ -14,6 +14,7 @@ import type {
   DetectedHost,
   HostConnection,
   Range,
+  RestoreOutcome,
   Screen,
   SequenceInfo,
   Settings,
@@ -60,6 +61,7 @@ interface AppContextValue {
   refreshHosts: () => Promise<void>;
   sequence: SequenceInfo | null;
   setSequence: (sequence: SequenceInfo | null) => void;
+  restoreBackup: (backupId: string) => Promise<RestoreOutcome>;
   silenceSelection: SilenceSelection | null;
   setSilenceSelection: (selection: SilenceSelection | null) => void;
   captionDraft: CaptionDraft | null;
@@ -201,6 +203,37 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setReduceMotionState(value);
   }, []);
 
+  const restoreBackup = useCallback(async (backupId: string): Promise<RestoreOutcome> => {
+    const outcome = await bridge().restore(backupId);
+    const previousId = outcome.previousSequenceId;
+    const nextId = outcome.sequenceId;
+    if (previousId && nextId && previousId !== nextId) {
+      setSequence((current) =>
+        current && current.id === previousId
+          ? { ...current, id: nextId, name: outcome.sequenceName ?? current.name }
+          : current,
+      );
+      setCaptionDraft((draft) =>
+        draft && draft.sequenceId === previousId
+          ? {
+              ...draft,
+              sequenceId: nextId,
+              sequenceName: outcome.sequenceName ?? draft.sequenceName,
+            }
+          : draft,
+      );
+      // Pull the authoritative sequence metadata (track flags, frame size)
+      // from the host; ignore stale answers if the user switched sequences.
+      void bridge()
+        .sequenceGet()
+        .then((fresh) => {
+          if (fresh.id === nextId) setSequence(fresh);
+        })
+        .catch(() => undefined);
+    }
+    return outcome;
+  }, []);
+
   const value = useMemo<AppContextValue>(
     () => ({
       settings,
@@ -216,6 +249,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshHosts,
       sequence,
       setSequence,
+      restoreBackup,
       silenceSelection,
       setSilenceSelection,
       captionDraft,
@@ -241,6 +275,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       hostConnection,
       refreshHosts,
       sequence,
+      restoreBackup,
       silenceSelection,
       setSilenceSelection,
       captionDraft,

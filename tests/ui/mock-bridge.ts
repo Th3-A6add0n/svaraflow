@@ -1015,17 +1015,40 @@ export class MockBridge implements Bridge {
       throw Object.assign(new Error('bridge still lost'), { code: 'host_disconnected' });
     }
     const runs = readJson<RunRecord[]>('svaraflow.runs', []);
+    const matching = runs.find((run) => run.backupId === backupId);
+    const previousSequenceId = matching?.sequenceId ?? 'mock-sequence';
+    const sequenceId = mockFlag('restore-same-sequence')
+      ? previousSequenceId
+      : `${previousSequenceId}-restored`;
     writeJson(
       'svaraflow.runs',
       runs.map((run) =>
-        run.backupId === backupId ? { ...run, restoreAvailable: false } : run,
+        run.backupId === backupId
+          ? { ...run, restoreAvailable: false, sequenceId }
+          : run.sequenceId === previousSequenceId
+            ? { ...run, sequenceId }
+            : run,
       ),
     );
     const pending = readJson<RunRecord | null>('svaraflow.pending-restore', null);
     if (pending?.backupId === backupId) {
       localStorage.removeItem('svaraflow.pending-restore');
     }
-    return { rebuiltGraphics: 0 };
+    const transcriptKeyOld = `${MOCK_TRANSCRIPT_PREFIX}${previousSequenceId || 'default'}`;
+    const transcriptKeyNew = `${MOCK_TRANSCRIPT_PREFIX}${sequenceId || 'default'}`;
+    if (sequenceId !== previousSequenceId) {
+      const stored = localStorage.getItem(transcriptKeyOld);
+      if (stored !== null) {
+        localStorage.setItem(transcriptKeyNew, stored);
+        localStorage.removeItem(transcriptKeyOld);
+      }
+    }
+    return {
+      rebuiltGraphics: 0,
+      previousSequenceId,
+      sequenceId,
+      sequenceName: matching?.sequenceName ?? 'Podcast episode 12',
+    };
   }
 
   async captionsApply(

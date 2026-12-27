@@ -15,23 +15,35 @@ function Harness() {
     setSilenceSelection,
     captionDraft,
     setCaptionDraft,
+    restoreBackup,
   } = useApp();
   return (
     <div>
       <span data-testid="sequence">{sequence?.name ?? 'none'}</span>
+      <span data-testid="sequence-id">{sequence?.id ?? 'none'}</span>
       <span data-testid="selection">{silenceSelection ? 'set' : 'none'}</span>
       <span data-testid="draft">{captionDraft ? 'set' : 'none'}</span>
+      <span data-testid="draft-sequence-id">{captionDraft?.sequenceId ?? 'none'}</span>
       <button
         type="button"
         onClick={() => {
           setSilenceSelection({ scope: 'entire', trackIds: [], trackModes: [], ranges: [] });
-          setCaptionDraft({ transcript: null, language: 'hinglish', packId: 'hinglish' });
+          setCaptionDraft({
+            transcript: null,
+            language: 'hinglish',
+            packId: 'hinglish',
+            sequenceId: 'mock-sequence',
+            sequenceName: 'Podcast episode 12',
+          });
         }}
       >
         Draft
       </button>
       <button type="button" onClick={() => void refreshHosts()}>
         Refresh hosts
+      </button>
+      <button type="button" onClick={() => void restoreBackup('backup-1')}>
+        Restore backup
       </button>
     </div>
   );
@@ -66,6 +78,46 @@ describe('host connection state', () => {
     await waitFor(() => expect(screen.getByTestId('sequence')).toHaveTextContent('none'));
     expect(screen.getByTestId('selection')).toHaveTextContent('none');
     expect(screen.getByTestId('draft')).toHaveTextContent('none');
+    setBridge(null);
+  });
+
+  it('moves the sequence and caption draft to the restored sequence id', async () => {
+    class MigrationBridge extends MockBridge {
+      restored = false;
+
+      override async restore(backupId: string) {
+        await super.restore(backupId);
+        this.restored = true;
+        return {
+          rebuiltGraphics: 0,
+          previousSequenceId: 'mock-sequence',
+          sequenceId: 'backup-sequence-id',
+          sequenceName: 'Podcast episode 12',
+        };
+      }
+
+      override async sequenceGet() {
+        const current = await super.sequenceGet();
+        return this.restored ? { ...current, id: 'backup-sequence-id' } : current;
+      }
+    }
+    setBridge(new MigrationBridge({ instant: true }));
+    const user = userEvent.setup();
+    render(
+      <AppProvider>
+        <Harness />
+      </AppProvider>,
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('sequence-id')).toHaveTextContent('mock-sequence'),
+    );
+    await user.click(screen.getByRole('button', { name: 'Draft' }));
+    expect(screen.getByTestId('draft-sequence-id')).toHaveTextContent('mock-sequence');
+    await user.click(screen.getByRole('button', { name: 'Restore backup' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('sequence-id')).toHaveTextContent('backup-sequence-id'),
+    );
+    expect(screen.getByTestId('draft-sequence-id')).toHaveTextContent('backup-sequence-id');
     setBridge(null);
   });
 });

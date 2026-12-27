@@ -358,6 +358,7 @@ export interface RunRecord {
   sequenceName: string;
   sequenceId?: string;
   backupId: string;
+  backupSequenceId?: string;
   at: string;
   savedMs?: number;
   restoreAvailable: boolean;
@@ -367,6 +368,9 @@ export interface RunRecord {
 
 export interface RestoreOutcome {
   rebuiltGraphics: number;
+  previousSequenceId?: string;
+  sequenceId?: string;
+  sequenceName?: string;
 }
 
 export type RunStatus =

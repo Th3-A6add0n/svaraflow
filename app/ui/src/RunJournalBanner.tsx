@@ -15,7 +15,7 @@ import type { RunRecord } from './types';
  * successful restore or by Dismiss.
  */
 export function RunJournalBanner({ onRestored }: { onRestored?: () => void }) {
-  const { notify } = useApp();
+  const { notify, restoreBackup } = useApp();
   const [pending, setPending] = useState<RunRecord | null>(null);
   const [restoring, setRestoring] = useState(false);
 
@@ -37,7 +37,7 @@ export function RunJournalBanner({ onRestored }: { onRestored?: () => void }) {
   const restore = async () => {
     setRestoring(true);
     try {
-      const outcome = await bridge().restore(pending.backupId);
+      const outcome = await restoreBackup(pending.backupId);
       setPending(null);
       notify(
         restoreNotice(

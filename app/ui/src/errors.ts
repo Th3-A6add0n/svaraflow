@@ -58,6 +58,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   job_busy: 'That job is already running.',
   transcript_missing: 'That transcript is no longer on disk. Choose another one.',
   transcript_write: 'The transcript could not be saved. Check the data folder permissions.',
+  transcript_migrate_failed: 'The transcripts could not be moved to the restored sequence. Restore again from the journal.',
+  transcript_migrate_conflict: 'A transcript file already exists for the restored sequence. Remove the duplicate and restore again.',
   host_locked: 'The host reports a locked track. The run is still allowed.',
   sequence_missing: 'Open a sequence in the host first.',
   unsupported_protocol_version: 'The host bridge speaks a newer protocol. Update both sides.',

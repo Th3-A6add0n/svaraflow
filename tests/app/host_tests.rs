@@ -45,6 +45,7 @@ fn pending_journal_blocks_only_its_own_sequence() {
         sequence_name: "Podcast episode 12".to_string(),
         sequence_id: "seq-1".to_string(),
         backup_id: "backup-1".to_string(),
+        backup_sequence_id: "backup-seq-1".to_string(),
         backup_name: "backup-1".to_string(),
         at: "2026-12-20T00:00:00Z".to_string(),
         saved_ms: None,
@@ -67,6 +68,20 @@ fn dialog_waiting_error_names_the_modal_dialog_condition() {
         error.message,
         "Premiere is showing a dialog - close it and try again"
     );
+}
+
+#[test]
+fn restore_outcome_carries_old_and_new_sequence_ids() {
+    let outcome = RestoreOutcome {
+        rebuilt_graphics: 0,
+        previous_sequence_id: "seq-old".to_string(),
+        sequence_id: "seq-backup".to_string(),
+        sequence_name: "Episode".to_string(),
+    };
+    let value = serde_json::to_value(&outcome).expect("outcome json");
+    assert_eq!(value["previousSequenceId"], "seq-old");
+    assert_eq!(value["sequenceId"], "seq-backup");
+    assert_eq!(value["sequenceName"], "Episode");
 }
 
 #[test]

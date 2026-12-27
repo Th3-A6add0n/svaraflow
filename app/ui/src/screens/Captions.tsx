@@ -840,6 +840,7 @@ function CaptionsSettings() {
     sequence,
     navigate,
     notify,
+    restoreBackup,
   } = useApp();
   const transcript = captionDraft?.transcript ?? null;
   const sequenceId = captionDraft?.sequenceId ?? sequence?.id ?? 'default';
@@ -1137,7 +1138,7 @@ function CaptionsSettings() {
       let suffix = '';
       if (backupId) {
         try {
-          const outcome = await bridge().restore(backupId);
+          const outcome = await restoreBackup(backupId);
           suffix = restoreNotice(COPY.captions.backupWasRestoredSuffix, outcome);
           setRunBackup(null);
         } catch {
@@ -1159,7 +1160,7 @@ function CaptionsSettings() {
 
   const cancelCaptions = async () => {
     if (runBackup) {
-      const outcome = await bridge().restore(runBackup);
+      const outcome = await restoreBackup(runBackup);
       notify(
         restoreNotice(COPY.captions.cancelledTheBackupWasRestored, outcome),
         'warning',
@@ -1485,7 +1486,7 @@ function CaptionsSettings() {
                   variant="secondary"
                   onClick={async () => {
                     try {
-                      const outcome = await bridge().restore(runBackup);
+                      const outcome = await restoreBackup(runBackup);
                       setRunBackup(null);
                       setRunError(null);
                       setRunErrorCode(undefined);
@@ -1528,7 +1529,7 @@ function CaptionsSettings() {
             <Button
               variant="secondary"
               onClick={async () => {
-                const outcome = await bridge().restore(runBackup);
+                const outcome = await restoreBackup(runBackup);
                 notify(restoreNotice(COPY.captions.backupRestored, outcome), 'success');
               }}
             >

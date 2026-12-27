@@ -24,6 +24,7 @@ fn record(id: &str, backup_id: &str) -> RunRecord {
         sequence_name: "Podcast episode 12".to_string(),
         sequence_id: "seq-1".to_string(),
         backup_id: backup_id.to_string(),
+        backup_sequence_id: format!("{backup_id}-sequence"),
         backup_name: backup_id.to_string(),
         at: "2026-12-20T00:00:00Z".to_string(),
         saved_ms: Some(1200),
@@ -168,4 +169,101 @@ fn restore_from_history_creates_a_resumable_journal() {
     reopened.mark_restored("backup-1");
     assert!(reopened.pending().is_none());
     assert!(!reopened.history()[0].restore_available);
+}
+
+#[test]
+fn sequence_migration_moves_history_journal_and_locks_together() {
+    let dir = temp_dir("sequence-migration");
+    let store = RunStore::open(&dir);
+    let locks = vec![core_host::TrackLockState {
+        track: core_host::TrackRef {
+            kind: core_host::TrackKind::Audio,
+            index: 0,
+        },
+        locked: true,
+    }];
+    let mut first = record("run-1", "backup-1");
+    first.original_locks = locks.clone();
+    let mut second = record("run-2", "backup-2");
+    second.sequence_id = "seq-2".to_string();
+    store.record(first);
+    store.record(second);
+    let mut pending = record("journal-1", "backup-3");
+    pending.original_locks = locks.clone();
+    store.write_journal(pending);
+
+    store
+        .migrate_sequence_id("seq-1", "backup-seq-1")
+        .expect("migrate");
+    assert!(!dir.join("sequence-migration.json").exists());
+    let history = store.history();
+    let migrated = history
+        .iter()
+        .find(|entry| entry.id == "run-1")
+        .expect("run-1");
+    assert_eq!(migrated.sequence_id, "backup-seq-1");
+    assert_eq!(migrated.original_locks, locks);
+    assert_eq!(
+        history
+            .iter()
+            .find(|entry| entry.id == "run-2")
+            .expect("run-2")
+            .sequence_id,
+        "seq-2"
+    );
+    let pending = store.pending().expect("journal");
+    assert_eq!(pending.sequence_id, "backup-seq-1");
+    assert_eq!(pending.original_locks, locks);
+
+    let reopened = RunStore::open(&dir);
+    assert_eq!(
+        reopened
+            .history()
+            .iter()
+            .find(|entry| entry.id == "run-1")
+            .expect("run-1")
+            .sequence_id,
+        "backup-seq-1"
+    );
+    assert_eq!(
+        reopened.pending().expect("journal").sequence_id,
+        "backup-seq-1"
+    );
+    // Repeating the migration is a no-op.
+    reopened
+        .migrate_sequence_id("seq-1", "backup-seq-1")
+        .expect("repeat");
+    assert_eq!(
+        reopened.pending().expect("journal").sequence_id,
+        "backup-seq-1"
+    );
+}
+
+#[test]
+fn open_finishes_a_migration_marker_left_by_a_crash() {
+    let dir = temp_dir("migration-marker");
+    let store = RunStore::open(&dir);
+    store.record(record("run-1", "backup-1"));
+    let mut pending = record("journal-1", "backup-2");
+    pending.original_locks = vec![core_host::TrackLockState {
+        track: core_host::TrackRef {
+            kind: core_host::TrackKind::Video,
+            index: 0,
+        },
+        locked: false,
+    }];
+    store.write_journal(pending);
+    // Simulate a crash after the marker but before the JSON rewrites.
+    std::fs::write(
+        dir.join("sequence-migration.json"),
+        r#"{"oldSequenceId":"seq-1","newSequenceId":"backup-seq-1"}"#,
+    )
+    .expect("marker");
+    let reopened = RunStore::open(&dir);
+    assert_eq!(reopened.history()[0].sequence_id, "backup-seq-1");
+    assert_eq!(
+        reopened.pending().expect("journal").sequence_id,
+        "backup-seq-1"
+    );
+    assert!(!dir.join("sequence-migration.json").exists());
 }

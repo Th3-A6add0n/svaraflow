@@ -146,6 +146,7 @@ function SectionsStep() {
     refreshHosts,
     notify,
     navigate,
+    restoreBackup,
     setSilenceSelection,
   } = useApp();
   const [scope, setScope] = useState<ScopeMode | null>(null);
@@ -253,7 +254,7 @@ function SectionsStep() {
   const restore = async (run: RunRecord) => {
     setRestoring(run.id);
     try {
-      const outcome = await bridge().restore(run.backupId);
+      const outcome = await restoreBackup(run.backupId);
       setRuns(await bridge().runHistory());
       notify(
         restoreNotice(
@@ -437,6 +438,7 @@ function SettingsStep() {
     silenceSelection,
     navigate,
     notify,
+    restoreBackup,
   } = useApp();
   const tracks = useMemo(() => allHostTracks(sequence), [sequence]);
   const defaultModes = defaultModeMap(tracks);
@@ -1222,7 +1224,7 @@ function SettingsStep() {
                 disabled={restored}
                 onClick={async () => {
                   try {
-                    const outcome = await bridge().restore(finished.backupId);
+                    const outcome = await restoreBackup(finished.backupId);
                     setRestored(true);
                     notify(restoreNotice(COPY.silences.backupRestored, outcome), 'success');
                   } catch (error) {
@@ -1293,6 +1295,9 @@ function RunDialog({
   }) => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
+  const { restoreBackup } = useApp();
+  const restoreRef = useRef(restoreBackup);
+  restoreRef.current = restoreBackup;
   const [stage, setStage] = useState<RunStage>('idle');
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
@@ -1325,7 +1330,7 @@ function RunDialog({
 
   const restoreWithNotice = async (backupId: string, successMessage: string) => {
     try {
-      const outcome = await bridge().restore(backupId);
+      const outcome = await restoreRef.current(backupId);
       notifyRef.current(restoreNotice(successMessage, outcome), 'warning');
       return true;
     } catch (error) {
@@ -1466,8 +1471,8 @@ function RunDialog({
     let alive = true;
     const timer = window.setInterval(() => {
       if (!alive || !backupRef.current) return;
-      void bridge()
-        .restore(backupRef.current)
+      void restoreRef
+        .current(backupRef.current)
         .then((outcome) => {
           if (!alive) return;
           window.clearInterval(timer);

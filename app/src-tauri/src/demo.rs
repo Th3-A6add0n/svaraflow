@@ -33,6 +33,9 @@ pub struct RunRecord {
     pub sequence_id: String,
     /// Backup id used by the run (backup sequence name).
     pub backup_id: String,
+    /// Host sequence id of the backup clone (the restored sequence id after route B).
+    #[serde(default)]
+    pub backup_sequence_id: String,
     /// Backup sequence name in the host bin.
     #[serde(default)]
     pub backup_name: String,
@@ -192,7 +195,8 @@ impl DemoHost {
             *last = Some(id.clone());
         }
         BackupInfo {
-            backup_id: id,
+            backup_id: id.clone(),
+            backup_sequence_id: Some(format!("{id}-sequence")),
             sequence_name: self.sequence().name,
             clone_ms: None,
             move_ms: None,
@@ -213,6 +217,7 @@ impl DemoHost {
             sequence_name: self.sequence().name,
             sequence_id: self.sequence().id,
             backup_id: backup_id.to_string(),
+            backup_sequence_id: format!("{backup_id}-sequence"),
             backup_name: backup_id.to_string(),
             at: iso8601_now(),
             saved_ms: Some(
@@ -245,6 +250,7 @@ impl DemoHost {
             sequence_name: self.sequence().name,
             sequence_id: self.sequence().id,
             backup_id: backup_id.clone(),
+            backup_sequence_id: format!("{backup_id}-sequence"),
             backup_name: backup_id,
             at: iso8601_now(),
             saved_ms: None,
