@@ -173,6 +173,7 @@ class UxpSequenceActivationTests(unittest.TestCase):
             / "core.jsx"
         ).read_text(encoding="utf-8")
         self.assertNotIn("if (!target && name) target = svfFindSequenceByName(name);", core)
+        self.assertNotIn("function svfFindSequenceByName(", core)
         self.assertIn('svfErr("sequence_ambiguous"', core)
         self.assertIn("if (id) {", core)
         self.assertIn("target = svfFindSequenceById(id);", core)

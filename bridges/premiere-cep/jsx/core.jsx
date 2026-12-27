@@ -55,15 +55,6 @@ function svfFindSequenceById(id) {
     return null;
 }
 
-function svfFindSequenceByName(name) {
-    for (var i = 0; i < app.project.sequences.numSequences; i++) {
-        if (String(app.project.sequences[i].name) === String(name)) {
-            return app.project.sequences[i];
-        }
-    }
-    return null;
-}
-
 function svfSequenceNameExists(name) {
     for (var i = 0; i < app.project.sequences.numSequences; i++) {
         if (String(app.project.sequences[i].name) === String(name)) {
