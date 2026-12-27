@@ -171,6 +171,36 @@ function svfClipOutTicks(clip) {
     return String(svfTicksNumber(clip.outPoint.seconds));
 }
 
+// Premiere 26.5.2 exposes folder ProjectItems with type 2 and no isBin()
+// method; number/type 2 is the reliable bin marker in ExtendScript.
+function svfIsBinItem(item) {
+    if (!item) return false;
+    try {
+        return Number(item.type) === 2;
+    } catch (ignoredBinType) {
+        return false;
+    }
+}
+
+function svfChildBinsNamed(parent, name) {
+    var out = [];
+    if (!parent) return out;
+    var wanted = String(name || "");
+    try {
+        var children = parent.children;
+        if (!children) return out;
+        for (var i = 0; i < children.numItems; i++) {
+            var child = children[i];
+            // Name check first: reading ProjectItem.type is slow in
+            // ExtendScript, so only check type for matching names.
+            if (String(child.name || "") !== wanted) continue;
+            if (!svfIsBinItem(child)) continue;
+            out.push(child);
+        }
+    } catch (ignoredChildBins) {}
+    return out;
+}
+
 function svfProjectItemInfo(projectItem) {
     var info = { name: "", path: "", exists: false, nested: false };
     if (!projectItem) return info;

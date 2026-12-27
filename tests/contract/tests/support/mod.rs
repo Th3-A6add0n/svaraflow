@@ -181,6 +181,7 @@ pub fn backup() -> BackupInfo {
         backup_id: "backup-7".to_string(),
         backup_sequence_id: Some("backup-seq-7".to_string()),
         sequence_name: "Podcast episode 12".to_string(),
+        sequence_bin_path: Some("root".to_string()),
         clone_ms: None,
         move_ms: None,
         save_ms: None,

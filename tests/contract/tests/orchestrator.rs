@@ -84,6 +84,7 @@ struct FakeState {
     lock_restore_calls: Vec<LocksRestoreRequest>,
     restore_prepare_requests: Vec<RestorePrepareRequest>,
     restore_swap_phases: Vec<RestoreSwapRequest>,
+    clips_read_calls: Vec<ClipsReadRequest>,
 }
 
 struct FakeHost {
@@ -230,6 +231,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             lock_restore_calls: Vec::new(),
             restore_prepare_requests: Vec::new(),
             restore_swap_phases: Vec::new(),
+            clips_read_calls: Vec::new(),
         }),
         components: vec![BridgeComponent::Cep],
         fail_backup: AtomicBool::new(false),
@@ -446,6 +448,7 @@ impl HostAdapter for FakeHost {
             backup_id: "backup-1".to_string(),
             backup_sequence_id: Some("backup-seq-1".to_string()),
             sequence_name: "Test sequence backup".to_string(),
+            sequence_bin_path: Some("root".to_string()),
             clone_ms: None,
             move_ms: None,
             save_ms: None,
@@ -870,7 +873,8 @@ impl HostAdapter for FakeHost {
     }
 
     async fn clips_read(&self, request: &ClipsReadRequest) -> core_host::Result<ClipsReadResponse> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.clips_read_calls.push(request.clone());
         let reading_backup = request.sequence_id == "backup-seq-1";
         let source_clips = if reading_backup {
             &state.backup_clips
@@ -1564,6 +1568,12 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
         .expect("run");
     assert_eq!(run.status, RunStatus::Completed);
     assert_ne!(host.state.lock().unwrap().clips, before_clips);
+    assert_eq!(run.sequence_bin_path.as_deref(), Some("root"));
+    let captured_baseline = run.restore_baseline.as_ref().expect("cut-time baseline");
+    assert_eq!(captured_baseline.clips, before_clips);
+    assert_eq!(captured_baseline.markers, before_markers);
+    assert_eq!(captured_baseline.transitions, before_transitions);
+    let reads_before_restore = host.state.lock().unwrap().clips_read_calls.len();
 
     let restore = execute_restore(
         &host,
@@ -1572,11 +1582,14 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
             sequence_name: "Test sequence".to_string(),
             backup_name: "backup-1".to_string(),
             backup_sequence_id: Some("backup-seq-1".to_string()),
+            sequence_bin_path: None,
+            restore_baseline: None,
         },
     )
     .await
     .expect("restore");
     assert_eq!(restore.status, "completed", "report: {restore:?}");
+    assert_eq!(restore.baseline_source, "backupRead");
     assert_eq!(restore.error_code, None);
     assert_eq!(restore.sequence_id, "backup-seq-1");
     assert_eq!(restore.previous_sequence_id, "seq-1");
@@ -1620,6 +1633,17 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
     assert_eq!(state.markers, before_markers);
     assert_eq!(state.transitions, before_transitions);
     assert_eq!(state.restore_prepare_requests.len(), 0);
+    let new_reads = &state.clips_read_calls[reads_before_restore..];
+    assert_eq!(
+        new_reads.len(),
+        2,
+        "fallback restore reads the backup baseline and then the read-back"
+    );
+    assert!(new_reads
+        .iter()
+        .all(|read| read.sequence_id == "backup-seq-1"));
+    assert_eq!(new_reads[0].request_id, "restore-swap-baseline");
+    assert_eq!(new_reads[1].request_id, "restore-swap-readback");
     let swap_phases: Vec<&str> = state
         .restore_swap_phases
         .iter()
@@ -1628,6 +1652,111 @@ async fn restore_after_cut_verifies_clips_markers_and_transitions() {
     assert_eq!(
         swap_phases,
         vec!["prepare", "rename", "repoint", "delete", "finalize"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_uses_cut_time_baseline_without_rereading_the_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), true);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    let baseline = run.restore_baseline.clone().expect("cut-time baseline");
+    let bin_path = run.sequence_bin_path.clone();
+    assert_eq!(bin_path.as_deref(), Some("root"));
+    let reads_before_restore = host.state.lock().unwrap().clips_read_calls.len();
+
+    let restore = execute_restore(
+        &host,
+        &RestoreRequest {
+            sequence_id: "seq-1".to_string(),
+            sequence_name: "Test sequence".to_string(),
+            backup_name: "backup-1".to_string(),
+            backup_sequence_id: Some("backup-seq-1".to_string()),
+            sequence_bin_path: bin_path.clone(),
+            restore_baseline: Some(baseline),
+        },
+    )
+    .await
+    .expect("restore");
+    assert_eq!(restore.status, "completed", "report: {restore:?}");
+    assert_eq!(restore.baseline_source, "cutTime");
+    assert!(restore.verification.passed);
+    assert!(restore.markers_match);
+    assert!(restore.transitions_match);
+    let baseline_phase = restore
+        .swap_timings
+        .iter()
+        .find(|phase| phase.phase == "restoreSwapBaselineRead")
+        .expect("baseline phase present");
+    assert!(
+        baseline_phase.elapsed_ms < 50,
+        "cut-time baseline should not wait on a host read ({} ms)",
+        baseline_phase.elapsed_ms
+    );
+    let state = host.state.lock().unwrap();
+    let new_reads = &state.clips_read_calls[reads_before_restore..];
+    assert_eq!(
+        new_reads.len(),
+        1,
+        "only the restored timeline read-back is needed"
+    );
+    assert_eq!(new_reads[0].request_id, "restore-swap-readback");
+    assert!(state
+        .restore_swap_phases
+        .iter()
+        .all(|phase| phase.sequence_bin_path == bin_path));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_with_wrong_cut_time_baseline_fails_verification() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), true);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let run = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    let mut baseline = run.restore_baseline.clone().expect("cut-time baseline");
+    baseline
+        .clips
+        .first_mut()
+        .expect("baseline clip")
+        .name = "wrong clip".to_string();
+    let reads_before_restore = host.state.lock().unwrap().clips_read_calls.len();
+    let restore = execute_restore(
+        &host,
+        &RestoreRequest {
+            sequence_id: "seq-1".to_string(),
+            sequence_name: "Test sequence".to_string(),
+            backup_name: "backup-1".to_string(),
+            backup_sequence_id: Some("backup-seq-1".to_string()),
+            sequence_bin_path: run.sequence_bin_path.clone(),
+            restore_baseline: Some(baseline),
+        },
+    )
+    .await
+    .expect("restore");
+    assert_eq!(restore.status, "failed");
+    assert_eq!(
+        restore.error_code.as_deref(),
+        Some("restore_verification_failed")
+    );
+    assert_eq!(restore.baseline_source, "cutTime");
+    assert!(!restore.verification.passed);
+    assert!(restore.verification.difference_count >= 1);
+    let state = host.state.lock().unwrap();
+    assert_eq!(
+        state.clips_read_calls.len() - reads_before_restore,
+        1,
+        "the supplied baseline must be used instead of re-reading the backup"
     );
 }
 
@@ -1646,6 +1775,8 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
             sequence_name: "Test sequence".to_string(),
             backup_name: "backup-1".to_string(),
             backup_sequence_id: Some("backup-seq-1".to_string()),
+            sequence_bin_path: None,
+            restore_baseline: None,
         },
         move |step| recorder.lock().unwrap().push(step.to_string()),
     )
@@ -1688,6 +1819,8 @@ async fn restore_reports_each_step_and_leaves_the_failed_step_recorded() {
             sequence_name: "Test sequence".to_string(),
             backup_name: "backup-1".to_string(),
             backup_sequence_id: Some("backup-seq-1".to_string()),
+            sequence_bin_path: None,
+            restore_baseline: None,
         },
         move |step| failed_recorder.lock().unwrap().push(step.to_string()),
     )

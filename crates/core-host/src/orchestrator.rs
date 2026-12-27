@@ -22,9 +22,10 @@ use crate::memory::{
 use crate::planner::{plan_cut, verify_clips, ClipVerification, CutPlanInput, ScopeLimit};
 use crate::protocol::{
     lock_states_match, AudioRenderRequest, BridgeComponent, ClipInfo, ClipsReadRequest,
-    CutBatchRequest, LocksRestoreRequest, MarkerInfo, MarkersApplyRequest, ScopeMode, Tick,
-    TickRange, TrackConfig, TrackKind, TrackLockState, TrackMode, TrackRef, TransitionInfo,
-    TransitionReAdd, TransitionsApplyRequest, TransitionsReadRequest, UxpCutBatchRequest,
+    CutBatchRequest, LocksRestoreRequest, MarkerInfo, MarkersApplyRequest, RestoreBaseline,
+    ScopeMode, Tick, TickRange, TrackConfig, TrackKind, TrackLockState, TrackMode, TrackRef,
+    TransitionInfo, TransitionReAdd, TransitionsApplyRequest, TransitionsReadRequest,
+    UxpCutBatchRequest,
 };
 
 static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -106,6 +107,12 @@ pub struct RunProgress {
     /// Host sequence id of the backup clone, once it exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_sequence_id: Option<String>,
+    /// Full bin path of the working sequence captured at backup time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_bin_path: Option<String>,
+    /// Pre-cut timeline baseline captured once for restore verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_baseline: Option<RestoreBaseline>,
 }
 
 /// UI callbacks used by run orchestration.
@@ -241,6 +248,12 @@ pub struct RunReport {
     /// Host sequence id of the backup clone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_sequence_id: Option<String>,
+    /// Full bin path of the working sequence captured at backup time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_bin_path: Option<String>,
+    /// Pre-cut timeline baseline captured for restore verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_baseline: Option<RestoreBaseline>,
     /// True when the report offers Restore for the backup.
     pub restore_offered: bool,
     /// Frame-aligned removal ranges in ticks.
@@ -502,6 +515,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         sequence_name: String::new(),
         backup_id: None,
         backup_sequence_id: None,
+        sequence_bin_path: None,
+        restore_baseline: None,
         backup_sequence_name: None,
         restore_offered: false,
         ranges: Vec::new(),
@@ -540,6 +555,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             batch_index: None,
             backup_id: None,
             backup_sequence_id: None,
+            sequence_bin_path: None,
+            restore_baseline: None,
         })
         .await;
     let sequence = host.sequence_get().await?;
@@ -671,6 +688,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 batch_index: None,
                 backup_id: None,
                 backup_sequence_id: None,
+                sequence_bin_path: None,
+                restore_baseline: None,
             })
             .await;
         let audio_range = core_audio::Range {
@@ -813,6 +832,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         phase: "initialRead".to_string(),
         elapsed_ms: elapsed_ms(read_started),
     });
+    let restore_baseline = RestoreBaseline {
+        clips: initial.clips.clone(),
+        markers: initial.markers.clone(),
+        transitions: initial_transitions.transitions.clone(),
+    };
     if runtime.cancel.is_cancelled() {
         phases.push(PhaseTiming {
             phase: "report".to_string(),
@@ -895,6 +919,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 batch_index: None,
                 backup_id: None,
                 backup_sequence_id: None,
+                sequence_bin_path: None,
+                restore_baseline: None,
             })
             .await;
         return Ok(report);
@@ -911,6 +937,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             batch_index: None,
             backup_id: None,
             backup_sequence_id: None,
+            sequence_bin_path: None,
+            restore_baseline: None,
         })
         .await;
     let backup = match host.backup_create().await {
@@ -935,6 +963,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     report.backup_id = Some(backup.backup_id.clone());
     report.backup_sequence_name = Some(backup.sequence_name.clone());
     report.backup_sequence_id = backup.backup_sequence_id.clone();
+    report.sequence_bin_path = backup.sequence_bin_path.clone();
+    report.restore_baseline = Some(restore_baseline.clone());
     phases.push(PhaseTiming {
         phase: "backup".to_string(),
         elapsed_ms: elapsed_ms(backup_started),
@@ -948,6 +978,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             batch_index: None,
             backup_id: Some(backup.backup_id.clone()),
             backup_sequence_id: backup.backup_sequence_id.clone(),
+            sequence_bin_path: backup.sequence_bin_path.clone(),
+            restore_baseline: Some(restore_baseline.clone()),
         })
         .await;
 
@@ -1001,6 +1033,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 batch_index: Some(batch_index),
                 backup_id: Some(backup.backup_id.clone()),
                 backup_sequence_id: backup.backup_sequence_id.clone(),
+                sequence_bin_path: None,
+                restore_baseline: None,
             })
             .await;
         let is_last_batch = index + 1 == total_batches;
@@ -1188,6 +1222,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 batch_index: None,
                 backup_id: Some(backup.backup_id.clone()),
                 backup_sequence_id: backup.backup_sequence_id.clone(),
+                sequence_bin_path: None,
+                restore_baseline: None,
             })
             .await;
         transitions_report = inline_transitions.map(|mut item| {
@@ -1212,6 +1248,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     batch_index: None,
                     backup_id: Some(backup.backup_id.clone()),
                     backup_sequence_id: backup.backup_sequence_id.clone(),
+                    sequence_bin_path: None,
+                    restore_baseline: None,
                 })
                 .await;
             let transitions_started = Instant::now();
@@ -1327,6 +1365,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 batch_index: None,
                 backup_id: Some(backup.backup_id.clone()),
                 backup_sequence_id: backup.backup_sequence_id.clone(),
+                sequence_bin_path: None,
+                restore_baseline: None,
             })
             .await;
         let transitions_started = Instant::now();
@@ -1385,6 +1425,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 batch_index: None,
                 backup_id: Some(backup.backup_id.clone()),
                 backup_sequence_id: backup.backup_sequence_id.clone(),
+                sequence_bin_path: None,
+                restore_baseline: None,
             })
             .await;
         let markers_started = Instant::now();
@@ -1442,6 +1484,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             batch_index: None,
             backup_id: Some(backup.backup_id.clone()),
             backup_sequence_id: backup.backup_sequence_id.clone(),
+            sequence_bin_path: None,
+            restore_baseline: None,
         })
         .await;
     let verify_started = Instant::now();
@@ -1554,6 +1598,8 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             batch_index: None,
             backup_id: None,
             backup_sequence_id: None,
+            sequence_bin_path: None,
+            restore_baseline: None,
         })
         .await;
     Ok(report)

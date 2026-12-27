@@ -543,6 +543,10 @@ pub struct BackupInfo {
     pub backup_sequence_id: Option<String>,
     /// Sequence name at backup time.
     pub sequence_name: String,
+    /// Full bin path of the working sequence at backup time (`root` or
+    /// slash-separated bin names), when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_bin_path: Option<String>,
     /// Clone step time in milliseconds, when reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clone_ms: Option<u64>,
@@ -1137,6 +1141,21 @@ pub struct RestoreBatchRequest {
     pub last_batch: bool,
 }
 
+/// Timeline baseline captured at cut time for route B restore verification.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreBaseline {
+    /// Clips on every track before the cut.
+    #[serde(default)]
+    pub clips: Vec<ClipInfo>,
+    /// Sequence markers before the cut.
+    #[serde(default)]
+    pub markers: Vec<MarkerInfo>,
+    /// Track transitions before the cut.
+    #[serde(default)]
+    pub transitions: Vec<TransitionInfo>,
+}
+
 /// `restore.swap` request: one phase of the route B backup swap (CEP).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1154,6 +1173,9 @@ pub struct RestoreSwapRequest {
     /// Host sequence id of the backup clone, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_sequence_id: Option<String>,
+    /// Full bin path of the working sequence recorded before the cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_bin_path: Option<String>,
     /// Playhead position captured from the working sequence before the swap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub player_seconds: Option<f64>,

@@ -58,7 +58,7 @@ pub use protocol::{
     ClipInfo, ClipSpec, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
     Envelope, ErrorPayload, Hello, HelloInfo, HostCapabilities, HostError, LocksRestoreRequest,
     LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, ProgressEvent,
-    Range, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
+    Range, RestoreBaseline, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
     RestoreSwapBinCleanup, RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapResponse,
     RestoreSwapTimings, ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest,
     SequenceUsageResponse, Tick, TickRange, TrackConfig, TrackExpectation, TrackKind,

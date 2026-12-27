@@ -25,6 +25,8 @@ fn record(id: &str, backup_id: &str) -> RunRecord {
         sequence_id: "seq-1".to_string(),
         backup_id: backup_id.to_string(),
         backup_sequence_id: format!("{backup_id}-sequence"),
+        sequence_bin_path: Some("Outer/Inner".to_string()),
+        restore_baseline: None,
         backup_name: backup_id.to_string(),
         at: "2026-12-20T00:00:00Z".to_string(),
         saved_ms: Some(1200),
@@ -32,6 +34,45 @@ fn record(id: &str, backup_id: &str) -> RunRecord {
         original_locks: Vec::new(),
         restore_step: None,
     }
+}
+
+#[test]
+fn history_and_journal_persist_bin_path_and_restore_baseline() {
+    let dir = temp_dir("bin-baseline");
+    let store = RunStore::open(&dir);
+    let mut entry = record("run-bin", "backup-bin");
+    let baseline = core_host::RestoreBaseline {
+        clips: vec![core_host::ClipInfo {
+            track: core_host::TrackRef {
+                kind: core_host::TrackKind::Video,
+                index: 0,
+            },
+            name: "take.mov".to_string(),
+            start: core_host::Tick(0),
+            end: core_host::Tick(1_000),
+            in_point: core_host::Tick(0),
+            out_point: core_host::Tick(1_000),
+            speed: "1".to_string(),
+            enabled: true,
+            project_item: Some("take.mov".to_string()),
+        }],
+        markers: vec![core_host::MarkerInfo {
+            name: "start".to_string(),
+            comments: String::new(),
+            start: core_host::Tick(10),
+        }],
+        transitions: Vec::new(),
+    };
+    entry.restore_baseline = Some(baseline.clone());
+    store.record(entry.clone());
+    store.write_journal(entry);
+    let reopened = RunStore::open(&dir);
+    let history = reopened.history();
+    assert_eq!(history[0].sequence_bin_path.as_deref(), Some("Outer/Inner"));
+    assert_eq!(history[0].restore_baseline, Some(baseline.clone()));
+    let pending = reopened.pending().expect("pending journal");
+    assert_eq!(pending.sequence_bin_path.as_deref(), Some("Outer/Inner"));
+    assert_eq!(pending.restore_baseline, Some(baseline));
 }
 
 #[test]
