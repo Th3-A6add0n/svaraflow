@@ -735,11 +735,96 @@ describe('Silences apply results', () => {
     await screen.findByText(/will be removed/);
     await user.click(screen.getByRole('button', { name: 'Cut silences' }));
     expect(
-      await screen.findByText(/Premiere is waiting on a dialog\. Close it to continue\./),
+      await screen.findByText(
+        'Premiere is showing a dialog - close it and try again',
+      ),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
     expect(bridge.attempts).toBe(2);
+  }, 15_000);
+
+  it('reports a blocked host preflight without restoring or cutting anything', async () => {
+    class PreflightTimeoutBridge extends MockBridge {
+      attempts = 0;
+      restores = 0;
+      override async silenceRun(): Promise<RunReport> {
+        this.attempts += 1;
+        throw Object.assign(
+          new Error('Premiere is showing a dialog - close it and try again'),
+          { code: 'host_timeout' },
+        );
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restores += 1;
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new PreflightTimeoutBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(
+      await screen.findByText(
+        'Premiere is showing a dialog - close it and try again',
+      ),
+    ).toBeInTheDocument();
+    expect(bridge.attempts).toBe(1);
+    expect(bridge.restores).toBe(0);
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Finished' })).not.toBeInTheDocument();
+  }, 15_000);
+
+  it('reports a modal dialog while preparing Cut and retries after it closes', async () => {
+    class PreCutTimeoutBridge extends MockBridge {
+      usageCalls = 0;
+      runs = 0;
+      restores = 0;
+      override async sequenceUsage(): Promise<SequenceUsage> {
+        this.usageCalls += 1;
+        if (this.usageCalls === 1) {
+          throw Object.assign(
+            new Error('Premiere is showing a dialog - close it and try again'),
+            { code: 'host_timeout' },
+          );
+        }
+        return super.sequenceUsage();
+      }
+      override async silenceRun(): Promise<RunReport> {
+        this.runs += 1;
+        return this.runReport('completed', { backupId: 'backup-after-dialog' });
+      }
+      override async restore(backupId: string): Promise<void> {
+        this.restores += 1;
+        return super.restore(backupId);
+      }
+    }
+    const bridge = new PreCutTimeoutBridge({ instant: true });
+    setBridge(bridge);
+    const user = await openSilences();
+    await user.click(screen.getByRole('radio', { name: 'Entire timeline' }));
+    await user.click(screen.getByRole('button', { name: 'Validate sections' }));
+    await screen.findByRole('heading', { name: /Silences/ });
+    await screen.findByText(/will be removed/);
+    await user.click(screen.getByRole('button', { name: 'Cut silences' }));
+    expect(
+      await screen.findByText('Premiere is showing a dialog - close it and try again'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Premiere is showing a dialog')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(bridge.usageCalls).toBe(1);
+    expect(bridge.runs).toBe(0);
+    expect(bridge.restores).toBe(0);
+    expect(screen.queryByRole('heading', { name: 'Finished' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByRole('heading', { name: 'Finished' }, { timeout: 3000 })).toBeInTheDocument();
+    expect(bridge.usageCalls).toBe(2);
+    expect(bridge.runs).toBe(1);
+    expect(bridge.restores).toBe(0);
   }, 15_000);
 
   it('sends per-track Follow and Leave untouched modes to the run request', async () => {

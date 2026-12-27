@@ -466,6 +466,7 @@ function SettingsStep() {
   const [guard, setGuard] = useState<
     | { kind: 'usage'; usage: SequenceUsage }
     | { kind: 'memory'; check: MemoryCheck }
+    | { kind: 'dialog' }
     | null
   >(null);
   const [checkingCut, setCheckingCut] = useState(false);
@@ -841,6 +842,14 @@ function SettingsStep() {
     setGuard(null);
     setRunOpen(true);
   };
+  const handlePrepareCutError = (error: unknown) => {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'host_timeout') {
+      setGuard({ kind: 'dialog' });
+      return;
+    }
+    notify(`${COPY.silences.prepareCutFailed}${describeError(error)}`, 'error');
+  };
   const startCut = async () => {
     if (!sequence || hostRemovals.length === 0 || qeMissing || checkingCut) return;
     setCheckingCut(true);
@@ -857,7 +866,7 @@ function SettingsStep() {
       }
       await checkMemoryThenRun(hostRemovals.length);
     } catch (error) {
-      notify(`${COPY.silences.prepareCutFailed}${describeError(error)}`, 'error');
+      handlePrepareCutError(error);
     } finally {
       setCheckingCut(false);
     }
@@ -867,7 +876,7 @@ function SettingsStep() {
     try {
       await checkMemoryThenRun(hostRemovals.length);
     } catch (error) {
-      notify(`${COPY.silences.prepareCutFailed}${describeError(error)}`, 'error');
+      handlePrepareCutError(error);
     } finally {
       setCheckingCut(false);
     }
@@ -1156,6 +1165,30 @@ function SettingsStep() {
         }
       >
         {guard?.kind === 'memory' ? <p>{memoryWarningText(guard.check)}</p> : null}
+      </Modal>
+
+      <Modal
+        open={guard?.kind === 'dialog'}
+        title={COPY.silences.dialogWaitingTitle}
+        onRequestClose={() => setGuard(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setGuard(null)}>
+              {COPY.silences.close}
+            </Button>
+            <Button
+              variant="primary"
+              onClick={() => {
+                setGuard(null);
+                void startCut();
+              }}
+            >
+              {COPY.silences.retry}
+            </Button>
+          </>
+        }
+      >
+        <p>{COPY.silences.dialogWaitingBody}</p>
       </Modal>
 
       <Modal
