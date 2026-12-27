@@ -8,6 +8,7 @@ import { MockBridge } from './mock-bridge';
 import { stateCopy } from '../../app/ui/src/strings';
 import type {
   HostConnection,
+  RestoreOutcome,
   RunRecord,
   ScopeSelection,
   SequenceInfo,
@@ -217,7 +218,7 @@ describe('D15 states', () => {
         handlers.onProgress({ jobId, stage: 'cutting', percent: 55, backupId: 'backup-lost' });
         throw Object.assign(new Error('bridge lost'), { code: 'host_disconnected' });
       }
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restoreCalls += 1;
         if (this.restoreCalls === 1) {
           throw Object.assign(new Error('bridge still down'), { code: 'host_disconnected' });

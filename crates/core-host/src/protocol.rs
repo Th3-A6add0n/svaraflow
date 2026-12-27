@@ -40,6 +40,8 @@ pub const RESTORE: &str = "restore";
 pub const RESTORE_PREPARE: &str = "restore.prepare";
 /// `app -> bridge`: clone backup items back into the working sequence (UXP).
 pub const RESTORE_BATCH: &str = "restore.batch";
+/// `app -> bridge`: swap the working sequence for its backup and repair references (CEP route B).
+pub const RESTORE_SWAP: &str = "restore.swap";
 /// `app -> bridge`: remove misplaced transitions and re-add mapped ones with QE (CEP).
 pub const TRANSITIONS_APPLY: &str = "transitions.apply";
 /// `app -> bridge`: read the target sequence's transitions before planning (CEP).
@@ -74,6 +76,7 @@ pub const MESSAGE_TYPES: &[&str] = &[
     RESTORE,
     RESTORE_PREPARE,
     RESTORE_BATCH,
+    RESTORE_SWAP,
     TRANSITIONS_APPLY,
     TRANSITIONS_READ,
     MARKERS_APPLY,
@@ -535,6 +538,9 @@ pub struct AudioMap {
 pub struct BackupInfo {
     /// Host backup id.
     pub backup_id: String,
+    /// Host sequence id of the backup clone, when reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sequence_id: Option<String>,
     /// Sequence name at backup time.
     pub sequence_name: String,
     /// Clone step time in milliseconds, when reported.
@@ -1018,6 +1024,9 @@ pub struct BatchCounts {
     /// Backup clips cloned back.
     #[serde(default)]
     pub cloned: u64,
+    /// Native graphics rebuilt from a template because no original survived.
+    #[serde(default)]
+    pub rebuilt_graphics: u64,
     /// Clips read back.
     #[serde(default)]
     pub read: u64,
@@ -1126,6 +1135,205 @@ pub struct RestoreBatchRequest {
     pub locked: Vec<TrackRef>,
     /// True for the final batch.
     pub last_batch: bool,
+}
+
+/// `restore.swap` request: one phase of the route B backup swap (CEP).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSwapRequest {
+    /// Request id shared by the swap phases.
+    pub request_id: String,
+    /// Swap phase: `prepare`, `rename`, `repoint`, `delete` or `finalize`.
+    pub phase: String,
+    /// Old working sequence id.
+    pub sequence_id: String,
+    /// Working sequence name that the restored sequence must keep.
+    pub sequence_name: String,
+    /// Backup sequence name created before the cut.
+    pub backup_name: String,
+    /// Host sequence id of the backup clone, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sequence_id: Option<String>,
+    /// Playhead position captured from the working sequence before the swap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_seconds: Option<f64>,
+}
+
+/// Host step timings reported by one `restore.swap` phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSwapTimings {
+    /// Finding the working and backup sequences.
+    #[serde(default)]
+    pub find_ms: u64,
+    /// Renaming the working and backup sequences.
+    #[serde(default)]
+    pub rename_ms: u64,
+    /// Copying project metadata, label, settings, in/out and work area.
+    #[serde(default)]
+    pub metadata_ms: u64,
+    /// Moving the backup project item into the working bin.
+    #[serde(default)]
+    pub move_ms: u64,
+    /// Re-pointing nested clips in other sequences.
+    #[serde(default)]
+    pub repoint_ms: u64,
+    /// Deleting the old working sequence.
+    #[serde(default)]
+    pub delete_ms: u64,
+    /// Removing empty backup bins.
+    #[serde(default)]
+    pub cleanup_ms: u64,
+    /// Activating the restored sequence and restoring the playhead.
+    #[serde(default)]
+    pub activate_ms: u64,
+    /// Verifying nested references and identity.
+    #[serde(default)]
+    pub verify_ms: u64,
+    /// Saving the project.
+    #[serde(default)]
+    pub save_ms: u64,
+}
+
+/// Empty backup-bin cleanup result of `restore.swap`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSwapBinCleanup {
+    /// True when the empty `Backups` bin was removed.
+    #[serde(default)]
+    pub backups_deleted: bool,
+    /// True when the empty `SvaraFlow` bin was removed.
+    #[serde(default)]
+    pub svara_deleted: bool,
+    /// Cleanup errors.
+    #[serde(default)]
+    pub errors: Vec<String>,
+}
+
+/// Identity preservation checks reported by `restore.swap`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSwapIdentity {
+    /// True when an old working sequence existed and was compared.
+    #[serde(default)]
+    pub compared: bool,
+    /// Same project bin.
+    #[serde(default)]
+    pub bin_same: bool,
+    /// Same project-item colour label.
+    #[serde(default)]
+    pub label_same: bool,
+    /// Same project metadata document.
+    #[serde(default)]
+    pub metadata_same: bool,
+    /// Same XMP metadata document.
+    #[serde(default)]
+    pub xmp_same: bool,
+    /// Same sequence settings.
+    #[serde(default)]
+    pub settings_same: bool,
+    /// Same sequence in/out points.
+    #[serde(default)]
+    pub in_out_same: bool,
+    /// Same work area settings.
+    #[serde(default)]
+    pub work_area_same: bool,
+    /// Same caption tracks.
+    #[serde(default)]
+    pub caption_tracks_same: bool,
+    /// Same track names, locks, targeting and output flags.
+    #[serde(default)]
+    pub track_flags_same: bool,
+    /// Same playhead position.
+    #[serde(default)]
+    pub player_same: bool,
+    /// Human-readable notes for unsupported copies or mismatches.
+    #[serde(default)]
+    pub details: Vec<String>,
+}
+
+/// `restore.swap` response (CEP route B).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreSwapResponse {
+    /// Request id answered.
+    #[serde(default)]
+    pub request_id: String,
+    /// Swap phase answered.
+    #[serde(default)]
+    pub phase: String,
+    /// Old working sequence id.
+    #[serde(default)]
+    pub old_sequence_id: String,
+    /// Whether the old working sequence is still present.
+    #[serde(default)]
+    pub old_sequence_present: bool,
+    /// Name of the old working sequence, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_sequence_name: Option<String>,
+    /// Host sequence id of the backup (the restored working sequence).
+    #[serde(default)]
+    pub backup_sequence_id: String,
+    /// Whether the backup sequence is present.
+    #[serde(default)]
+    pub backup_present: bool,
+    /// Name of the backup sequence.
+    #[serde(default)]
+    pub backup_name: String,
+    /// Working sequence name.
+    #[serde(default)]
+    pub working_name: String,
+    /// Project item node id of the restored working sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub working_item_node_id: Option<String>,
+    /// Nested clips inspected across other sequences.
+    #[serde(default)]
+    pub references_checked: u64,
+    /// Nested clips re-pointed to the backup project item.
+    #[serde(default)]
+    pub references_repointed: u64,
+    /// Nested clips already pointing at the backup project item.
+    #[serde(default)]
+    pub references_already_pointing: u64,
+    /// Nested clips that could not be re-pointed.
+    #[serde(default)]
+    pub unresolved_references: Vec<String>,
+    /// True when the backup project item was moved to the working bin.
+    #[serde(default)]
+    pub moved_to_bin: bool,
+    /// True when the old working sequence was deleted.
+    #[serde(default)]
+    pub old_deleted: bool,
+    /// True when the backup is now the working sequence.
+    #[serde(default)]
+    pub swapped: bool,
+    /// Empty backup-bin cleanup result.
+    #[serde(default)]
+    pub bin_cleanup: RestoreSwapBinCleanup,
+    /// Active sequence id after activating the restored sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_sequence_id: Option<String>,
+    /// Playhead position read back after the swap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_restored_seconds: Option<f64>,
+    /// Playhead position captured from the old working sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_player_seconds: Option<f64>,
+    /// True when the project was saved after the swap.
+    #[serde(default)]
+    pub project_saved: bool,
+    /// True when the restored sequence is open in the Timeline panel.
+    #[serde(default)]
+    pub timeline_open: bool,
+    /// Identity preservation checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<RestoreSwapIdentity>,
+    /// Host step timings.
+    #[serde(default)]
+    pub timings: RestoreSwapTimings,
+    /// Host-reported total duration in milliseconds.
+    #[serde(default)]
+    pub elapsed_ms: u64,
 }
 
 /// A mapped transition to re-add with QE.

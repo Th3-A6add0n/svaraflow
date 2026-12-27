@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { useApp } from './app-context';
 import { bridge } from './bridge';
 import { describeError } from './errors';
-import { COPY } from './strings';
+import { COPY, restoreNotice } from './strings';
 import { Banner, Button } from './ui';
 import type { RunRecord } from './types';
 
@@ -15,7 +15,7 @@ import type { RunRecord } from './types';
  * successful restore or by Dismiss.
  */
 export function RunJournalBanner({ onRestored }: { onRestored?: () => void }) {
-  const { notify } = useApp();
+  const { notify, restoreBackup } = useApp();
   const [pending, setPending] = useState<RunRecord | null>(null);
   const [restoring, setRestoring] = useState(false);
 
@@ -37,9 +37,15 @@ export function RunJournalBanner({ onRestored }: { onRestored?: () => void }) {
   const restore = async () => {
     setRestoring(true);
     try {
-      await bridge().restore(pending.backupId);
+      const outcome = await restoreBackup(pending.backupId);
       setPending(null);
-      notify(`${COPY.silences.restoredSequence}${pending.sequenceName}.`, 'success');
+      notify(
+        restoreNotice(
+          `${COPY.silences.restoredSequence}${pending.sequenceName}.`,
+          outcome,
+        ),
+        'success',
+      );
       onRestored?.();
     } catch (error) {
       notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');

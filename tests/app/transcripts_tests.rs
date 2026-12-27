@@ -182,6 +182,67 @@ fn overwriting_replaces_the_document() {
 }
 
 #[test]
+fn migrates_a_sequence_folder_to_its_restored_id() {
+    let dir = temp_dir("migrate");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save("seq-old", &sample("t1", "One", "2026-12-09T00:00:00Z"))
+        .expect("one");
+    store
+        .save("seq-old", &sample("t2", "Two", "2026-12-10T00:00:00Z"))
+        .expect("two");
+    assert!(store
+        .migrate_sequence_id("seq-old", "seq-backup")
+        .expect("migrate"));
+    assert!(store.list("seq-old").transcripts.is_empty());
+    let migrated = store.list("seq-backup").transcripts;
+    assert_eq!(migrated.len(), 2);
+    assert_eq!(store.get("seq-backup", "t1").expect("get").name, "One");
+    assert!(!dir.join(safe_key("seq-old")).exists());
+    // Repeating the move after success is a no-op.
+    assert!(!store
+        .migrate_sequence_id("seq-old", "seq-backup")
+        .expect("repeat"));
+    // New transcripts for the restored id use the new folder.
+    store
+        .save("seq-backup", &sample("t3", "Three", "2026-12-11T00:00:00Z"))
+        .expect("save new");
+    assert_eq!(store.list("seq-backup").transcripts.len(), 3);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn sequence_migration_merges_an_existing_destination() {
+    let dir = temp_dir("migrate-merge");
+    let store = TranscriptStore::new(dir.clone());
+    store
+        .save(
+            "seq-old",
+            &sample("old-only", "Old", "2026-12-08T00:00:00Z"),
+        )
+        .expect("old");
+    store
+        .save(
+            "seq-backup",
+            &sample("new-only", "New", "2026-12-09T00:00:00Z"),
+        )
+        .expect("new");
+    assert!(store
+        .migrate_sequence_id("seq-old", "seq-backup")
+        .expect("merge"));
+    let ids: Vec<String> = store
+        .list("seq-backup")
+        .transcripts
+        .into_iter()
+        .map(|transcript| transcript.id)
+        .collect();
+    assert!(ids.contains(&"old-only".to_string()));
+    assert!(ids.contains(&"new-only".to_string()));
+    assert!(store.list("seq-old").transcripts.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn empty_ids_use_the_default_segment_and_collisions_keep_a_hash() {
     assert_eq!(safe_key(""), "default");
     assert!(!safe_key("///").contains('/'));

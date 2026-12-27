@@ -6,7 +6,7 @@ import App from '../../app/ui/src/App';
 import { defaultStyle, setBridge } from '../../app/ui/src/bridge';
 import { MockBridge } from './mock-bridge';
 import { stateCopy } from '../../app/ui/src/strings';
-import type { PresetBundle } from '../../app/ui/src/types';
+import type { PresetBundle, RestoreOutcome } from '../../app/ui/src/types';
 
 const completedSettings = {
   schemaVersion: 1,
@@ -501,7 +501,7 @@ describe('Captions residuals', () => {
       override async captionsApply(): Promise<{ applied: number; elapsedMs: number }> {
         return { applied: 0, elapsedMs: 10 };
       }
-      override async restore(backupId: string): Promise<void> {
+      override async restore(backupId: string): Promise<RestoreOutcome> {
         this.restored.push(backupId);
         return super.restore(backupId);
       }

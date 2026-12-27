@@ -55,13 +55,28 @@ function svfFindSequenceById(id) {
     return null;
 }
 
-function svfFindSequenceByName(name) {
+function svfSequenceNameExists(name) {
     for (var i = 0; i < app.project.sequences.numSequences; i++) {
         if (String(app.project.sequences[i].name) === String(name)) {
-            return app.project.sequences[i];
+            return true;
         }
     }
-    return null;
+    return false;
+}
+
+// Name lookup is only safe when exactly one sequence has the name. Callers
+// with a sequence id must use svfFindSequenceById and never fall back to a
+// same-name sequence (P10).
+function svfFindSequenceUniqueByName(name) {
+    var found = null;
+    var matches = 0;
+    for (var i = 0; i < app.project.sequences.numSequences; i++) {
+        if (String(app.project.sequences[i].name) === String(name)) {
+            matches += 1;
+            found = app.project.sequences[i];
+        }
+    }
+    return matches === 1 ? found : null;
 }
 
 function svfActiveSequence() {
@@ -74,9 +89,29 @@ function svfActiveSequence() {
 function svfRequireTargetSequence(id, name) {
     if (!app.project) svfErr("no_project", "no project is open");
     var active = app.project.activeSequence;
-    var target = id ? svfFindSequenceById(id) : null;
-    if (!target && name) target = svfFindSequenceByName(name);
-    if (!target) svfErr("sequence_missing", "sequence " + (name || id) + " is missing");
+    var target = null;
+    if (id) {
+        target = svfFindSequenceById(id);
+        if (!target) {
+            svfErr("sequence_missing", "sequence " + id + " is missing");
+        }
+    } else if (name) {
+        var matches = 0;
+        for (var i = 0; i < app.project.sequences.numSequences; i++) {
+            if (String(app.project.sequences[i].name) === String(name)) {
+                matches += 1;
+                target = app.project.sequences[i];
+            }
+        }
+        if (matches === 0) {
+            svfErr("sequence_missing", "sequence " + name + " is missing");
+        }
+        if (matches > 1) {
+            svfErr("sequence_ambiguous", "sequence name " + name + " is not unique");
+        }
+    } else {
+        svfErr("sequence_missing", "no target sequence was supplied");
+    }
     if (!active || String(active.sequenceID) !== String(target.sequenceID)) {
         app.project.openSequence(target.sequenceID);
         active = app.project.activeSequence;

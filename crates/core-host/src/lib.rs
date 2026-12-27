@@ -58,18 +58,23 @@ pub use protocol::{
     ClipInfo, ClipSpec, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
     Envelope, ErrorPayload, Hello, HelloInfo, HostCapabilities, HostError, LocksRestoreRequest,
     LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, ProgressEvent,
-    Range, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, ScopeMode,
-    ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange,
-    TrackConfig, TrackExpectation, TrackKind, TrackLockState, TrackMode, TrackRef, TransitionInfo,
-    TransitionReAdd, TransitionsApplyRequest, TransitionsReadRequest, TransitionsReadResponse,
-    UxpCloneItem, UxpCutBatchRequest, UxpCutTransaction, UxpMoveItem, UxpRemoveItem, UxpSetEndItem,
-    UxpSetInItem, UxpSetOutItem, VideoTrack, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE,
-    CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, ERROR, HELLO, LOCKS_RESTORE, MARKERS_APPLY,
-    MESSAGE_TYPES, PROGRESS, PROTOCOL_MAJOR, PROTOCOL_VERSION, RESTORE, RESTORE_BATCH,
-    RESTORE_PREPARE, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE, TICKS_PER_MS, TICKS_PER_SECOND,
-    TRANSITIONS_APPLY, TRANSITIONS_READ, UXP_CUT_BATCH,
+    Range, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
+    RestoreSwapBinCleanup, RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapResponse,
+    RestoreSwapTimings, ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest,
+    SequenceUsageResponse, Tick, TickRange, TrackConfig, TrackExpectation, TrackKind,
+    TrackLockState, TrackMode, TrackRef, TransitionInfo, TransitionReAdd, TransitionsApplyRequest,
+    TransitionsReadRequest, TransitionsReadResponse, UxpCloneItem, UxpCutBatchRequest,
+    UxpCutTransaction, UxpMoveItem, UxpRemoveItem, UxpSetEndItem, UxpSetInItem, UxpSetOutItem,
+    VideoTrack, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY,
+    CUT_BATCH, ERROR, HELLO, LOCKS_RESTORE, MARKERS_APPLY, MESSAGE_TYPES, PROGRESS, PROTOCOL_MAJOR,
+    PROTOCOL_VERSION, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, RESTORE_SWAP, SCOPE_GET,
+    SEQUENCE_GET, SEQUENCE_USAGE, TICKS_PER_MS, TICKS_PER_SECOND, TRANSITIONS_APPLY,
+    TRANSITIONS_READ, UXP_CUT_BATCH,
 };
-pub use restore::{execute_restore, execute_restore_with_progress, RestoreReport, RestoreRequest};
+pub use restore::{
+    execute_restore, execute_restore_with_progress, RestoreReport, RestoreRequest,
+    RestoreSwapPhaseTiming,
+};
 pub use security::{constant_time_eq, generate_token};
 pub use server::{
     protocol_major, protocol_version, BridgeServer, HANDSHAKE_TIMEOUT, MAX_MESSAGE_BYTES,

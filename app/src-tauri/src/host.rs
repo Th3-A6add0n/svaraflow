@@ -305,17 +305,32 @@ async fn restore_record_locks(state: &AppState, record: &RunRecord) -> Result<()
         ));
     }
     let host = core_host::RemoteHost::new(bridge);
-    let response = core_host::HostAdapter::locks_restore(
-        &host,
-        &core_host::LocksRestoreRequest {
-            request_id: format!("restore-locks-{}", record.backup_id),
-            sequence_id: record.sequence_id.clone(),
-            sequence_name: record.sequence_name.clone(),
-            tracks: record.original_locks.clone(),
-        },
-    )
-    .await
-    .map_err(bridge_error)?;
+    let request_for = |sequence_id: &str| core_host::LocksRestoreRequest {
+        request_id: format!("restore-locks-{}", record.backup_id),
+        sequence_id: sequence_id.to_string(),
+        sequence_name: record.sequence_name.clone(),
+        tracks: record.original_locks.clone(),
+    };
+    let response =
+        match core_host::HostAdapter::locks_restore(&host, &request_for(&record.sequence_id)).await
+        {
+            Ok(response) => response,
+            Err(core_host::Error::Host { code, .. })
+                if code == "sequence_missing"
+                    && !record.backup_sequence_id.is_empty()
+                    && record.backup_sequence_id != record.sequence_id =>
+            {
+                // A crash after the route B swap moved the sequence to the backup
+                // id; the journal still carries the old id and the backup id.
+                core_host::HostAdapter::locks_restore(
+                    &host,
+                    &request_for(&record.backup_sequence_id),
+                )
+                .await
+                .map_err(bridge_error)?
+            }
+            Err(error) => return Err(bridge_error(error)),
+        };
     if !core_host::lock_states_match(&record.original_locks, &response.tracks) {
         return Err(AppError::new(
             "lock_restore_failed",
@@ -325,25 +340,57 @@ async fn restore_record_locks(state: &AppState, record: &RunRecord) -> Result<()
     Ok(())
 }
 
+/// What a successful restore changed or rebuilt; returned to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOutcome {
+    /// Native graphics that could not be kept and were rebuilt from a template.
+    pub rebuilt_graphics: u64,
+    /// Old working sequence id before the swap.
+    #[serde(default)]
+    pub previous_sequence_id: String,
+    /// Restored working sequence id (the backup sequence id).
+    #[serde(default)]
+    pub sequence_id: String,
+    /// Restored sequence name.
+    #[serde(default)]
+    pub sequence_name: String,
+}
+
 /// Restore a backup by id through the product restore path.
 #[tauri::command]
-pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Result<(), AppError> {
+pub async fn restore_backup(
+    state: State<'_, AppState>,
+    backup_id: String,
+) -> Result<RestoreOutcome, AppError> {
     if let Some(demo) = demo_for(&state).await {
         demo.restore(&backup_id);
-        return Ok(());
+        return Ok(RestoreOutcome {
+            rebuilt_graphics: 0,
+            previous_sequence_id: "demo-sequence".to_string(),
+            sequence_id: "demo-sequence".to_string(),
+            sequence_name: "Demo sequence".to_string(),
+        });
     }
     let host = core_host::RemoteHost::new(server(&state)?);
     let record = state.runs.find(&backup_id);
     if let Some(record) = record.as_ref() {
         restore_record_locks(&state, record).await?;
     }
-    let (sequence_id, sequence_name) = match record {
-        Some(record) => (record.sequence_id, record.sequence_name),
+    let (sequence_id, sequence_name, backup_sequence_id) = match record {
+        Some(record) => {
+            let backup_sequence_id = if record.backup_sequence_id.is_empty() {
+                None
+            } else {
+                Some(record.backup_sequence_id.clone())
+            };
+            (record.sequence_id, record.sequence_name, backup_sequence_id)
+        }
         None => {
             let sequence = core_host::HostAdapter::sequence_get(&host)
                 .await
                 .map_err(bridge_error)?;
-            (sequence.id, sequence.name)
+            (sequence.id, sequence.name, None)
         }
     };
     let report = core_host::execute_restore_with_progress(
@@ -352,6 +399,7 @@ pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Re
             sequence_id,
             sequence_name,
             backup_name: backup_id.clone(),
+            backup_sequence_id,
         },
         |step| state.runs.mark_restore_step(&backup_id, step),
     )
@@ -369,8 +417,22 @@ pub async fn restore_backup(state: State<'_, AppState>, backup_id: String) -> Re
                 .unwrap_or_else(|| "restore did not verify".to_string()),
         ));
     }
+    let previous_sequence_id = report.previous_sequence_id.clone();
+    let new_sequence_id = report.sequence_id.clone();
+    state
+        .runs
+        .migrate_sequence_id(&previous_sequence_id, &new_sequence_id)?;
+    state
+        .transcripts
+        .migrate_sequence_id(&previous_sequence_id, &new_sequence_id)?;
+    let outcome = RestoreOutcome {
+        rebuilt_graphics: report.batch_report.counts.rebuilt_graphics,
+        previous_sequence_id,
+        sequence_id: new_sequence_id,
+        sequence_name: report.sequence_name.clone(),
+    };
     state.runs.mark_restored(&backup_id);
-    Ok(())
+    Ok(outcome)
 }
 
 /// Build the nested caption sequence.
@@ -459,6 +521,7 @@ impl core_host::RunCallbacks for AppRunCallbacks {
                 sequence_name: snapshot.name,
                 sequence_id: snapshot.id,
                 backup_id: backup_id.clone(),
+                backup_sequence_id: progress.backup_sequence_id.clone().unwrap_or_default(),
                 backup_name: backup_id.clone(),
                 at: crate::demo::iso8601_now(),
                 saved_ms: None,
@@ -589,6 +652,7 @@ pub async fn silence_run(
             sequence_name: sequence.name,
             backup_id: Some(backup.backup_id.clone()),
             backup_sequence_name: Some(backup.sequence_name),
+            backup_sequence_id: backup.backup_sequence_id.clone(),
             restore_offered: false,
             ranges: Vec::new(),
             saved_ms: 0,
@@ -680,6 +744,7 @@ pub async fn silence_run(
                 sequence_name: report.sequence_name.clone(),
                 sequence_id: report.sequence_id.clone(),
                 backup_id: backup_id.clone(),
+                backup_sequence_id: report.backup_sequence_id.clone().unwrap_or_default(),
                 backup_name: backup_id.clone(),
                 at: crate::demo::iso8601_now(),
                 saved_ms: Some(report.saved_ms),

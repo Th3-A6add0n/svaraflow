@@ -176,6 +176,74 @@ impl TranscriptStore {
             )
         })
     }
+
+    /// Move every stored transcript from one sequence id folder to another.
+    ///
+    /// Route B gives the restored working sequence the backup sequence id, so
+    /// transcripts move with it. The folder is renamed in one step when the
+    /// destination does not exist yet; an existing destination is merged file
+    /// by file and a conflicting file stops the move without overwriting it.
+    /// Missing source folders are treated as already migrated.
+    pub fn migrate_sequence_id(&self, old_id: &str, new_id: &str) -> Result<bool, AppError> {
+        if old_id.is_empty() || new_id.is_empty() || old_id == new_id {
+            return Ok(false);
+        }
+        let source = self.sequence_dir(old_id);
+        let destination = self.sequence_dir(new_id);
+        if !source.exists() {
+            return Ok(false);
+        }
+        if !destination.exists() {
+            fs::create_dir_all(&self.root).map_err(|error| {
+                AppError::new(
+                    "transcript_write",
+                    format!("cannot create {}: {error}", self.root.display()),
+                )
+            })?;
+            fs::rename(&source, &destination).map_err(|error| {
+                AppError::new(
+                    "transcript_migrate_failed",
+                    format!(
+                        "cannot move {} to {}: {error}",
+                        source.display(),
+                        destination.display()
+                    ),
+                )
+            })?;
+            return Ok(true);
+        }
+        let entries = fs::read_dir(&source).map_err(|error| {
+            AppError::new(
+                "transcript_migrate_failed",
+                format!("cannot read {}: {error}", source.display()),
+            )
+        })?;
+        for entry in entries.flatten() {
+            let from = entry.path();
+            if !from.is_file() {
+                continue;
+            }
+            let to = destination.join(entry.file_name());
+            if to.exists() {
+                return Err(AppError::new(
+                    "transcript_migrate_conflict",
+                    format!("a transcript file already exists at {}", to.display()),
+                ));
+            }
+            fs::rename(&from, &to).map_err(|error| {
+                AppError::new(
+                    "transcript_migrate_failed",
+                    format!(
+                        "cannot move {} to {}: {error}",
+                        from.display(),
+                        to.display()
+                    ),
+                )
+            })?;
+        }
+        let _ = fs::remove_dir(&source);
+        Ok(true)
+    }
 }
 
 /// Turn an arbitrary id into one safe path segment. Empty values become

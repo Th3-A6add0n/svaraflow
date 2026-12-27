@@ -103,6 +103,9 @@ pub struct RunProgress {
     /// before the first cut batch starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_id: Option<String>,
+    /// Host sequence id of the backup clone, once it exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sequence_id: Option<String>,
 }
 
 /// UI callbacks used by run orchestration.
@@ -235,6 +238,9 @@ pub struct RunReport {
     /// Backup sequence name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_sequence_name: Option<String>,
+    /// Host sequence id of the backup clone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_sequence_id: Option<String>,
     /// True when the report offers Restore for the backup.
     pub restore_offered: bool,
     /// Frame-aligned removal ranges in ticks.
@@ -495,6 +501,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         sequence_id: String::new(),
         sequence_name: String::new(),
         backup_id: None,
+        backup_sequence_id: None,
         backup_sequence_name: None,
         restore_offered: false,
         ranges: Vec::new(),
@@ -532,6 +539,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             message: Some("Reading the sequence and audio map".to_string()),
             batch_index: None,
             backup_id: None,
+            backup_sequence_id: None,
         })
         .await;
     let sequence = host.sequence_get().await?;
@@ -662,6 +670,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 )),
                 batch_index: None,
                 backup_id: None,
+                backup_sequence_id: None,
             })
             .await;
         let audio_range = core_audio::Range {
@@ -885,6 +894,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 message: Some("No removable ranges were found".to_string()),
                 batch_index: None,
                 backup_id: None,
+                backup_sequence_id: None,
             })
             .await;
         return Ok(report);
@@ -900,6 +910,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             message: Some("Creating the backup sequence".to_string()),
             batch_index: None,
             backup_id: None,
+            backup_sequence_id: None,
         })
         .await;
     let backup = match host.backup_create().await {
@@ -923,6 +934,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     };
     report.backup_id = Some(backup.backup_id.clone());
     report.backup_sequence_name = Some(backup.sequence_name.clone());
+    report.backup_sequence_id = backup.backup_sequence_id.clone();
     phases.push(PhaseTiming {
         phase: "backup".to_string(),
         elapsed_ms: elapsed_ms(backup_started),
@@ -935,6 +947,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             message: Some("Backup sequence created".to_string()),
             batch_index: None,
             backup_id: Some(backup.backup_id.clone()),
+            backup_sequence_id: backup.backup_sequence_id.clone(),
         })
         .await;
 
@@ -987,6 +1000,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 message: Some(format!("Cutting batch {} of {}", index + 1, total_batches)),
                 batch_index: Some(batch_index),
                 backup_id: Some(backup.backup_id.clone()),
+                backup_sequence_id: backup.backup_sequence_id.clone(),
             })
             .await;
         let is_last_batch = index + 1 == total_batches;
@@ -1173,6 +1187,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 message: Some("Restoring transitions".to_string()),
                 batch_index: None,
                 backup_id: Some(backup.backup_id.clone()),
+                backup_sequence_id: backup.backup_sequence_id.clone(),
             })
             .await;
         transitions_report = inline_transitions.map(|mut item| {
@@ -1196,6 +1211,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     message: Some("Restoring transitions".to_string()),
                     batch_index: None,
                     backup_id: Some(backup.backup_id.clone()),
+                    backup_sequence_id: backup.backup_sequence_id.clone(),
                 })
                 .await;
             let transitions_started = Instant::now();
@@ -1310,6 +1326,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 message: Some("Restoring transitions".to_string()),
                 batch_index: None,
                 backup_id: Some(backup.backup_id.clone()),
+                backup_sequence_id: backup.backup_sequence_id.clone(),
             })
             .await;
         let transitions_started = Instant::now();
@@ -1367,6 +1384,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 message: Some("Moving sequence markers".to_string()),
                 batch_index: None,
                 backup_id: Some(backup.backup_id.clone()),
+                backup_sequence_id: backup.backup_sequence_id.clone(),
             })
             .await;
         let markers_started = Instant::now();
@@ -1423,6 +1441,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             message: Some("Reading the sequence back".to_string()),
             batch_index: None,
             backup_id: Some(backup.backup_id.clone()),
+            backup_sequence_id: backup.backup_sequence_id.clone(),
         })
         .await;
     let verify_started = Instant::now();
@@ -1534,6 +1553,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             }),
             batch_index: None,
             backup_id: None,
+            backup_sequence_id: None,
         })
         .await;
     Ok(report)

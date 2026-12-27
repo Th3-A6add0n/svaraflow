@@ -18,7 +18,7 @@ import { RunJournalBanner } from '../RunJournalBanner';
 import { describeError } from '../errors';
 import { formatDuration, formatSaved, percentSaved } from '../format';
 import { readTextFile } from '../file';
-import { COPY, hostDifference, stateCopy } from '../strings';
+import { COPY, hostDifference, restoreNotice, stateCopy } from '../strings';
 import {
   absoluteRemovals,
   advancePlayhead,
@@ -146,6 +146,7 @@ function SectionsStep() {
     refreshHosts,
     notify,
     navigate,
+    restoreBackup,
     setSilenceSelection,
   } = useApp();
   const [scope, setScope] = useState<ScopeMode | null>(null);
@@ -253,9 +254,15 @@ function SectionsStep() {
   const restore = async (run: RunRecord) => {
     setRestoring(run.id);
     try {
-      await bridge().restore(run.backupId);
+      const outcome = await restoreBackup(run.backupId);
       setRuns(await bridge().runHistory());
-      notify(`${COPY.silences.restoredSequence}${run.sequenceName}.`, 'success');
+      notify(
+        restoreNotice(
+          `${COPY.silences.restoredSequence}${run.sequenceName}.`,
+          outcome,
+        ),
+        'success',
+      );
     } catch (error) {
       notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');
     } finally {
@@ -431,6 +438,7 @@ function SettingsStep() {
     silenceSelection,
     navigate,
     notify,
+    restoreBackup,
   } = useApp();
   const tracks = useMemo(() => allHostTracks(sequence), [sequence]);
   const defaultModes = defaultModeMap(tracks);
@@ -1216,9 +1224,9 @@ function SettingsStep() {
                 disabled={restored}
                 onClick={async () => {
                   try {
-                    await bridge().restore(finished.backupId);
+                    const outcome = await restoreBackup(finished.backupId);
                     setRestored(true);
-                    notify(COPY.silences.backupRestored, 'success');
+                    notify(restoreNotice(COPY.silences.backupRestored, outcome), 'success');
                   } catch (error) {
                     notify(`${COPY.silences.restoreFailed}${describeError(error)}`, 'error');
                   }
@@ -1287,6 +1295,9 @@ function RunDialog({
   }) => void;
   notify: (message: string, kind?: 'info' | 'success' | 'warning' | 'error') => void;
 }) {
+  const { restoreBackup } = useApp();
+  const restoreRef = useRef(restoreBackup);
+  restoreRef.current = restoreBackup;
   const [stage, setStage] = useState<RunStage>('idle');
   const [percent, setPercent] = useState(0);
   const [elapsed, setElapsed] = useState(0);
@@ -1319,8 +1330,8 @@ function RunDialog({
 
   const restoreWithNotice = async (backupId: string, successMessage: string) => {
     try {
-      await bridge().restore(backupId);
-      notifyRef.current(successMessage, 'warning');
+      const outcome = await restoreRef.current(backupId);
+      notifyRef.current(restoreNotice(successMessage, outcome), 'warning');
       return true;
     } catch (error) {
       notifyRef.current(
@@ -1460,12 +1471,15 @@ function RunDialog({
     let alive = true;
     const timer = window.setInterval(() => {
       if (!alive || !backupRef.current) return;
-      void bridge()
-        .restore(backupRef.current)
-        .then(() => {
+      void restoreRef
+        .current(backupRef.current)
+        .then((outcome) => {
           if (!alive) return;
           window.clearInterval(timer);
-          notifyRef.current(COPY.silences.backupRestored, 'warning');
+          notifyRef.current(
+            restoreNotice(COPY.silences.backupRestored, outcome),
+            'warning',
+          );
           setFailed(null);
           onCancelledRef.current(true);
         })

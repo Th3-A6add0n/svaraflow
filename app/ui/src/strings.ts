@@ -5,7 +5,7 @@
  * live in `errors.ts`; this module also covers state banners and host copy.
  */
 
-import type { HostStatus } from './types';
+import type { HostStatus, RestoreOutcome } from './types';
 
 export const APP_NAME = 'SvaraFlow';
 
@@ -77,6 +77,17 @@ export function hostDifference(hostId: string | undefined): string {
 
 export function stateCopy(key: StateKey): string {
   return STATE_COPY[key];
+}
+
+/** Append a clear warning when restore had to rebuild a graphic from a template. */
+export function restoreNotice(base: string, outcome: RestoreOutcome): string {
+  const count = outcome.rebuiltGraphics;
+  if (!Number.isFinite(count) || count <= 0) return base;
+  const suffix =
+    count === 1
+      ? COPY.silences.graphicRebuiltNotice
+      : COPY.silences.graphicsRebuiltNotice.replace('{count}', String(count));
+  return `${base}${suffix}`;
 }
 
 /** Screen and component copy, one namespace per file. */
@@ -224,6 +235,7 @@ export const COPY = {
     backingUp: "Backing up",
     cutting: "Cutting",
     backupRestored: "Backup restored.",
+    backupWasRestoredSuffix: " The backup was restored.",
   },
   firstRun: {
     setUpSvaraFlow: "Set up SvaraFlow",
@@ -483,6 +495,8 @@ export const COPY = {
     scopeCheckFailed: "Scope check failed: ",
     restoreFailed: "Restore failed: ",
     restoredSequence: "Restored ",
+    graphicRebuiltNotice: " A graphic could not be kept and was rebuilt from a template rather than restored; check its styling.",
+    graphicsRebuiltNotice: " {count} graphics could not be kept and were rebuilt from a template rather than restored; check their styling.",
     restoreBackupFromDialog: "Restore backup",
     usedElsewhereTitle: "Timeline used elsewhere",
     usedElsewhereTemplate: "Used in {count} other timelines; their clips keep the old length.",
