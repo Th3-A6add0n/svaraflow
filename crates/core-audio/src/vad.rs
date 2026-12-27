@@ -1,7 +1,7 @@
 //! Silero VAD v5/v6 on ONNX Runtime and speech range smoothing.
 //!
-//! The model is a separate download (Silero VAD v5, MIT); no model file is
-//! committed. Input audio is 16 kHz mono `f32`, the crate's standard format.
+//! The model is a separate download (Silero VAD v6.3, MIT, pinned in the pack
+//! manifest); no model file is committed. Input audio is 16 kHz mono `f32`, the crate's standard format.
 //! The model consumes 512 new samples plus a 64-sample context from the
 //! previous step, exactly like the reference wrapper.
 
@@ -20,6 +20,11 @@ pub const VAD_CHUNK_SAMPLES: usize = 512;
 pub const VAD_CONTEXT_SAMPLES: usize = 64;
 
 const STATE_VALUES: usize = 2 * 128;
+
+/// Two sessions label the two segments of a long timeline in parallel.
+const VAD_SESSION_COUNT: usize = 2;
+/// Pre-roll chunks that warm the second segment state before its output.
+const VAD_PREROLL_CHUNKS: usize = 32;
 
 /// Settings for the Silero VAD.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -174,7 +179,7 @@ mod runtime {
 
     use super::{
         speech_segments_from_probs, AudioError, Path, Result, VadSettings, VAD_CHUNK_SAMPLES,
-        VAD_CONTEXT_SAMPLES,
+        VAD_CONTEXT_SAMPLES, VAD_PREROLL_CHUNKS, VAD_SESSION_COUNT,
     };
     use crate::TARGET_SAMPLE_RATE;
 
@@ -200,11 +205,12 @@ mod runtime {
             .ok_or_else(|| AudioError::VadModel("ONNX Runtime environment is missing".to_string()))
     }
 
-    /// Silero VAD with a small session pool.
+    /// Silero VAD with a two-session pool.
     ///
-    /// Two sessions let the pipeline analyse two halves of a long recording in
-    /// parallel; a third caller waits for one to become free. Each session is
-    /// independent and holds no state after a call.
+    /// The pool lets [`SileroVad::speech`] label two segments of a long
+    /// timeline in parallel; a concurrent caller waits for both sessions to
+    /// become free. Each session is independent and holds no state after a
+    /// call.
     pub struct SileroVad {
         sessions: Mutex<Vec<Session>>,
         available: Condvar,
@@ -221,12 +227,12 @@ mod runtime {
     }
 
     impl SileroVad {
-        /// Load a Silero VAD v5 ONNX model.
+        /// Load a Silero VAD v5/v6 ONNX model.
         pub fn new(model_path: impl AsRef<Path>, settings: VadSettings) -> Result<Self> {
             settings.validate()?;
             let environment = environment()?;
-            let mut sessions = Vec::with_capacity(2);
-            for _ in 0..2 {
+            let mut sessions = Vec::with_capacity(VAD_SESSION_COUNT);
+            for _ in 0..VAD_SESSION_COUNT {
                 let mut builder = Session::builder(environment)
                     .map_err(|error| AudioError::VadModel(error.to_string()))?
                     // The model is tiny (2.3 MB); a single intra-op thread
@@ -248,6 +254,12 @@ mod runtime {
         }
 
         /// Return the speech ranges in a 16 kHz mono signal.
+        ///
+        /// The whole timeline is always labelled, never sampled. A longer
+        /// input is split into two segments labelled in parallel on two CPU
+        /// threads; the second segment starts a fixed pre-roll before the
+        /// split so its recurrent state and context are warm, and only the
+        /// chunks from the split onward are kept.
         pub fn speech(&self, pcm16k: &[f32]) -> Result<Vec<std::ops::Range<usize>>> {
             if pcm16k.is_empty() {
                 return Ok(Vec::new());
@@ -267,39 +279,80 @@ mod runtime {
         }
 
         fn probabilities(&self, pcm16k: &[f32]) -> Result<Vec<f32>> {
-            let mut session = {
-                let mut sessions = self
-                    .sessions
-                    .lock()
-                    .map_err(|_| AudioError::VadRun("VAD session pool is poisoned".to_string()))?;
-                while sessions.is_empty() {
-                    sessions = self.available.wait(sessions).map_err(|_| {
-                        AudioError::VadRun("VAD session pool is poisoned".to_string())
+            let total_chunks = pcm16k.len().div_ceil(VAD_CHUNK_SAMPLES);
+            let (mut first_session, mut second_session) = self.take_sessions()?;
+            let result = if total_chunks <= 1 {
+                Self::run_session_range(&mut first_session, pcm16k, 0, 0, total_chunks)
+            } else {
+                let mid = total_chunks / 2;
+                let second_start = mid.saturating_sub(VAD_PREROLL_CHUNKS);
+                std::thread::scope(|scope| {
+                    let second_handle = scope.spawn(|| {
+                        Self::run_session_range(
+                            &mut second_session,
+                            pcm16k,
+                            second_start,
+                            mid,
+                            total_chunks,
+                        )
+                    });
+                    let first = Self::run_session_range(&mut first_session, pcm16k, 0, 0, mid);
+                    let second = second_handle.join().map_err(|_| {
+                        AudioError::VadRun("VAD worker thread panicked".to_string())
                     })?;
-                }
-                sessions.pop().expect("a session is available")
+                    match (first, second) {
+                        (Ok(mut head), Ok(tail)) => {
+                            head.extend(tail);
+                            Ok(head)
+                        }
+                        (Err(error), _) | (_, Err(error)) => Err(error),
+                    }
+                })
             };
-            let result = Self::run_session(&mut session, pcm16k);
             if let Ok(mut sessions) = self.sessions.lock() {
-                sessions.push(session);
-                self.available.notify_one();
+                sessions.push(first_session);
+                sessions.push(second_session);
+                self.available.notify_all();
             }
             result
         }
 
-        fn run_session(session: &mut Session, pcm16k: &[f32]) -> Result<Vec<f32>> {
+        fn take_sessions(&self) -> Result<(Session, Session)> {
+            let mut sessions = self
+                .sessions
+                .lock()
+                .map_err(|_| AudioError::VadRun("VAD session pool is poisoned".to_string()))?;
+            while sessions.len() < VAD_SESSION_COUNT {
+                sessions = self
+                    .available
+                    .wait(sessions)
+                    .map_err(|_| AudioError::VadRun("VAD session pool is poisoned".to_string()))?;
+            }
+            let first = sessions.pop().expect("first VAD session is available");
+            let second = sessions.pop().expect("second VAD session is available");
+            Ok((first, second))
+        }
+
+        fn run_session_range(
+            session: &mut Session,
+            pcm16k: &[f32],
+            start_chunk: usize,
+            take_from: usize,
+            end_chunk: usize,
+        ) -> Result<Vec<f32>> {
             let mut state = vec![0.0_f32; super::STATE_VALUES];
             let mut context = [0.0_f32; VAD_CONTEXT_SAMPLES];
-            let total_chunks = pcm16k.len().div_ceil(VAD_CHUNK_SAMPLES);
-            let mut probabilities = Vec::with_capacity(total_chunks);
+            let mut probabilities = Vec::with_capacity(end_chunk.saturating_sub(take_from));
 
-            for chunk_index in 0..total_chunks {
+            for chunk_index in start_chunk..end_chunk {
                 let start = chunk_index * VAD_CHUNK_SAMPLES;
                 let end = (start + VAD_CHUNK_SAMPLES).min(pcm16k.len());
                 let mut input = vec![0.0_f32; VAD_CONTEXT_SAMPLES + VAD_CHUNK_SAMPLES];
                 input[..VAD_CONTEXT_SAMPLES].copy_from_slice(&context);
-                input[VAD_CONTEXT_SAMPLES..VAD_CONTEXT_SAMPLES + (end - start)]
-                    .copy_from_slice(&pcm16k[start..end]);
+                if end > start {
+                    input[VAD_CONTEXT_SAMPLES..VAD_CONTEXT_SAMPLES + (end - start)]
+                        .copy_from_slice(&pcm16k[start..end]);
+                }
 
                 let input_tensor = Tensor::from_array((
                     [1usize, VAD_CONTEXT_SAMPLES + VAD_CHUNK_SAMPLES],
@@ -322,7 +375,9 @@ mod runtime {
                 let (_, output_values) = outputs[0]
                     .try_extract_tensor::<f32>()
                     .map_err(|error| AudioError::VadRun(error.to_string()))?;
-                probabilities.push(output_values.first().copied().unwrap_or(0.0));
+                if chunk_index >= take_from {
+                    probabilities.push(output_values.first().copied().unwrap_or(0.0));
+                }
                 let (_, state_values) = outputs[1]
                     .try_extract_tensor::<f32>()
                     .map_err(|error| AudioError::VadRun(error.to_string()))?;

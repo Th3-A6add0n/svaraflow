@@ -5,6 +5,7 @@
 //! [`core_host::RemoteHost`], the generic [`core_host::HostAdapter`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -50,6 +51,35 @@ fn server(state: &State<'_, AppState>) -> Result<Arc<core_host::BridgeServer>, A
         .bridge
         .clone()
         .ok_or_else(|| AppError::new("bridge_unavailable", "the bridge server did not start"))
+}
+
+/// How long a modal-dialog preflight may take before the app reports it.
+///
+/// A modal dialog blocks ExtendScript/QE calls in Premiere. Probing the host
+/// briefly before any backup or cut keeps a blocked call from starting a run
+/// or hanging the UI for the 60 s bridge request deadline.
+const HOST_DIALOG_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn dialog_waiting_error() -> AppError {
+    AppError::new(
+        "host_timeout",
+        "Premiere is showing a dialog - close it and try again",
+    )
+}
+
+async fn preflight_host_dialog(server: &core_host::BridgeServer) -> Result<(), AppError> {
+    match server
+        .call_with_timeout::<serde_json::Value>(
+            core_host::SEQUENCE_GET,
+            serde_json::json!({}),
+            HOST_DIALOG_PREFLIGHT_TIMEOUT,
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(core_host::Error::Timeout) => Err(dialog_waiting_error()),
+        Err(error) => Err(bridge_error(error)),
+    }
 }
 
 /// The demo host answers only while no real bridge client is connected.
@@ -514,7 +544,9 @@ pub async fn sequence_usage(
             elapsed_ms: 0,
         });
     }
-    let host = core_host::RemoteHost::new(server(&state)?);
+    let bridge_server = server(&state)?;
+    preflight_host_dialog(&bridge_server).await?;
+    let host = core_host::RemoteHost::new(bridge_server);
     core_host::HostAdapter::sequence_usage(
         &host,
         &core_host::SequenceUsageRequest {
@@ -602,7 +634,9 @@ pub async fn silence_run(
             wall_ms: 0,
         });
     }
-    let host = core_host::RemoteHost::new(server(&state)?);
+    let bridge_server = server(&state)?;
+    preflight_host_dialog(&bridge_server).await?;
+    let host = core_host::RemoteHost::new(bridge_server);
     if let Some(pending) = state.runs.pending() {
         let active = core_host::HostAdapter::sequence_get(&host)
             .await
@@ -633,12 +667,14 @@ pub async fn silence_run(
         uxp_retry_delay_ms: 5_000,
         uxp_dev: false,
     };
+    let vad_model_path = crate::models::vad_model_path(&state.models.models_dir);
     let run_request = core_host::RunRequest {
         scope: request.scope,
         track_modes: request.track_modes,
         settings: request.settings,
         batch_range_limit: request.batch_range_limit,
         work_dir: state.run_work_dir.clone(),
+        vad_model_path,
     };
     let outcome = core_host::execute_silence_run(&host, &run_request, &runtime).await;
     if let Ok(mut jobs) = state.run_jobs.lock() {

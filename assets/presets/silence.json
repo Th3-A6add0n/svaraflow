@@ -10,9 +10,9 @@
       "schemaVersion": 1,
       "value": {
         "removeLongerThanMs": 500,
-        "keepTalksLongerThanMs": 100,
-        "marginBeforeMs": 60,
-        "marginAfterMs": 80
+        "keepTalksLongerThanMs": 500,
+        "marginBeforeMs": 500,
+        "marginAfterMs": 500
       }
     },
     {
@@ -22,9 +22,9 @@
       "schemaVersion": 1,
       "value": {
         "removeLongerThanMs": 350,
-        "keepTalksLongerThanMs": 100,
-        "marginBeforeMs": 60,
-        "marginAfterMs": 80
+        "keepTalksLongerThanMs": 350,
+        "marginBeforeMs": 350,
+        "marginAfterMs": 350
       }
     },
     {
@@ -34,9 +34,9 @@
       "schemaVersion": 1,
       "value": {
         "removeLongerThanMs": 200,
-        "keepTalksLongerThanMs": 100,
-        "marginBeforeMs": 60,
-        "marginAfterMs": 80
+        "keepTalksLongerThanMs": 200,
+        "marginBeforeMs": 200,
+        "marginAfterMs": 200
       }
     },
     {
@@ -47,8 +47,8 @@
       "value": {
         "removeLongerThanMs": 100,
         "keepTalksLongerThanMs": 100,
-        "marginBeforeMs": 60,
-        "marginAfterMs": 80
+        "marginBeforeMs": 100,
+        "marginAfterMs": 100
       }
     },
     {
@@ -58,9 +58,9 @@
       "schemaVersion": 1,
       "value": {
         "removeLongerThanMs": 50,
-        "keepTalksLongerThanMs": 100,
-        "marginBeforeMs": 60,
-        "marginAfterMs": 80
+        "keepTalksLongerThanMs": 50,
+        "marginBeforeMs": 50,
+        "marginAfterMs": 50
       }
     }
   ]

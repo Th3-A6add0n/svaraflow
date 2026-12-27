@@ -301,6 +301,18 @@ impl BridgeServer {
         message_type: &str,
         payload: Value,
     ) -> Result<Envelope> {
+        let timeout = self.request_timeout();
+        self.request_to_with_timeout(component, message_type, payload, timeout)
+            .await
+    }
+
+    async fn request_to_with_timeout(
+        &self,
+        component: BridgeComponent,
+        message_type: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<Envelope> {
         let (client_id, outbound) = {
             let clients = self.inner.clients.lock().await;
             let client = clients.get(&component).ok_or(Error::NotConnected)?;
@@ -319,7 +331,6 @@ impl BridgeServer {
             self.inner.pending.lock().await.remove(&id);
             return Err(Error::Closed);
         }
-        let timeout = self.request_timeout();
         let response = match tokio::time::timeout(timeout, receiver).await {
             Ok(Ok(response)) => response,
             Ok(Err(_)) => {
@@ -355,6 +366,26 @@ impl BridgeServer {
     /// Send a typed request on the owning component and decode its payload.
     pub async fn call<T: DeserializeOwned>(&self, message_type: &str, payload: Value) -> Result<T> {
         let response = self.request(message_type, payload).await?;
+        response
+            .decode()
+            .map_err(|error| Error::Protocol(error.message))
+    }
+
+    /// Send a typed request with an explicit per-request timeout.
+    ///
+    /// The server-wide timeout is left unchanged, so a short preflight probe
+    /// can detect a modal dialog without shortening the deadline for later
+    /// long-running cut batches.
+    pub async fn call_with_timeout<T: DeserializeOwned>(
+        &self,
+        message_type: &str,
+        payload: Value,
+        timeout: Duration,
+    ) -> Result<T> {
+        let component = self.route_component(message_type).await?;
+        let response = self
+            .request_to_with_timeout(component, message_type, payload, timeout)
+            .await?;
         response
             .decode()
             .map_err(|error| Error::Protocol(error.message))

@@ -310,6 +310,54 @@ async fn request_timeout_stops_waiting_and_late_response_is_ignored() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn call_with_timeout_overrides_one_call_and_keeps_server_timeout() {
+    let (_dir, server) = start().await;
+    server.set_request_timeout(Duration::from_secs(2));
+    let mut host = MockHost::connect(server.local_addr().port()).await;
+    host.handshake(server.local_addr().port(), server.token())
+        .await;
+    wait_connected(&server).await;
+
+    let started = Instant::now();
+    let future = server.call_with_timeout::<core_host::SequenceInfo>(
+        SEQUENCE_GET,
+        json!({}),
+        Duration::from_millis(80),
+    );
+    let host_future = async {
+        let request = host.recv().await;
+        // Hold the response past the short preflight timeout.
+        tokio::time::sleep(Duration::from_millis(140)).await;
+        let id = request.id.clone().expect("id");
+        host.send(&Envelope::response(id, SEQUENCE_GET, json!(sequence())))
+            .await;
+        // The late response is refused as an unsolicited request.
+        let late_reply = host.recv().await;
+        assert_eq!(late_reply.message_type, ERROR);
+        let error: ErrorPayload = decode(&late_reply);
+        assert_eq!(error.code, "unsupported_request");
+    };
+    let (result, ()) = tokio::join!(future, host_future);
+    assert!(matches!(result, Err(core_host::Error::Timeout)));
+    assert!(started.elapsed() >= Duration::from_millis(75));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(server.request_timeout(), Duration::from_secs(2));
+
+    // A later request can still wait longer than the short per-call timeout.
+    let slow_request = server.request(SEQUENCE_GET, json!({}));
+    let slow_host = async {
+        let request = host.recv().await;
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let id = request.id.clone().expect("id");
+        host.send(&Envelope::response(id, SEQUENCE_GET, json!(sequence())))
+            .await;
+    };
+    let (response, ()) = tokio::join!(slow_request, slow_host);
+    let response = response.expect("server timeout remains longer than 80 ms");
+    assert_eq!(decode::<core_host::SequenceInfo>(&response).id, "seq-1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v11_batch_messages_round_trip_with_tick_strings() {
     let (_dir, server) = start().await;
     let mut cep = MockHost::connect(server.local_addr().port()).await;

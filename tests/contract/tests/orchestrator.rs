@@ -955,6 +955,7 @@ fn request(work_dir: &std::path::Path) -> RunRequest {
         settings: settings(),
         batch_range_limit: 2,
         work_dir: work_dir.to_path_buf(),
+        vad_model_path: None,
     }
 }
 
@@ -1112,6 +1113,23 @@ async fn completed_run_does_all_phases_and_verifies() {
         .cut_calls
         .iter()
         .all(|call| !call.operations.is_empty()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_vad_model_falls_back_to_energy_analysis() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let host = build_host(&wav, &wav.to_string_lossy(), true);
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let mut run_request = request(dir.path());
+    run_request.vad_model_path = Some(dir.path().join("missing-silero-v6.onnx"));
+    let report = execute_silence_run(&host, &run_request, &run_time)
+        .await
+        .expect("energy fallback run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    assert!(report.saved_ms > 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

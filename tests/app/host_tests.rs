@@ -60,6 +60,16 @@ fn pending_journal_blocks_only_its_own_sequence() {
 }
 
 #[test]
+fn dialog_waiting_error_names_the_modal_dialog_condition() {
+    let error = dialog_waiting_error();
+    assert_eq!(error.code, "host_timeout");
+    assert_eq!(
+        error.message,
+        "Premiere is showing a dialog - close it and try again"
+    );
+}
+
+#[test]
 fn host_connection_serializes_connected_bridge_components() {
     let connection = HostConnection {
         connected: true,

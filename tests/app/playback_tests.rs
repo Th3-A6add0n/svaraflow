@@ -169,6 +169,34 @@ fn waveform_map_and_analyze_silence_map_use_the_clip_map_and_range() {
 }
 
 #[test]
+fn silence_analysis_falls_back_to_energy_when_the_vad_model_is_missing() {
+    let dir = temp_dir("missing-vad");
+    let pcm: Vec<f32> = (0..16_000)
+        .map(|index| match index / 4_000 {
+            0 | 3 => 0.0,
+            1 => {
+                let noise = (((index as u32)
+                    .wrapping_mul(1_103_515_245)
+                    .wrapping_add(12_345)
+                    >> 16)
+                    & 0x7fff) as f32
+                    / 16_384.0
+                    - 1.0;
+                noise * 0.00316
+            }
+            _ => (index as f32 * 440.0 * 2.0 * std::f32::consts::PI / 16_000.0).sin() * 0.1414,
+        })
+        .collect();
+    let settings = core_audio::SilenceSettings::default();
+    let result =
+        crate::commands::analyze_with_vad_pcm(&dir, &pcm, &settings).expect("fallback analysis");
+    let reference = core_audio::analyze(&pcm, &settings).expect("energy analysis");
+    assert_eq!(result, reference);
+    assert!(!result.threshold_fallback);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn an_empty_clip_map_is_rejected() {
     let dir = temp_dir("empty");
     let error = render(
