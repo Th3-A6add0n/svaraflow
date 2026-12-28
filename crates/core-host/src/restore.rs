@@ -16,8 +16,9 @@ use crate::error::{Error, Result};
 use crate::orchestrator::PhaseTiming;
 use crate::planner::{track_order, verify_clips};
 use crate::protocol::{
-    BatchCounts, BatchReport, ClipInfo, ClipsReadRequest, MarkerInfo, RestoreSwapBinCleanup,
-    RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapTimings, TransitionInfo,
+    BatchCounts, BatchReport, ClipInfo, ClipsReadRequest, MarkerInfo, RestoreBaseline,
+    RestoreSwapBinCleanup, RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapTimings,
+    TransitionInfo,
 };
 
 /// Restore request from the app or the bench.
@@ -35,6 +36,14 @@ pub struct RestoreRequest {
     /// sequence (P10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_sequence_id: Option<String>,
+    /// Full bin path of the working sequence recorded before the cut
+    /// (`root` or slash-separated bin names).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_bin_path: Option<String>,
+    /// Pre-cut timeline baseline captured during the cut. When present the
+    /// restore verifies against it instead of re-reading the backup sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_baseline: Option<RestoreBaseline>,
 }
 
 /// Host timings collected for one swap phase.
@@ -132,6 +141,10 @@ pub struct RestoreReport {
     /// Per-phase host timing breakdown.
     #[serde(default)]
     pub swap_timings: Vec<RestoreSwapPhaseTiming>,
+    /// Where the verification baseline came from: `cutTime` (captured before
+    /// the cut) or `backupRead` (read from the backup during restore).
+    #[serde(default)]
+    pub baseline_source: String,
     /// Timed phases.
     pub phases: Vec<PhaseTiming>,
     /// Wall time in milliseconds.
@@ -200,6 +213,7 @@ fn swap_request(
         sequence_name: request.sequence_name.clone(),
         backup_name: request.backup_name.clone(),
         backup_sequence_id,
+        sequence_bin_path: request.sequence_bin_path.clone(),
         player_seconds,
     }
 }
@@ -319,17 +333,31 @@ where
         })?;
     let old_player_seconds = prepare.old_player_seconds;
 
-    // 2. Read the backup timeline before the swap. The backup is the
-    //    baseline and is never edited, so its read-back is the expected state.
+    // 2. Use the timeline baseline captured at cut time when the app carried
+    //    it over; otherwise read the backup timeline before the swap. The
+    //    backup is never edited, so either baseline is the expected state.
     on_step("restoreSwapBaselineRead");
     let phase_started = Instant::now();
-    let baseline = read_all_clips(
-        host,
-        "restore-swap-baseline",
-        &resolved_backup_id,
-        &request.backup_name,
-    )
-    .await?;
+    let (baseline, baseline_source) = match request.restore_baseline.clone() {
+        Some(saved) => (saved, "cutTime".to_string()),
+        None => {
+            let read = read_all_clips(
+                host,
+                "restore-swap-baseline",
+                &resolved_backup_id,
+                &request.backup_name,
+            )
+            .await?;
+            (
+                RestoreBaseline {
+                    clips: read.clips,
+                    markers: read.markers,
+                    transitions: read.transitions,
+                },
+                "backupRead".to_string(),
+            )
+        }
+    };
     record_swap_phase(
         &mut phases,
         &mut swap_timings,
@@ -588,6 +616,7 @@ where
         identity,
         bin_cleanup,
         swap_timings,
+        baseline_source,
         phases,
         elapsed_ms: elapsed_ms(started),
     })

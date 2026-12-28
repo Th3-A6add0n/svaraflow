@@ -377,22 +377,29 @@ pub async fn restore_backup(
     if let Some(record) = record.as_ref() {
         restore_record_locks(&state, record).await?;
     }
-    let (sequence_id, sequence_name, backup_sequence_id) = match record {
-        Some(record) => {
-            let backup_sequence_id = if record.backup_sequence_id.is_empty() {
-                None
-            } else {
-                Some(record.backup_sequence_id.clone())
-            };
-            (record.sequence_id, record.sequence_name, backup_sequence_id)
-        }
-        None => {
-            let sequence = core_host::HostAdapter::sequence_get(&host)
-                .await
-                .map_err(bridge_error)?;
-            (sequence.id, sequence.name, None)
-        }
-    };
+    let (sequence_id, sequence_name, backup_sequence_id, sequence_bin_path, restore_baseline) =
+        match record {
+            Some(record) => {
+                let backup_sequence_id = if record.backup_sequence_id.is_empty() {
+                    None
+                } else {
+                    Some(record.backup_sequence_id.clone())
+                };
+                (
+                    record.sequence_id,
+                    record.sequence_name,
+                    backup_sequence_id,
+                    record.sequence_bin_path,
+                    record.restore_baseline,
+                )
+            }
+            None => {
+                let sequence = core_host::HostAdapter::sequence_get(&host)
+                    .await
+                    .map_err(bridge_error)?;
+                (sequence.id, sequence.name, None, None, None)
+            }
+        };
     let report = core_host::execute_restore_with_progress(
         &host,
         &core_host::RestoreRequest {
@@ -400,6 +407,8 @@ pub async fn restore_backup(
             sequence_name,
             backup_name: backup_id.clone(),
             backup_sequence_id,
+            sequence_bin_path,
+            restore_baseline,
         },
         |step| state.runs.mark_restore_step(&backup_id, step),
     )
@@ -487,6 +496,8 @@ struct RunSequenceState {
     id: String,
     name: String,
     original_locks: Vec<core_host::TrackLockState>,
+    sequence_bin_path: Option<String>,
+    restore_baseline: Option<core_host::RestoreBaseline>,
 }
 
 struct AppRunCallbacks {
@@ -503,17 +514,27 @@ impl core_host::RunCallbacks for AppRunCallbacks {
                 id: sequence.id.clone(),
                 name: sequence.name.clone(),
                 original_locks: sequence.lock_states(),
+                sequence_bin_path: None,
+                restore_baseline: None,
             };
         }
     }
 
     async fn on_progress(&self, progress: core_host::RunProgress) {
         if let Some(backup_id) = progress.backup_id.as_ref() {
-            let snapshot = self
-                .sequence
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            let snapshot = {
+                let mut guard = match self.sequence.lock() {
+                    Ok(guard) => guard,
+                    Err(_) => return,
+                };
+                if progress.sequence_bin_path.is_some() {
+                    guard.sequence_bin_path = progress.sequence_bin_path.clone();
+                }
+                if progress.restore_baseline.is_some() {
+                    guard.restore_baseline = progress.restore_baseline.clone();
+                }
+                guard.clone()
+            };
             let state = self.app.state::<AppState>();
             state.runs.write_journal(RunRecord {
                 id: format!("journal-{}", self.job_id),
@@ -522,6 +543,8 @@ impl core_host::RunCallbacks for AppRunCallbacks {
                 sequence_id: snapshot.id,
                 backup_id: backup_id.clone(),
                 backup_sequence_id: progress.backup_sequence_id.clone().unwrap_or_default(),
+                sequence_bin_path: snapshot.sequence_bin_path,
+                restore_baseline: snapshot.restore_baseline,
                 backup_name: backup_id.clone(),
                 at: crate::demo::iso8601_now(),
                 saved_ms: None,
@@ -653,6 +676,8 @@ pub async fn silence_run(
             backup_id: Some(backup.backup_id.clone()),
             backup_sequence_name: Some(backup.sequence_name),
             backup_sequence_id: backup.backup_sequence_id.clone(),
+            sequence_bin_path: backup.sequence_bin_path.clone(),
+            restore_baseline: None,
             restore_offered: false,
             ranges: Vec::new(),
             saved_ms: 0,
@@ -745,6 +770,8 @@ pub async fn silence_run(
                 sequence_id: report.sequence_id.clone(),
                 backup_id: backup_id.clone(),
                 backup_sequence_id: report.backup_sequence_id.clone().unwrap_or_default(),
+                sequence_bin_path: report.sequence_bin_path.clone(),
+                restore_baseline: report.restore_baseline.clone(),
                 backup_name: backup_id.clone(),
                 at: crate::demo::iso8601_now(),
                 saved_ms: Some(report.saved_ms),

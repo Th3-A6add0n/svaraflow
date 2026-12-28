@@ -164,6 +164,41 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn("backupSeq = svfFindSequenceById(backupSeqId);", ops)
         self.assertIn("svfFindSequenceUniqueByName", ops)
 
+    def test_cep_bin_helpers_use_project_item_type_2_and_preserve_bins(self) -> None:
+        core = (
+            Path(__file__).resolve().parents[2]
+            / "bridges"
+            / "premiere-cep"
+            / "jsx"
+            / "core.jsx"
+        ).read_text(encoding="utf-8")
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        self.assertIn("function svfIsBinItem(item)", core)
+        self.assertIn("return Number(item.type) === 2;", core)
+        self.assertIn("function svfChildBinsNamed(parent, name)", core)
+        self.assertNotIn("isBin()", ops)
+        self.assertIn('if (!svfIsBinItem(child)) continue;', ops)
+        self.assertIn("function svfRestoreSwapFindBinByPath(pathValue)", ops)
+        # Backup create records the full working bin path and refuses a
+        # pre-existing duplicate SvaraFlow/Backups hierarchy.
+        self.assertIn("sequenceBinPath: sequenceBinPath", ops)
+        self.assertIn('svfChildBinsNamed(root, "SvaraFlow")', ops)
+        self.assertIn('svfChildBinsNamed(svara, "Backups")', ops)
+        self.assertIn('svfErr("backup_bin_duplicate"', ops)
+        self.assertIn('svfErr("backup_bin_create_failed"', ops)
+        # Restore consumes the recorded bin path, verifies the move and makes
+        # cleanup use the supported type-2 bin check.
+        self.assertIn("svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, sequenceBinPath", ops)
+        self.assertIn('var sequenceBinPath = payload.sequenceBinPath ? String(payload.sequenceBinPath) : "";', ops)
+        self.assertIn('svfErr("restore_bin_move_failed"', ops)
+        cleanup = ops[
+            ops.index("function svfRestoreSwapCleanupBins(") : ops.index("function svfRestoreSwap(")
+        ]
+        self.assertIn('svfChildBinsNamed(root, "SvaraFlow")', cleanup)
+        self.assertIn('svfChildBinsNamed(svara, "Backups")', cleanup)
+        self.assertIn("backups.deleteBin()", cleanup)
+        self.assertIn("svara.deleteBin()", cleanup)
+
     def test_target_sequence_lookup_never_falls_back_to_a_same_name_sequence(self) -> None:
         core = (
             Path(__file__).resolve().parents[2]

@@ -693,6 +693,7 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
         sequence_name: "Podcast episode 12".to_string(),
         backup_name: "Podcast episode 12 backup".to_string(),
         backup_sequence_id: Some("seq-backup".to_string()),
+        sequence_bin_path: Some("Outer/Inner".to_string()),
         player_seconds: Some(1.5),
     };
     let swap_response = core_host::RestoreSwapResponse {
@@ -715,6 +716,7 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
     )
     .await;
     assert_eq!(sent.payload["backupSequenceId"], "seq-backup");
+    assert_eq!(sent.payload["sequenceBinPath"], "Outer/Inner");
     assert_eq!(sent.payload["playerSeconds"], 1.5);
     let parsed: core_host::RestoreSwapResponse = decode(&response);
     assert_eq!(parsed.references_repointed, 2);
@@ -751,6 +753,81 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
         decode::<core_host::AudioRenderResponse>(&response).path,
         "out.wav"
     );
+}
+
+#[test]
+fn restore_request_carries_bin_path_and_cut_time_baseline() {
+    let track = TrackRef {
+        kind: TrackKind::Video,
+        index: 0,
+    };
+    let clip = core_host::ClipInfo {
+        track,
+        name: "take.mov".to_string(),
+        start: Tick(0),
+        end: Tick(1_000),
+        in_point: Tick(0),
+        out_point: Tick(1_000),
+        speed: "1".to_string(),
+        enabled: true,
+        project_item: Some("take.mov".to_string()),
+    };
+    let baseline = core_host::RestoreBaseline {
+        clips: vec![clip],
+        markers: vec![core_host::MarkerInfo {
+            name: "start".to_string(),
+            comments: String::new(),
+            start: Tick(10),
+        }],
+        transitions: vec![TransitionInfo {
+            track,
+            name: "Cross Dissolve".to_string(),
+            start: Tick(20),
+            end: Tick(30),
+        }],
+    };
+    let request = core_host::RestoreRequest {
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Episode".to_string(),
+        backup_name: "Episode SvaraFlow backup".to_string(),
+        backup_sequence_id: Some("backup-1".to_string()),
+        sequence_bin_path: Some("Outer/Inner".to_string()),
+        restore_baseline: Some(baseline),
+    };
+    let value = serde_json::to_value(&request).expect("restore request json");
+    assert_eq!(value["sequenceBinPath"], "Outer/Inner");
+    assert_eq!(value["restoreBaseline"]["clips"][0]["name"], "take.mov");
+    assert_eq!(value["restoreBaseline"]["markers"][0]["name"], "start");
+    assert_eq!(
+        value["restoreBaseline"]["transitions"][0]["name"],
+        "Cross Dissolve"
+    );
+    let decoded: core_host::RestoreRequest =
+        serde_json::from_value(value).expect("restore request decode");
+    assert_eq!(decoded, request);
+
+    // Older records without the new optional fields still decode.
+    let legacy: core_host::RestoreRequest = serde_json::from_value(json!({
+        "sequenceId": "seq-1",
+        "sequenceName": "Episode",
+        "backupName": "Episode SvaraFlow backup"
+    }))
+    .expect("legacy restore request");
+    assert!(legacy.sequence_bin_path.is_none());
+    assert!(legacy.restore_baseline.is_none());
+
+    let backup = core_host::BackupInfo {
+        backup_id: "backup-1".to_string(),
+        backup_sequence_id: Some("backup-seq-1".to_string()),
+        sequence_name: "Episode".to_string(),
+        sequence_bin_path: Some("Outer/Inner".to_string()),
+        clone_ms: None,
+        move_ms: None,
+        save_ms: None,
+        elapsed_ms: None,
+    };
+    let backup_value = serde_json::to_value(&backup).expect("backup json");
+    assert_eq!(backup_value["sequenceBinPath"], "Outer/Inner");
 }
 
 #[test]

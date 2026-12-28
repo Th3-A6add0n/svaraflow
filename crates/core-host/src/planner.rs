@@ -209,46 +209,11 @@ pub fn sort_clips(clips: &mut [ClipInfo]) {
     });
 }
 
-fn split_clip(clip: &ClipInfo, at: u64) -> (ClipInfo, ClipInfo) {
-    let offset = at.saturating_sub(clip.start.0);
-    let left_in = clip.in_point;
-    // Host split semantics: the left out point counts back from the original
-    // out point by the right piece's timeline length; the right in point is
-    // the original in point plus the timeline offset. They only differ when a
-    // host clip's source span differs from its timeline span (for example a
-    // native Graphic).
-    let left_out = Tick(
-        clip.out_point
-            .0
-            .saturating_sub(clip.end.0.saturating_sub(at)),
-    );
-    let right_in = Tick(clip.in_point.0.saturating_add(offset));
-    (
-        ClipInfo {
-            track: clip.track,
-            name: clip.name.clone(),
-            start: clip.start,
-            end: Tick(at),
-            in_point: left_in,
-            out_point: left_out,
-            speed: clip.speed.clone(),
-            enabled: clip.enabled,
-            project_item: clip.project_item.clone(),
-        },
-        ClipInfo {
-            track: clip.track,
-            name: clip.name.clone(),
-            start: Tick(at),
-            end: clip.end,
-            in_point: right_in,
-            out_point: clip.out_point,
-            speed: clip.speed.clone(),
-            enabled: clip.enabled,
-            project_item: clip.project_item.clone(),
-        },
-    )
-}
-
+// Host split semantics: the left out point counts back from the original out
+// point by the right piece's timeline length; the right in point is the
+// original in point plus the timeline offset. They only differ when a host
+// clip's source span differs from its timeline span (for example a native
+// Graphic).
 fn piece_from_interval(clip: &ClipInfo, start: u64, end: u64, final_start: u64) -> ClipInfo {
     let offset = start.saturating_sub(clip.start.0);
     let in_point = Tick(clip.in_point.0.saturating_add(offset));
@@ -1138,17 +1103,58 @@ fn build_uxp_plan(
     })
 }
 
-type SimState = BTreeMap<(u8, u32), BTreeMap<(u64, u64), ClipInfo>>;
+#[derive(Clone, Copy)]
+struct SimClip {
+    origin: usize,
+    start: u64,
+    end: u64,
+    in_point: Tick,
+    out_point: Tick,
+}
+
+#[derive(Default)]
+struct SimState {
+    tracks: Vec<((u8, u32), Vec<SimClip>)>,
+}
+
+impl SimState {
+    fn track(&self, key: (u8, u32)) -> Option<&[SimClip]> {
+        self.tracks
+            .iter()
+            .find(|(track_key, _)| *track_key == key)
+            .map(|(_, clips)| clips.as_slice())
+    }
+
+    fn track_mut(&mut self, key: (u8, u32)) -> &mut Vec<SimClip> {
+        if let Some(index) = self
+            .tracks
+            .iter()
+            .position(|(track_key, _)| *track_key == key)
+        {
+            return &mut self.tracks[index].1;
+        }
+        self.tracks.push((key, Vec::new()));
+        &mut self
+            .tracks
+            .last_mut()
+            .expect("simulation track was just pushed")
+            .1
+    }
+}
+
+fn sim_lookup(clips: &[SimClip], start: u64, end: u64) -> std::result::Result<usize, usize> {
+    clips.binary_search_by(|clip| (clip.start, clip.end).cmp(&(start, end)))
+}
 
 fn expectation_from_state(state: &SimState, track: TrackRef) -> TrackExpectation {
-    let clips = state.get(&track_order(track));
+    let clips = state.track(track_order(track));
     let clip_count = clips.map(|clips| clips.len() as u32).unwrap_or(0);
     let first_start = clips
-        .and_then(|clips| clips.keys().next())
-        .map(|(start, _)| Tick(*start));
+        .and_then(|clips| clips.first())
+        .map(|clip| Tick(clip.start));
     let last_end = clips
-        .and_then(|clips| clips.keys().next_back())
-        .map(|(_, end)| Tick(*end));
+        .and_then(|clips| clips.last())
+        .map(|clip| Tick(clip.end));
     TrackExpectation {
         track,
         clip_count,
@@ -1161,32 +1167,51 @@ fn apply_operation(state: &mut SimState, operation: &CutOperation) -> Result<()>
     match operation {
         CutOperation::Razor { track, at } => {
             let key = track_order(*track);
-            let map = state.entry(key).or_default();
-            let candidate = map
-                .range(..=(at.0, u64::MAX))
-                .next_back()
-                .map(|((start, end), _)| (*start, *end));
-            let Some((start, end)) = candidate else {
+            let clips = state.track_mut(key);
+            let index = clips.partition_point(|clip| clip.start <= at.0);
+            let Some(candidate) = index.checked_sub(1).and_then(|i| clips.get(i).copied()) else {
                 return Ok(());
             };
-            if !(start < at.0 && at.0 < end) {
+            if !(candidate.start < at.0 && at.0 < candidate.end) {
                 return Ok(());
             }
-            let Some(clip) = map.remove(&(start, end)) else {
-                return Ok(());
+            let offset = at.0.saturating_sub(candidate.start);
+            let left = SimClip {
+                origin: candidate.origin,
+                start: candidate.start,
+                end: at.0,
+                in_point: candidate.in_point,
+                out_point: Tick(
+                    candidate
+                        .out_point
+                        .0
+                        .saturating_sub(candidate.end.saturating_sub(at.0)),
+                ),
             };
-            let (left, right) = split_clip(&clip, at.0);
-            map.insert((left.start.0, left.end.0), left);
-            map.insert((right.start.0, right.end.0), right);
+            let right = SimClip {
+                origin: candidate.origin,
+                start: at.0,
+                end: candidate.end,
+                in_point: Tick(candidate.in_point.0.saturating_add(offset)),
+                out_point: candidate.out_point,
+            };
+            let candidate_index = index - 1;
+            clips[candidate_index] = left;
+            clips.insert(candidate_index + 1, right);
         }
         CutOperation::Remove { track, start, end } => {
             let key = track_order(*track);
-            let map = state.entry(key).or_default();
-            if map.remove(&(start.0, end.0)).is_none() {
-                return Err(Error::Plan(format!(
-                    "planner simulation could not find remove piece on {:?} [{}, {})",
-                    track, start.0, end.0
-                )));
+            let clips = state.track_mut(key);
+            match sim_lookup(clips, start.0, end.0) {
+                Ok(index) => {
+                    clips.remove(index);
+                }
+                Err(_) => {
+                    return Err(Error::Plan(format!(
+                        "planner simulation could not find remove piece on {:?} [{}, {})",
+                        track, start.0, end.0
+                    )));
+                }
             }
         }
         CutOperation::Move {
@@ -1197,32 +1222,39 @@ fn apply_operation(state: &mut SimState, operation: &CutOperation) -> Result<()>
             delta,
         } => {
             let key = track_order(*track);
-            let map = state.entry(key).or_default();
-            let Some(clip) = map.remove(&(from_start.0, from_end.0)) else {
-                return Err(Error::Plan(format!(
-                    "planner simulation could not find move piece on {:?} [{}, {})",
-                    track, from_start.0, from_end.0
-                )));
+            let clips = state.track_mut(key);
+            let index = match sim_lookup(clips, from_start.0, from_end.0) {
+                Ok(index) => index,
+                Err(_) => {
+                    return Err(Error::Plan(format!(
+                        "planner simulation could not find move piece on {:?} [{}, {})",
+                        track, from_start.0, from_end.0
+                    )));
+                }
             };
+            let clip = clips[index];
             if clip.in_point != *from_in_point {
                 return Err(Error::Plan(format!(
                     "planner simulation in-point mismatch on {:?} [{}, {})",
                     track, from_start.0, from_end.0
                 )));
             }
-            let new_start = i128::from(clip.start.0) + i128::from(*delta);
-            let new_end = i128::from(clip.end.0) + i128::from(*delta);
+            let new_start = i128::from(clip.start) + i128::from(*delta);
+            let new_end = i128::from(clip.end) + i128::from(*delta);
             if new_start < 0 || new_end < 0 {
                 return Err(Error::Plan("move produced a negative tick".to_string()));
             }
+            clips.remove(index);
             let mut moved = clip;
-            moved.start = Tick(new_start as u64);
-            moved.end = Tick(new_end as u64);
-            let moved_key = (moved.start.0, moved.end.0);
-            if map.insert(moved_key, moved).is_some() {
-                return Err(Error::Plan(
-                    "move produced overlapping clip key in simulation".to_string(),
-                ));
+            moved.start = new_start as u64;
+            moved.end = new_end as u64;
+            match sim_lookup(clips, moved.start, moved.end) {
+                Ok(_) => {
+                    return Err(Error::Plan(
+                        "move produced overlapping clip key in simulation".to_string(),
+                    ));
+                }
+                Err(insert_at) => clips.insert(insert_at, moved),
             }
         }
     }
@@ -1343,12 +1375,13 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         .collect();
 
     let mut track_results: BTreeMap<(u8, u32), TrackPieces> = BTreeMap::new();
-    let mut razor_ops_by_time: BTreeMap<u64, Vec<TrackRef>> = BTreeMap::new();
+    let mut razor_times_per_track: Vec<Vec<u64>> = Vec::with_capacity(track_list.len());
     for track in &track_list {
         let key = track_order(*track);
         let is_active = active.get(&key).copied().unwrap_or(false);
-        let track_clips = clips_by_track.get(&key).cloned().unwrap_or_default();
-        let result = plan_track(&track_clips, &ranges, is_active)?;
+        let track_clips = clips_by_track.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+        let result = plan_track(track_clips, &ranges, is_active)?;
+        let mut track_razor_times: Vec<u64> = Vec::new();
         if is_active {
             for range in &ranges {
                 for at in [range.start.0, range.end.0] {
@@ -1359,17 +1392,47 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
                         .iter()
                         .any(|clip| clip.start.0 < at && at < clip.end.0);
                     if needed {
-                        let entry = razor_ops_by_time.entry(at).or_default();
-                        if !entry.contains(track) {
-                            entry.push(*track);
-                        }
+                        track_razor_times.push(at);
                     }
                 }
             }
         }
+        razor_times_per_track.push(track_razor_times);
         track_results.insert(key, result);
     }
-    let razor_times: Vec<Tick> = razor_ops_by_time.keys().copied().map(Tick).collect();
+    let razor_total: usize = razor_times_per_track.iter().map(Vec::len).sum();
+    let mut razor_ops_by_time: Vec<(u64, TrackRef)> = Vec::with_capacity(razor_total);
+    let mut razor_cursors = vec![0usize; razor_times_per_track.len()];
+    loop {
+        let mut next_at: Option<u64> = None;
+        for (index, times) in razor_times_per_track.iter().enumerate() {
+            if let Some(&at) = times.get(razor_cursors[index]) {
+                next_at = Some(match next_at {
+                    Some(current) => current.min(at),
+                    None => at,
+                });
+            }
+        }
+        let Some(at) = next_at else {
+            break;
+        };
+        for (index, track) in track_list.iter().enumerate() {
+            let times = &razor_times_per_track[index];
+            if times.get(razor_cursors[index]) == Some(&at) {
+                razor_ops_by_time.push((at, *track));
+                razor_cursors[index] += 1;
+            }
+        }
+    }
+    let razor_times: Vec<Tick> = {
+        let mut times = Vec::new();
+        for (at, _) in &razor_ops_by_time {
+            if times.last().copied() != Some(*at) {
+                times.push(*at);
+            }
+        }
+        times.into_iter().map(Tick).collect()
+    };
 
     let range_index_for_point = |at: u64| -> Option<usize> {
         let index = ranges.partition_point(|range| range.end.0 < at);
@@ -1391,20 +1454,27 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
     // whose right boundary exists (left-to-right order inside the batch), so
     // deferred cleanup is not concentrated in the final eval.
     let mut razor_ops_by_range: Vec<Vec<CutOperation>> = vec![Vec::new(); ranges.len()];
-    for (at, tracks) in razor_ops_by_time.iter().rev() {
-        let index = range_index_for_point(*at).ok_or_else(|| {
+    let mut razor_end = razor_ops_by_time.len();
+    while razor_end > 0 {
+        let at = razor_ops_by_time[razor_end - 1].0;
+        let mut razor_start = razor_end - 1;
+        while razor_start > 0 && razor_ops_by_time[razor_start - 1].0 == at {
+            razor_start -= 1;
+        }
+        let index = range_index_for_point(at).ok_or_else(|| {
             Error::Plan(format!("razor tick {} is outside every removal range", at))
         })?;
-        for track in tracks {
+        for &(_, track) in &razor_ops_by_time[razor_start..razor_end] {
             razor_ops_by_range[index].push(CutOperation::Razor {
-                track: *track,
-                at: Tick(*at),
+                track,
+                at: Tick(at),
             });
         }
+        razor_end = razor_start;
     }
-    let mut removes: Vec<&ClipInfo> = track_results
-        .values()
-        .flat_map(|result| result.removed.iter())
+    let mut removes: Vec<ClipInfo> = track_results
+        .values_mut()
+        .flat_map(|result| std::mem::take(&mut result.removed))
         .collect();
     removes.sort_by(|left, right| {
         right
@@ -1415,9 +1485,9 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
             .then(right.end.0.cmp(&left.end.0))
     });
     let mut remove_ops_by_range: Vec<Vec<CutOperation>> = vec![Vec::new(); ranges.len()];
-    let mut removed_pieces = Vec::new();
+    let mut removed_pieces: Vec<ClipInfo> = Vec::with_capacity(removes.len());
     for piece in removes {
-        let index = range_index_for_piece(piece).ok_or_else(|| {
+        let index = range_index_for_piece(&piece).ok_or_else(|| {
             Error::Plan(format!(
                 "removed piece on {:?} [{}, {}) is outside every removal range",
                 piece.track, piece.start.0, piece.end.0
@@ -1428,7 +1498,7 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
             start: piece.start,
             end: piece.end,
         });
-        removed_pieces.push(piece.clone());
+        removed_pieces.push(piece);
     }
     type ChunkMove = (TrackRef, u64, u64, u64, i64);
     let mut moves_by_range: Vec<Vec<ChunkMove>> = vec![Vec::new(); ranges.len()];
@@ -1455,8 +1525,8 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         + move_count) as u32;
 
     let mut expected_clips: Vec<ClipInfo> = track_results
-        .values()
-        .flat_map(|result| result.kept.iter().cloned())
+        .values_mut()
+        .flat_map(|result| std::mem::take(&mut result.kept))
         .collect();
     sort_clips(&mut expected_clips);
 
@@ -1471,17 +1541,24 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
     }
     .max(1);
     let mut batches = Vec::new();
-    let mut simulation: SimState = BTreeMap::new();
-    for clip in &input.clips {
-        let map = simulation.entry(track_order(clip.track)).or_default();
-        if map
-            .insert((clip.start.0, clip.end.0), clip.clone())
-            .is_some()
-        {
-            return Err(Error::Plan(format!(
-                "two clips share the same span on {:?}",
-                clip.track
-            )));
+    let mut simulation = SimState::default();
+    for (origin, clip) in input.clips.iter().enumerate() {
+        let map = simulation.track_mut(track_order(clip.track));
+        let row = SimClip {
+            origin,
+            start: clip.start.0,
+            end: clip.end.0,
+            in_point: clip.in_point,
+            out_point: clip.out_point,
+        };
+        match sim_lookup(map, row.start, row.end) {
+            Ok(_) => {
+                return Err(Error::Plan(format!(
+                    "two clips share the same span on {:?}",
+                    clip.track
+                )));
+            }
+            Err(index) => map.insert(index, row),
         }
     }
     let mut range_start = 0usize;
@@ -1540,30 +1617,78 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         }
         range_start = range_end;
     }
-    let mut expected_from_simulation: Vec<ClipInfo> = simulation
-        .values()
-        .flat_map(|map| map.values().cloned())
+    let mut expected_from_simulation: Vec<(TrackRef, SimClip)> = simulation
+        .tracks
+        .iter()
+        .flat_map(|((kind, index), map)| {
+            let track = TrackRef {
+                kind: if *kind == 0 {
+                    TrackKind::Video
+                } else {
+                    TrackKind::Audio
+                },
+                index: *index,
+            };
+            map.iter().map(move |clip| (track, *clip))
+        })
         .collect();
-    sort_clips(&mut expected_from_simulation);
-    if expected_from_simulation != expected_clips {
-        let first = expected_clips
+    expected_from_simulation.sort_by(|(left_track, left), (right_track, right)| {
+        let left_origin = &input.clips[left.origin];
+        let right_origin = &input.clips[right.origin];
+        track_order(*left_track)
+            .cmp(&track_order(*right_track))
+            .then_with(|| left.start.cmp(&right.start))
+            .then_with(|| left.end.cmp(&right.end))
+            .then_with(|| left_origin.name.cmp(&right_origin.name))
+            .then_with(|| left.in_point.0.cmp(&right.in_point.0))
+            .then_with(|| left.out_point.0.cmp(&right.out_point.0))
+            .then_with(|| left_origin.speed.cmp(&right_origin.speed))
+            .then_with(|| left_origin.enabled.cmp(&right_origin.enabled))
+    });
+    let sim_clip_matches = |expected: &ClipInfo, track: TrackRef, sim: &SimClip| {
+        let origin = &input.clips[sim.origin];
+        expected.track == track
+            && expected.name == origin.name
+            && expected.start == Tick(sim.start)
+            && expected.end == Tick(sim.end)
+            && expected.in_point == sim.in_point
+            && expected.out_point == sim.out_point
+            && expected.speed == origin.speed
+            && expected.enabled == origin.enabled
+            && expected.project_item == origin.project_item
+    };
+    let first_mismatch = if expected_clips.len() != expected_from_simulation.len() {
+        Some(expected_clips.len().min(expected_from_simulation.len()))
+    } else {
+        expected_clips
             .iter()
             .zip(expected_from_simulation.iter())
-            .position(|(left, right)| left != right);
-        let detail = first
-            .map(|index| {
-                format!(
-                    " at {index}: expected {:?} got {:?}",
-                    expected_clips[index], expected_from_simulation[index]
-                )
-            })
-            .unwrap_or_else(|| {
-                format!(
-                    " (lengths {} vs {})",
-                    expected_clips.len(),
-                    expected_from_simulation.len()
-                )
-            });
+            .position(|(expected, (track, sim))| !sim_clip_matches(expected, *track, sim))
+    };
+    if let Some(index) = first_mismatch {
+        let detail = if let (Some(expected), Some((track, sim))) = (
+            expected_clips.get(index),
+            expected_from_simulation.get(index),
+        ) {
+            let origin = &input.clips[sim.origin];
+            format!(
+                " at {index}: expected {expected:?} got track {track:?} start {} end {} in {} out {} name {} speed {} enabled {} projectItem {:?}",
+                sim.start,
+                sim.end,
+                sim.in_point.0,
+                sim.out_point.0,
+                origin.name,
+                origin.speed,
+                origin.enabled,
+                origin.project_item
+            )
+        } else {
+            format!(
+                " (lengths {} vs {})",
+                expected_clips.len(),
+                expected_from_simulation.len()
+            )
+        };
         return Err(Error::Plan(format!(
             "planner simulation disagrees with the expected clip list{detail}"
         )));

@@ -359,6 +359,8 @@ export interface RunRecord {
   sequenceId?: string;
   backupId: string;
   backupSequenceId?: string;
+  sequenceBinPath?: string;
+  restoreBaseline?: unknown;
   at: string;
   savedMs?: number;
   restoreAvailable: boolean;
@@ -427,6 +429,9 @@ export interface RunReport {
   sequenceName: string;
   backupId?: string;
   backupSequenceName?: string;
+  backupSequenceId?: string;
+  sequenceBinPath?: string;
+  restoreBaseline?: unknown;
   restoreOffered: boolean;
   ranges: Array<{ start: string; end: string }>;
   savedMs: number;

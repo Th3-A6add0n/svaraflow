@@ -351,6 +351,25 @@ function svfBackupCreate(payload) {
     var started = new Date().getTime();
     var sourceId = String(seq.sequenceID);
     var sourceName = String(seq.name);
+    var sourceItem = null;
+    try {
+        sourceItem = seq.projectItem || null;
+    } catch (ignoredSourceItem) {}
+    var sourceNode = sourceItem ? String(sourceItem.nodeId || "") : "";
+    var sequenceBinPath = sourceItem ? svfRestoreSwapBinPathForItem(sourceItem) : "";
+    if (!sequenceBinPath && sourceNode) sequenceBinPath = svfRestoreSwapBinPath(sourceNode);
+    if (!sequenceBinPath) {
+        svfErr("sequence_bin_missing", "could not determine the working sequence bin path");
+    }
+    var root = app.project.rootItem;
+    var svaraMatches = svfChildBinsNamed(root, "SvaraFlow");
+    if (svaraMatches.length > 1) {
+        svfErr("backup_bin_duplicate", "multiple SvaraFlow bins exist");
+    }
+    var existingBackups = svaraMatches.length ? svfChildBinsNamed(svaraMatches[0], "Backups") : [];
+    if (existingBackups.length > 1) {
+        svfErr("backup_bin_duplicate", "multiple SvaraFlow/Backups bins exist");
+    }
     var stamp = new Date();
     var stampText =
         stamp.getFullYear() +
@@ -388,27 +407,54 @@ function svfBackupCreate(payload) {
     var moveStarted = new Date().getTime();
     var saveMs = 0;
     var moved = false;
+    var svara = null;
+    var backups = null;
+    var createdSvara = false;
+    var createdBackups = false;
     try {
         copy.name = backupName;
-        var root = app.project.rootItem;
-        var svara = null;
-        for (i = 0; i < root.children.numItems; i++) {
-            if (String(root.children[i].name) === "SvaraFlow") {
-                svara = root.children[i];
-                break;
-            }
+        svaraMatches = svfChildBinsNamed(root, "SvaraFlow");
+        if (svaraMatches.length > 1) {
+            svfErr("backup_bin_duplicate", "multiple SvaraFlow bins exist");
         }
-        if (!svara) svara = root.createBin("SvaraFlow");
-        var backups = null;
-        for (i = 0; i < svara.children.numItems; i++) {
-            if (String(svara.children[i].name) === "Backups") {
-                backups = svara.children[i];
-                break;
-            }
+        if (svaraMatches.length === 1) {
+            svara = svaraMatches[0];
+        } else {
+            svara = root.createBin("SvaraFlow");
+            createdSvara = true;
         }
-        if (!backups) backups = svara.createBin("Backups");
+        if (!svfIsBinItem(svara)) {
+            svfErr("backup_bin_create_failed", "SvaraFlow bin was not created");
+        }
+        var backupMatches = svfChildBinsNamed(svara, "Backups");
+        if (backupMatches.length > 1) {
+            svfErr("backup_bin_duplicate", "multiple SvaraFlow/Backups bins exist");
+        }
+        if (backupMatches.length === 1) {
+            backups = backupMatches[0];
+        } else {
+            backups = svara.createBin("Backups");
+            createdBackups = true;
+        }
+        if (!svfIsBinItem(backups)) {
+            svfErr("backup_bin_create_failed", "SvaraFlow/Backups bin was not created");
+        }
         moved = copy.projectItem.moveBin(backups);
         if (moved === false) svfErr("backup_move_failed", "backup sequence could not be moved into SvaraFlow/Backups");
+        var movedPath = svfRestoreSwapBinPathForItem(copy.projectItem);
+        if (movedPath) {
+            if (movedPath !== "SvaraFlow/Backups") {
+                svfErr("backup_move_failed", "backup sequence is not inside SvaraFlow/Backups after move");
+            }
+        } else {
+            var movedParent = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(copy.projectItem));
+            if (!movedParent || svfRestoreSwapBinKey(movedParent) !== svfRestoreSwapBinKey(backups)) {
+                svfErr("backup_move_failed", "backup sequence is not inside SvaraFlow/Backups after move");
+            }
+        }
+        if (svfChildBinsNamed(root, "SvaraFlow").length !== 1 || svfChildBinsNamed(svara, "Backups").length !== 1) {
+            svfErr("backup_bin_duplicate", "SvaraFlow/Backups hierarchy is not unique after backup create");
+        }
         app.project.openSequence(sourceId);
         var active = app.project.activeSequence;
         if (!active || String(active.sequenceID) !== sourceId) {
@@ -424,6 +470,7 @@ function svfBackupCreate(payload) {
             backupId: backupName,
             backupSequenceId: String(copy.sequenceID),
             sequenceName: sourceName,
+            sequenceBinPath: sequenceBinPath,
             cloneMs: cloneMs,
             moveMs: moveMs,
             saveMs: saveMs,
@@ -435,6 +482,16 @@ function svfBackupCreate(payload) {
                 copy.projectItem.deleteBin();
             }
         } catch (ignoredCleanup) {}
+        try {
+            if (createdBackups && backups && svfIsBinItem(backups) && backups.children.numItems === 0) {
+                backups.deleteBin();
+            }
+        } catch (ignoredBackupsCleanup) {}
+        try {
+            if (createdSvara && svara && svfIsBinItem(svara) && svara.children.numItems === 0) {
+                svara.deleteBin();
+            }
+        } catch (ignoredSvaraCleanup) {}
         throw backupError;
     }
 }
@@ -1473,16 +1530,38 @@ function svfRestoreSwapBool(target, name) {
     }
 }
 
+function svfRestoreSwapBinPathForItem(item) {
+    if (!item) return "";
+    var raw = "";
+    try {
+        raw = String(item.treePath || "");
+    } catch (ignoredTreePath) {}
+    if (!raw) return "";
+    var separator = raw.indexOf("\\") >= 0 ? "\\" : "/";
+    var parts = raw.split(separator);
+    var clean = [];
+    for (var i = 0; i < parts.length; i++) {
+        if (String(parts[i]) !== "") clean.push(String(parts[i]));
+    }
+    if (clean.length <= 1) return "";
+    var bins = [];
+    for (var j = 1; j < clean.length - 1; j++) bins.push(clean[j]);
+    return bins.length ? bins.join("/") : "root";
+}
+
 function svfRestoreSwapFindBinForItem(targetNodeId) {
     var target = String(targetNodeId || "");
     if (!target) return null;
     var root = app.project.rootItem;
-    var i;
-    try {
-        for (i = 0; i < root.children.numItems; i++) {
-            if (String(root.children[i].nodeId || "") === target) return root;
-        }
-    } catch (ignoredRootChildren) {}
+    function contains(children) {
+        try {
+            for (var i = 0; i < children.numItems; i++) {
+                if (String(children[i].nodeId || "") === target) return true;
+            }
+        } catch (ignored) {}
+        return false;
+    }
+    if (contains(root.children)) return root;
     function searchBin(bin) {
         var children = null;
         try {
@@ -1493,16 +1572,8 @@ function svfRestoreSwapFindBinForItem(targetNodeId) {
         if (!children) return null;
         for (var c = 0; c < children.numItems; c++) {
             var child = children[c];
-            var isBin = false;
-            try {
-                isBin = typeof child.isBin === "function" && child.isBin();
-            } catch (ignoredBin) {}
-            if (!isBin) continue;
-            try {
-                for (var k = 0; k < child.children.numItems; k++) {
-                    if (String(child.children[k].nodeId || "") === target) return child;
-                }
-            } catch (ignoredGrandchildren) {}
+            if (!svfIsBinItem(child)) continue;
+            if (contains(child.children)) return child;
             var nested = searchBin(child);
             if (nested) return nested;
         }
@@ -1534,11 +1605,7 @@ function svfRestoreSwapBinPath(targetNodeId) {
         if (!children) return "";
         for (var c = 0; c < children.numItems; c++) {
             var child = children[c];
-            var isBin = false;
-            try {
-                isBin = typeof child.isBin === "function" && child.isBin();
-            } catch (ignoredBin) {}
-            if (!isBin) continue;
+            if (!svfIsBinItem(child)) continue;
             var name = String(child.name || "");
             var next = prefix ? prefix + "/" + name : name;
             if (contains(child.children)) return next;
@@ -1548,6 +1615,21 @@ function svfRestoreSwapBinPath(targetNodeId) {
         return "";
     }
     return search(root, "");
+}
+
+function svfRestoreSwapFindBinByPath(pathValue) {
+    var path = String(pathValue || "");
+    if (!path) return null;
+    var root = app.project.rootItem;
+    if (path === "root") return root;
+    var parts = path.split("/");
+    var current = root;
+    for (var p = 0; p < parts.length; p++) {
+        var matches = svfChildBinsNamed(current, parts[p]);
+        if (matches.length !== 1) return null;
+        current = matches[0];
+    }
+    return current;
 }
 
 function svfRestoreSwapBinKey(bin) {
@@ -1698,7 +1780,7 @@ function svfRestoreSwapSnapshot(seq) {
         sequenceId: String(seq.sequenceID),
         name: String(seq.name),
         itemNodeId: itemNode,
-        binPath: svfRestoreSwapBinPath(itemNode),
+        binPath: svfRestoreSwapBinPathForItem(item),
         label: null,
         projectMetadata: null,
         editableColumns: "",
@@ -1958,9 +2040,13 @@ function svfRestoreSwapCompareIdentity(oldSnap, backupBaseline, backupSeq, detai
                 String(backupSnap.workAreaEnabled) + "/" + String(backupSnap.workAreaIn) + "/" + String(backupSnap.workAreaOut)
         );
     }
+    var binSame = oldSnap.binPath === backupSnap.binPath;
+    if (!binSame) {
+        details.push("bin path changed: " + String(oldSnap.binPath) + " vs " + String(backupSnap.binPath));
+    }
     return {
         compared: true,
-        binSame: oldSnap.binPath === backupSnap.binPath,
+        binSame: binSame,
         labelSame: oldSnap.label === backupSnap.label || (oldSnap.label === null && backupSnap.label === null),
         metadataSame: metadataSame,
         xmpSame: svfRestoreSwapSameText(oldSnap.xmpMetadata, backupSnap.xmpMetadata),
@@ -1992,19 +2078,60 @@ function svfRestoreSwapIdentityFailed(identity) {
     return rows.join(", ");
 }
 
-function svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, details) {
-    var moved = false;
-    if (!oldSeq || !backupSeq || !oldSeq.projectItem || !backupSeq.projectItem) return moved;
-    var oldBin = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(oldSeq.projectItem));
-    var backupBin = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(backupSeq.projectItem));
-    if (oldBin && svfRestoreSwapBinKey(oldBin) !== svfRestoreSwapBinKey(backupBin)) {
-        try {
-            moved = backupSeq.projectItem.moveBin(oldBin) !== false;
-        } catch (moveError) {
-            details.push("bin move: " + String(moveError.message || moveError));
+function svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, sequenceBinPath, details) {
+    if (!backupSeq || !backupSeq.projectItem) return false;
+    var recordedPath = String(sequenceBinPath || "");
+    var currentPath = svfRestoreSwapBinPathForItem(backupSeq.projectItem);
+    var oldPath = "";
+    if (oldSeq && oldSeq.projectItem) {
+        oldPath = svfRestoreSwapBinPathForItem(oldSeq.projectItem);
+    }
+    var targetPath = recordedPath || oldPath;
+    if (!targetPath && oldSeq && oldSeq.projectItem && backupSeq && backupSeq.projectItem) {
+        var oldBinFallback = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(oldSeq.projectItem));
+        if (oldBinFallback) {
+            try {
+                targetPath = oldBinFallback === app.project.rootItem ? "root" : String(oldBinFallback.name || "");
+            } catch (ignoredFallbackPath) {}
         }
     }
-    return moved;
+    if (!targetPath) {
+        details.push("bin target not found" + (recordedPath ? ": " + recordedPath : ""));
+        return false;
+    }
+    if (currentPath && currentPath === targetPath) return true;
+    var target = svfRestoreSwapFindBinByPath(targetPath);
+    if (!target && oldSeq && oldSeq.projectItem) {
+        target = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(oldSeq.projectItem));
+    }
+    if (!target) {
+        details.push("bin target not found: " + targetPath);
+        return false;
+    }
+    try {
+        if (backupSeq.projectItem.moveBin(target) === false) {
+            details.push("bin move returned false");
+            return false;
+        }
+    } catch (moveError) {
+        details.push("bin move: " + String(moveError.message || moveError));
+        return false;
+    }
+    var afterPath = svfRestoreSwapBinPathForItem(backupSeq.projectItem);
+    if (afterPath) {
+        if (afterPath !== targetPath) {
+            details.push("bin move verification failed: " + targetPath + " vs " + afterPath);
+            return false;
+        }
+    } else {
+        var backupNode = svfRestoreSwapItemNodeId(backupSeq.projectItem);
+        var afterBin = svfRestoreSwapFindBinForItem(backupNode);
+        if (svfRestoreSwapBinKey(target) !== svfRestoreSwapBinKey(afterBin)) {
+            details.push("bin move verification failed");
+            return false;
+        }
+    }
+    return true;
 }
 
 function svfRestoreSwapLocate(payload) {
@@ -2115,46 +2242,46 @@ function svfRestoreSwapCleanupBins() {
     var cleanup = { backupsDeleted: false, svaraDeleted: false, errors: [] };
     try {
         var root = app.project.rootItem;
-        var svara = null;
-        for (var r = 0; r < root.children.numItems; r++) {
-            if (String(root.children[r].name) === "SvaraFlow") {
-                svara = root.children[r];
-                break;
-            }
-        }
-        if (svara) {
-            var backups = null;
-            try {
-                for (var b = 0; b < svara.children.numItems; b++) {
-                    if (String(svara.children[b].name) === "Backups") {
-                        backups = svara.children[b];
-                        break;
-                    }
-                }
-            } catch (ignoredBackupsLookup) {}
-            if (backups) {
+        var svaraBins = svfChildBinsNamed(root, "SvaraFlow");
+        for (var s = 0; s < svaraBins.length; s++) {
+            var svara = svaraBins[s];
+            var backupBins = svfChildBinsNamed(svara, "Backups");
+            for (var b = 0; b < backupBins.length; b++) {
+                var backups = backupBins[b];
                 var backupsEmpty = false;
                 try {
                     backupsEmpty = backups.children.numItems === 0;
                 } catch (ignoredBackupsChildren) {}
-                if (backupsEmpty) {
-                    try {
-                        cleanup.backupsDeleted = backups.deleteBin() !== false;
-                    } catch (ignoredDeleteBackups) {
-                        cleanup.errors.push("backups: " + String(ignoredDeleteBackups.message || ignoredDeleteBackups));
+                if (!backupsEmpty) {
+                    cleanup.errors.push("Backups bin is not empty");
+                    continue;
+                }
+                try {
+                    if (backups.deleteBin() !== false) {
+                        cleanup.backupsDeleted = true;
+                    } else {
+                        cleanup.errors.push("Backups bin was not deleted");
                     }
+                } catch (ignoredDeleteBackups) {
+                    cleanup.errors.push("backups: " + String(ignoredDeleteBackups.message || ignoredDeleteBackups));
                 }
             }
             var svaraEmpty = false;
             try {
                 svaraEmpty = svara.children.numItems === 0;
             } catch (ignoredSvaraChildren) {}
-            if (svaraEmpty) {
-                try {
-                    cleanup.svaraDeleted = svara.deleteBin() !== false;
-                } catch (ignoredDeleteSvara) {
-                    cleanup.errors.push("svara: " + String(ignoredDeleteSvara.message || ignoredDeleteSvara));
+            if (!svaraEmpty) {
+                cleanup.errors.push("SvaraFlow bin is not empty");
+                continue;
+            }
+            try {
+                if (svara.deleteBin() !== false) {
+                    cleanup.svaraDeleted = true;
+                } else {
+                    cleanup.errors.push("SvaraFlow bin was not deleted");
                 }
+            } catch (ignoredDeleteSvara) {
+                cleanup.errors.push("svara: " + String(ignoredDeleteSvara.message || ignoredDeleteSvara));
             }
         }
     } catch (cleanupError) {
@@ -2166,6 +2293,7 @@ function svfRestoreSwapCleanupBins() {
 function svfRestoreSwap(payload) {
     var started = new Date().getTime();
     var phase = String(payload.phase || "");
+    var sequenceBinPath = payload.sequenceBinPath ? String(payload.sequenceBinPath) : "";
     var timings = {
         findMs: 0,
         renameMs: 0,
@@ -2229,15 +2357,18 @@ function svfRestoreSwap(payload) {
         }
         if (oldSeq && backupSeq) {
             var moveStarted = new Date().getTime();
-            movedToBin = svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, prepDetails);
+            movedToBin = svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, sequenceBinPath, prepDetails);
             timings.moveMs = new Date().getTime() - moveStarted;
+            if (!movedToBin) {
+                svfErr(
+                    "restore_bin_move_failed",
+                    "could not move the backup into the working bin: " +
+                        (prepDetails.join("; ") || "target bin missing")
+                );
+            }
         }
     } else if (phase === "rename") {
         if (!backupSeq) svfErr("backup_missing", "backup sequence is missing");
-        var previousBackupBin = null;
-        try {
-            previousBackupBin = svfRestoreSwapFindBinForItem(svfRestoreSwapItemNodeId(backupSeq.projectItem));
-        } catch (ignoredPrevBin) {}
         var oldWasName = oldSeq ? String(oldSeq.name) : "";
         var oldItemWasName = oldSeq && oldSeq.projectItem ? String(oldSeq.projectItem.name) : "";
         var backupWasName = String(backupSeq.name);
@@ -2251,7 +2382,7 @@ function svfRestoreSwap(payload) {
             oldPlayerSeconds = oldSnap.playerSeconds;
             timings.metadataMs = new Date().getTime() - metadataStarted;
             var moveStart = new Date().getTime();
-            movedToBin = svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, renameDetails);
+            movedToBin = svfRestoreSwapMoveToOldBin(oldSeq, backupSeq, sequenceBinPath, renameDetails);
             timings.moveMs = timings.moveMs + (new Date().getTime() - moveStart);
         }
         var renameStarted = new Date().getTime();
@@ -2283,9 +2414,6 @@ function svfRestoreSwap(payload) {
         if (oldSeq && oldSnap) {
             var activateStarted = new Date().getTime();
             try {
-                app.project.openSequence(backupSeq.sequenceID);
-            } catch (ignoredOpenForCheck) {}
-            try {
                 if (oldSnap.playerSeconds !== null) {
                     svfRestoreSwapSetPlayer(backupSeq, oldSnap.playerSeconds);
                 }
@@ -2305,7 +2433,6 @@ function svfRestoreSwap(payload) {
                     if (oldSeq.projectItem && oldItemWasName) oldSeq.projectItem.name = oldItemWasName;
                     backupSeq.name = backupWasName;
                     if (backupSeq.projectItem && backupItemWasName) backupSeq.projectItem.name = backupItemWasName;
-                    if (previousBackupBin && backupSeq.projectItem) backupSeq.projectItem.moveBin(previousBackupBin);
                     app.project.openSequence(oldSeq.sequenceID);
                 } catch (ignoredRollback) {}
                 svfErr(
@@ -2316,6 +2443,9 @@ function svfRestoreSwap(payload) {
                 );
             }
             movedToBin = movedToBin || String(svfRestoreSwapBinPath(svfRestoreSwapItemNodeId(backupSeq.projectItem))) === String(svfRestoreSwapBinPath(svfRestoreSwapItemNodeId(oldSeq.projectItem)));
+            if (!movedToBin) {
+                svfErr("restore_bin_move_failed", "backup sequence was not moved to the working bin");
+            }
         }
     } else if (phase === "repoint") {
         if (!backupSeq) svfErr("backup_missing", "backup sequence is missing");

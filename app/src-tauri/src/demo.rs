@@ -36,6 +36,12 @@ pub struct RunRecord {
     /// Host sequence id of the backup clone (the restored sequence id after route B).
     #[serde(default)]
     pub backup_sequence_id: String,
+    /// Full bin path of the working sequence recorded before the cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_bin_path: Option<String>,
+    /// Pre-cut timeline baseline captured for route B restore verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_baseline: Option<core_host::RestoreBaseline>,
     /// Backup sequence name in the host bin.
     #[serde(default)]
     pub backup_name: String,
@@ -198,6 +204,7 @@ impl DemoHost {
             backup_id: id.clone(),
             backup_sequence_id: Some(format!("{id}-sequence")),
             sequence_name: self.sequence().name,
+            sequence_bin_path: Some("root".to_string()),
             clone_ms: None,
             move_ms: None,
             save_ms: None,
@@ -218,6 +225,8 @@ impl DemoHost {
             sequence_id: self.sequence().id,
             backup_id: backup_id.to_string(),
             backup_sequence_id: format!("{backup_id}-sequence"),
+            sequence_bin_path: Some("root".to_string()),
+            restore_baseline: None,
             backup_name: backup_id.to_string(),
             at: iso8601_now(),
             saved_ms: Some(
@@ -251,6 +260,8 @@ impl DemoHost {
             sequence_id: self.sequence().id,
             backup_id: backup_id.clone(),
             backup_sequence_id: format!("{backup_id}-sequence"),
+            sequence_bin_path: Some("root".to_string()),
+            restore_baseline: None,
             backup_name: backup_id,
             at: iso8601_now(),
             saved_ms: None,

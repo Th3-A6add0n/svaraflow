@@ -46,6 +46,8 @@ fn pending_journal_blocks_only_its_own_sequence() {
         sequence_id: "seq-1".to_string(),
         backup_id: "backup-1".to_string(),
         backup_sequence_id: "backup-seq-1".to_string(),
+        sequence_bin_path: Some("root".to_string()),
+        restore_baseline: None,
         backup_name: "backup-1".to_string(),
         at: "2026-12-20T00:00:00Z".to_string(),
         saved_ms: None,
