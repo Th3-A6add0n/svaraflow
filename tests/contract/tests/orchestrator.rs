@@ -1725,11 +1725,7 @@ async fn restore_with_wrong_cut_time_baseline_fails_verification() {
         .await
         .expect("run");
     let mut baseline = run.restore_baseline.clone().expect("cut-time baseline");
-    baseline
-        .clips
-        .first_mut()
-        .expect("baseline clip")
-        .name = "wrong clip".to_string();
+    baseline.clips.first_mut().expect("baseline clip").name = "wrong clip".to_string();
     let reads_before_restore = host.state.lock().unwrap().clips_read_calls.len();
     let restore = execute_restore(
         &host,

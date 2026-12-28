@@ -797,10 +797,7 @@ fn restore_request_carries_bin_path_and_cut_time_baseline() {
     let value = serde_json::to_value(&request).expect("restore request json");
     assert_eq!(value["sequenceBinPath"], "Outer/Inner");
     assert_eq!(value["restoreBaseline"]["clips"][0]["name"], "take.mov");
-    assert_eq!(
-        value["restoreBaseline"]["markers"][0]["name"],
-        "start"
-    );
+    assert_eq!(value["restoreBaseline"]["markers"][0]["name"], "start");
     assert_eq!(
         value["restoreBaseline"]["transitions"][0]["name"],
         "Cross Dissolve"
