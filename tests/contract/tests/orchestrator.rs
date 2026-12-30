@@ -585,10 +585,7 @@ impl HostAdapter for FakeHost {
             state.run_muted_original = Some(state.actual_muted.clone());
             let all_tracks: Vec<TrackRef> =
                 state.actual_muted.iter().map(|row| row.track).collect();
-            let disable_tracks = request
-                .disable_output_tracks
-                .clone()
-                .unwrap_or(all_tracks);
+            let disable_tracks = request.disable_output_tracks.clone().unwrap_or(all_tracks);
             for row in &mut state.actual_muted {
                 if disable_tracks.contains(&row.track) {
                     row.muted = true;
@@ -1450,7 +1447,11 @@ async fn explicit_disable_output_tracks_only_mutes_requested_tracks() {
         .first()
         .expect("sample during cut");
     for row in during {
-        let expected_muted = if row.track == (TrackRef { kind: TrackKind::Audio, index: 0 }) {
+        let expected_muted = if row.track
+            == (TrackRef {
+                kind: TrackKind::Audio,
+                index: 0,
+            }) {
             true
         } else {
             original

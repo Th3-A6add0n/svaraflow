@@ -1117,7 +1117,10 @@ fn extract_cut_batch_distinguishes_absent_empty_and_explicit_disable_output_trac
     });
     let absent: CutBatchRequest = serde_json::from_value(base.clone()).expect("absent");
     assert!(absent.disable_output_tracks.is_none());
-    assert!(serde_json::to_value(&absent).unwrap().get("disableOutputTracks").is_none());
+    assert!(serde_json::to_value(&absent)
+        .unwrap()
+        .get("disableOutputTracks")
+        .is_none());
 
     let mut empty_value = base.clone();
     empty_value["disableOutputTracks"] = serde_json::json!([]);
