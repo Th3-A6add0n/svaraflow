@@ -851,13 +851,21 @@ function svfCutBatch(payload) {
         updateTempLocks(seq.audioTracks, "audio");
         if (extractMode) {
             if (typeof qeSeq.extract !== "function") svfErr("qe_extract_missing", "QE sequence extract is unavailable");
+            var tcMode = svfExtractTimecodeMode(seq, tpf);
             for (var er = 0; er < extractRanges.length; er++) {
                 var range = extractRanges[er] || {};
                 var rangeStart = String(range.start === undefined || range.start === null ? "" : range.start);
                 var rangeEnd = String(range.end === undefined || range.end === null ? "" : range.end);
                 if (!rangeStart || !rangeEnd) svfErr("extract_range_invalid", "extract range is missing start or end ticks");
-                seq.setInPoint(rangeStart);
-                seq.setOutPoint(rangeEnd);
+                var startTc = svfExtractRangeTimecode(rangeStart, tcMode);
+                var endTc = svfExtractRangeTimecode(rangeEnd, tcMode);
+                if (startTc !== null && endTc !== null && typeof qeSeq.setInPoint === "function" && typeof qeSeq.setOutPoint === "function") {
+                    qeSeq.setInPoint(startTc);
+                    qeSeq.setOutPoint(endTc);
+                } else {
+                    seq.setInPoint(rangeStart);
+                    seq.setOutPoint(rangeEnd);
+                }
                 var extracted = qeSeq.extract();
                 if (extracted === false) {
                     svfErr("extract_failed", "QE extract returned false for [" + rangeStart + ", " + rangeEnd + ")");

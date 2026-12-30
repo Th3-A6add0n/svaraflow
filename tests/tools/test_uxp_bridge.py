@@ -286,6 +286,13 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn("originalOutPoint", ops)
         self.assertIn("sequence.setInPoint(Number(state.inPoint));", ops)
         self.assertIn("sequence.setOutPoint(Number(state.outPoint));", ops)
+        self.assertIn("function svfDropFrameTimecode(frames, nominalFps)", core)
+        self.assertIn("function svfExtractTimecodeMode(sequence, ticksPerFrame)", core)
+        self.assertIn("function svfExtractRangeTimecode(ms, mode)", core)
+        self.assertIn("format === 102 || format === 106", core)
+        self.assertIn("var tcMode = svfExtractTimecodeMode(seq, tpf);", ops)
+        self.assertIn("qeSeq.setInPoint(startTc);", ops)
+        self.assertIn("qeSeq.setOutPoint(endTc);", ops)
 
 
 if __name__ == "__main__":

@@ -161,6 +161,51 @@ function svfTimecodeFromFrames(frames, nominalFps) {
     return svfPad(hh) + ":" + svfPad(mm) + ":" + svfPad(ss) + ":" + svfPad(ff);
 }
 
+function svfDropFrameTimecode(frames, nominalFps) {
+    var fps = Math.max(1, Math.round(nominalFps));
+    var total = Math.max(0, Math.round(frames));
+    var drop = Math.max(1, Math.round(fps / 15));
+    var framesPerMinute = fps * 60 - drop;
+    var framesPerTenMinutes = fps * 600 - drop * 9;
+    var tenMinuteBlocks = Math.floor(total / framesPerTenMinutes);
+    var remainder = total % framesPerTenMinutes;
+    var adjusted = total + drop * 9 * tenMinuteBlocks;
+    if (remainder >= drop) {
+        adjusted += drop * Math.floor((remainder - drop) / framesPerMinute);
+    }
+    return svfTimecodeFromFrames(adjusted, fps);
+}
+
+// QE extract at NTSC 29.97/59.94 sequences needs a display timecode string
+// rather than DOM tick strings: on 26.5.2 tick in/out points can leave a
+// one-frame gap after extract at those rates. Drop-frame timecode is chosen
+// from the sequence display format (102 = 29.97 DF, 106 = 59.94 DF).
+function svfExtractTimecodeMode(sequence, ticksPerFrame) {
+    var tpf = Number(ticksPerFrame);
+    var fps = SVF_TPS / tpf;
+    var nominal = Math.max(1, Math.round(fps));
+    var ntscFractional = (nominal === 30 || nominal === 60) && Math.abs(fps - nominal) > 0.005;
+    var drop = false;
+    if (ntscFractional) {
+        try {
+            var settings = sequence.getSettings();
+            var format = Number(settings.videoDisplayFormat);
+            drop = format === 102 || format === 106;
+        } catch (ignoredFormat) {}
+    }
+    return { useTimecode: ntscFractional, nominal: nominal, drop: drop, tpf: tpf };
+}
+
+function svfExtractRangeTimecode(ms, mode) {
+    if (!mode.useTimecode) return null;
+    var ticks = Number(ms);
+    var frames = Math.round(ticks / mode.tpf);
+    if (Math.abs(frames * mode.tpf - ticks) > 1) return null;
+    return mode.drop
+        ? svfDropFrameTimecode(frames, mode.nominal)
+        : svfTimecodeFromFrames(frames, mode.nominal);
+}
+
 function svfTimecodeFromTicks(ticks, ticksPerFrame) {
     var tpf = Number(ticksPerFrame);
     var frames = Number(ticks) / tpf;
