@@ -86,6 +86,7 @@ struct FakeState {
     output_restore_calls: Vec<OutputsRestoreRequest>,
     run_muted_original: Option<Vec<TrackMuteState>>,
     muted_samples_during_cut: Vec<bool>,
+    mute_state_samples_during_cut: Vec<Vec<TrackMuteState>>,
     restore_prepare_requests: Vec<RestorePrepareRequest>,
     restore_swap_phases: Vec<RestoreSwapRequest>,
     clips_read_calls: Vec<ClipsReadRequest>,
@@ -241,6 +242,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             output_restore_calls: Vec::new(),
             run_muted_original: None,
             muted_samples_during_cut: Vec::new(),
+            mute_state_samples_during_cut: Vec::new(),
             restore_prepare_requests: Vec::new(),
             restore_swap_phases: Vec::new(),
             clips_read_calls: Vec::new(),
@@ -581,11 +583,21 @@ impl HostAdapter for FakeHost {
                 });
             }
             state.run_muted_original = Some(state.actual_muted.clone());
+            let all_tracks: Vec<TrackRef> =
+                state.actual_muted.iter().map(|row| row.track).collect();
+            let disable_tracks = request
+                .disable_output_tracks
+                .clone()
+                .unwrap_or(all_tracks);
             for row in &mut state.actual_muted {
-                row.muted = true;
+                if disable_tracks.contains(&row.track) {
+                    row.muted = true;
+                }
             }
             let all_muted = state.actual_muted.iter().all(|row| row.muted);
             state.muted_samples_during_cut.push(all_muted);
+            let mute_snapshot = state.actual_muted.clone();
+            state.mute_state_samples_during_cut.push(mute_snapshot);
         }
         let mut counts = BatchCounts::default();
         if is_extract {
@@ -601,6 +613,8 @@ impl HostAdapter for FakeHost {
             }
             let all_muted = state.actual_muted.iter().all(|row| row.muted);
             state.muted_samples_during_cut.push(all_muted);
+            let mute_snapshot = state.actual_muted.clone();
+            state.mute_state_samples_during_cut.push(mute_snapshot);
         } else {
             for operation in &request.operations {
                 match operation {
@@ -1191,6 +1205,7 @@ fn request(work_dir: &std::path::Path) -> RunRequest {
         batch_range_limit: 2,
         work_dir: work_dir.to_path_buf(),
         vad_model_path: None,
+        disable_output_tracks: None,
     }
 }
 
@@ -1353,11 +1368,20 @@ async fn completed_run_does_all_phases_and_verifies() {
         .iter()
         .all(|call| call.operations.is_empty() && !call.extract_ranges.is_empty()));
     assert_eq!(state.cut_calls[0].track_outputs, original_muted);
+    assert_eq!(
+        state.cut_calls[0].disable_output_tracks,
+        Some(
+            original_muted
+                .iter()
+                .map(|row| row.track)
+                .collect::<Vec<_>>()
+        )
+    );
     assert!(state
         .cut_calls
         .iter()
         .skip(1)
-        .all(|call| call.track_outputs.is_empty()));
+        .all(|call| call.track_outputs.is_empty() && call.disable_output_tracks.is_none()));
     assert!(
         !state.muted_samples_during_cut.is_empty()
             && state.muted_samples_during_cut.iter().all(|muted| *muted),
@@ -1394,6 +1418,52 @@ async fn muted_tracks_survive_cut_and_are_restored_exactly() {
     assert!(state.muted_samples_during_cut.iter().all(|muted| *muted));
     assert!(mute_states_match(&original, &state.actual_muted));
     assert_eq!(state.actual_muted.iter().filter(|row| row.muted).count(), 2);
+    let restored = state.output_restore_calls.last().expect("outputs restored");
+    assert!(mute_states_match(&original, &restored.tracks));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_disable_output_tracks_only_mutes_requested_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.sequence.tracks[1].muted = true;
+    let original = host.sequence.mute_states();
+    host.state.lock().unwrap().actual_muted = original.clone();
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let mut run_request = request(dir.path());
+    let requested = vec![TrackRef {
+        kind: TrackKind::Audio,
+        index: 0,
+    }];
+    run_request.disable_output_tracks = Some(requested.clone());
+    let report = execute_silence_run(&host, &run_request, &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.cut_calls[0].disable_output_tracks, Some(requested));
+    let during = state
+        .mute_state_samples_during_cut
+        .first()
+        .expect("sample during cut");
+    for row in during {
+        let expected_muted = if row.track == (TrackRef { kind: TrackKind::Audio, index: 0 }) {
+            true
+        } else {
+            original
+                .iter()
+                .find(|item| item.track == row.track)
+                .map(|item| item.muted)
+                .unwrap_or(false)
+        };
+        assert_eq!(row.muted, expected_muted, "track {:?}", row.track);
+    }
+    assert_eq!(during.iter().filter(|row| row.muted).count(), 2);
+    assert!(mute_states_match(&original, &state.actual_muted));
+    assert_eq!(state.actual_muted.iter().filter(|row| row.muted).count(), 1);
     let restored = state.output_restore_calls.last().expect("outputs restored");
     assert!(mute_states_match(&original, &restored.tracks));
 }

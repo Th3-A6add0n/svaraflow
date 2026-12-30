@@ -808,6 +808,7 @@ pub async fn silence_run(
         batch_range_limit: request.batch_range_limit,
         work_dir: state.run_work_dir.clone(),
         vad_model_path,
+        disable_output_tracks: None,
     };
     let outcome = core_host::execute_silence_run(&host, &run_request, &runtime).await;
     if let Ok(mut jobs) = state.run_jobs.lock() {

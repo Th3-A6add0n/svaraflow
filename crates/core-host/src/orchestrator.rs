@@ -61,6 +61,11 @@ pub struct RunRequest {
     /// this; legacy callers without it keep the energy-only analyzer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vad_model_path: Option<PathBuf>,
+    /// Explicit set of track outputs to disable while the cut runs. `None`
+    /// uses the product default (every track with an original output state);
+    /// `Some([])` disables none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_output_tracks: Option<Vec<TrackRef>>,
 }
 
 /// Cancellation flag checked between batches.
@@ -562,6 +567,10 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let sequence = host.sequence_get().await?;
     let original_locks: Vec<TrackLockState> = sequence.lock_states();
     let original_muted: Vec<TrackMuteState> = sequence.mute_states();
+    let output_disable_tracks: Vec<TrackRef> = request
+        .disable_output_tracks
+        .clone()
+        .unwrap_or_else(|| original_muted.iter().map(|row| row.track).collect());
     runtime.callbacks.on_sequence(&sequence).await;
     report.sequence_id = sequence.id.clone();
     report.sequence_name = sequence.name.clone();
@@ -1113,6 +1122,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                     original_muted.clone()
                 } else {
                     Vec::new()
+                },
+                disable_output_tracks: if batch.index == 0 {
+                    Some(output_disable_tracks.clone())
+                } else {
+                    None
                 },
                 expected_before: batch.expected_before.clone(),
                 transition_remove: if is_last_batch && inline_transition_plan {

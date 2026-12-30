@@ -557,6 +557,38 @@ function svfReadTrackMuteStates(sequence) {
     return rows;
 }
 
+function svfResolveDisableOutputTracks(sequence, payload) {
+    var allRows = svfReadTrackMuteStates(sequence);
+    var chosen = [];
+    if (payload.disableOutputTracks === undefined || payload.disableOutputTracks === null) {
+        for (var legacy = 0; legacy < allRows.length; legacy++) {
+            chosen.push({ kind: String(allRows[legacy].track.kind), index: Number(allRows[legacy].track.index) });
+        }
+        return chosen;
+    }
+    if (Object.prototype.toString.call(payload.disableOutputTracks) !== "[object Array]") {
+        svfErr("disable_output_tracks_invalid", "disableOutputTracks must be an array of track references");
+    }
+    if (payload.disableOutputTracks.length > 256) {
+        svfErr("too_many_tracks", "too many disabled track outputs were supplied");
+    }
+    var seen = {};
+    for (var i = 0; i < payload.disableOutputTracks.length; i++) {
+        var row = payload.disableOutputTracks[i] || {};
+        var ref = row.track ? row.track : row;
+        var kind = String(ref.kind || "");
+        var index = Number(ref.index);
+        if (kind !== "video" && kind !== "audio") svfErr("track_kind_invalid", "invalid track kind " + kind);
+        if (!(index >= 0) || Math.floor(index) !== index) svfErr("track_index_invalid", "invalid track index " + ref.index);
+        svfTrackByRef(sequence, kind, index);
+        var key = kind + ":" + String(index);
+        if (seen[key]) svfErr("duplicate_track", "duplicate track reference " + key);
+        seen[key] = true;
+        chosen.push({ kind: kind, index: Number(index) });
+    }
+    return chosen;
+}
+
 function svfRestoreRunOutputs(sequence, state) {
     var failed = [];
     if (!state || !state.tracks) return failed;
@@ -688,33 +720,53 @@ function svfCutBatch(payload) {
                     }
                 }
             } catch (ignoredOriginalPlayer) {}
+            var disableTracks = svfResolveDisableOutputTracks(seq, payload);
             SVF_RUN_OUTPUTS = {
                 seqId: outputSeqId,
                 tracks: currentOutputs,
+                disableTracks: disableTracks,
                 inPoint: originalInPoint,
                 outPoint: originalOutPoint,
                 playerSeconds: originalPlayerSeconds
             };
-            var outKinds = ["video", "audio"];
-            for (var ok = 0; ok < outKinds.length; ok++) {
-                var outTracks = outKinds[ok] === "video" ? seq.videoTracks : seq.audioTracks;
-                for (var ot = 0; ot < outTracks.numTracks; ot++) {
-                    if (svfIsMuted(outTracks[ot])) continue;
-                    try {
-                        svfSetMute(outTracks[ot], true);
-                    } catch (disableError) {
-                        svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
-                        SVF_RUN_OUTPUTS = null;
-                        svfErr("track_output_disable_failed", "could not disable " + outKinds[ok] + " " + ot + ": " + String(disableError.message || disableError));
-                    }
+            var disableLookup = {};
+            for (var dt = 0; dt < disableTracks.length; dt++) {
+                disableLookup[String(disableTracks[dt].kind) + ":" + String(disableTracks[dt].index)] = true;
+            }
+            for (var dk = 0; dk < disableTracks.length; dk++) {
+                var disableRef = disableTracks[dk];
+                var disableTrack = svfTrackByRef(seq, disableRef.kind, disableRef.index);
+                if (svfIsMuted(disableTrack)) continue;
+                try {
+                    svfSetMute(disableTrack, true);
+                } catch (disableError) {
+                    svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
+                    SVF_RUN_OUTPUTS = null;
+                    svfErr("track_output_disable_failed", "could not disable " + disableRef.kind + " " + disableRef.index + ": " + String(disableError.message || disableError));
                 }
             }
             var disabledRows = svfReadTrackMuteStates(seq);
             for (var dr = 0; dr < disabledRows.length; dr++) {
-                if (!disabledRows[dr].muted) {
-                    svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
-                    SVF_RUN_OUTPUTS = null;
-                    svfErr("track_output_disable_failed", "track output stayed enabled on " + String(disabledRows[dr].track.kind) + " " + String(disabledRows[dr].track.index));
+                var rowKey = String(disabledRows[dr].track.kind) + ":" + String(disabledRows[dr].track.index);
+                if (disableLookup[rowKey]) {
+                    if (!disabledRows[dr].muted) {
+                        svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
+                        SVF_RUN_OUTPUTS = null;
+                        svfErr("track_output_disable_failed", "track output stayed enabled on " + String(disabledRows[dr].track.kind) + " " + String(disabledRows[dr].track.index));
+                    }
+                } else {
+                    var originalMatched = false;
+                    for (var co2 = 0; co2 < currentOutputs.length; co2++) {
+                        if (String(currentOutputs[co2].track.kind) === String(disabledRows[dr].track.kind) && Number(currentOutputs[co2].track.index) === Number(disabledRows[dr].track.index)) {
+                            originalMatched = currentOutputs[co2].muted === disabledRows[dr].muted;
+                            break;
+                        }
+                    }
+                    if (!originalMatched) {
+                        svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
+                        SVF_RUN_OUTPUTS = null;
+                        svfErr("track_output_disable_failed", "unrequested track output changed on " + String(disabledRows[dr].track.kind) + " " + String(disabledRows[dr].track.index));
+                    }
                 }
             }
         } else if (!SVF_RUN_OUTPUTS || SVF_RUN_OUTPUTS.seqId !== outputSeqId) {

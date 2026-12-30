@@ -935,6 +935,11 @@ pub struct CutBatchRequest {
     /// before any output is disabled).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub track_outputs: Vec<TrackMuteState>,
+    /// Track outputs to disable on the first extract batch. `None` keeps the
+    /// legacy bridge behavior (disable every enabled track); `Some([])`
+    /// disables none. Ignored after the first batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_output_tracks: Option<Vec<TrackRef>>,
     /// Clip state the host checks before applying the operations.
     pub expected_before: Vec<TrackExpectation>,
     /// Transitions to remove before the final save (applied in the same host

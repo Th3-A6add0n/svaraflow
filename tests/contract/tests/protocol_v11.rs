@@ -414,6 +414,7 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
         }],
         extract_ranges: Vec::new(),
         track_outputs: Vec::new(),
+        disable_output_tracks: None,
         transition_remove: Vec::new(),
         transition_add: Vec::new(),
         last_batch: false,
@@ -1056,6 +1057,10 @@ fn extract_cut_batch_wire_round_trips_ranges_and_track_outputs() {
                 muted: false,
             },
         ],
+        disable_output_tracks: Some(vec![TrackRef {
+            kind: TrackKind::Audio,
+            index: 1,
+        }]),
         expected_before: vec![TrackExpectation {
             track: TrackRef {
                 kind: TrackKind::Video,
@@ -1075,6 +1080,8 @@ fn extract_cut_batch_wire_round_trips_ranges_and_track_outputs() {
     assert_eq!(value["extractRanges"][1]["end"], "800");
     assert_eq!(value["trackOutputs"][0]["muted"], true);
     assert_eq!(value["trackOutputs"][1]["track"]["kind"], "audio");
+    assert_eq!(value["disableOutputTracks"][0]["kind"], "audio");
+    assert_eq!(value["disableOutputTracks"][0]["index"], 1);
     let decoded: CutBatchRequest = serde_json::from_value(value).expect("decode");
     assert_eq!(decoded, request);
     // Legacy requests without the extract fields still decode.
@@ -1091,6 +1098,55 @@ fn extract_cut_batch_wire_round_trips_ranges_and_track_outputs() {
     .expect("legacy cut batch");
     assert!(legacy.extract_ranges.is_empty());
     assert!(legacy.track_outputs.is_empty());
+    assert!(legacy.disable_output_tracks.is_none());
+}
+
+#[test]
+fn extract_cut_batch_distinguishes_absent_empty_and_explicit_disable_output_tracks() {
+    let base = serde_json::json!({
+        "requestId": "extract-2",
+        "batchIndex": 0,
+        "batchCount": 1,
+        "sequenceId": "seq-1",
+        "sequenceName": "Episode",
+        "operations": [],
+        "extractRanges": [],
+        "trackOutputs": [],
+        "expectedBefore": [],
+        "lastBatch": true
+    });
+    let absent: CutBatchRequest = serde_json::from_value(base.clone()).expect("absent");
+    assert!(absent.disable_output_tracks.is_none());
+    assert!(serde_json::to_value(&absent).unwrap().get("disableOutputTracks").is_none());
+
+    let mut empty_value = base.clone();
+    empty_value["disableOutputTracks"] = serde_json::json!([]);
+    let empty: CutBatchRequest = serde_json::from_value(empty_value).expect("empty");
+    assert_eq!(empty.disable_output_tracks, Some(Vec::new()));
+    assert_eq!(
+        serde_json::to_value(&empty).unwrap()["disableOutputTracks"],
+        serde_json::json!([])
+    );
+
+    let mut explicit_value = base;
+    explicit_value["disableOutputTracks"] = serde_json::json!([
+        {"kind": "video", "index": 0},
+        {"kind": "audio", "index": 2}
+    ]);
+    let explicit: CutBatchRequest = serde_json::from_value(explicit_value).expect("explicit");
+    assert_eq!(
+        explicit.disable_output_tracks,
+        Some(vec![
+            TrackRef {
+                kind: TrackKind::Video,
+                index: 0
+            },
+            TrackRef {
+                kind: TrackKind::Audio,
+                index: 2
+            }
+        ])
+    );
 }
 
 #[test]
