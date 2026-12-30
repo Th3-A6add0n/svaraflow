@@ -600,6 +600,13 @@ function svfRestoreRunOutputs(sequence, state) {
             failed.push("outPoint");
         }
     }
+    if (state.playerSeconds !== null && typeof state.playerSeconds === "number" && !isNaN(state.playerSeconds)) {
+        try {
+            svfRestoreSwapSetPlayer(sequence, Number(state.playerSeconds));
+        } catch (ignoredPlayer) {
+            failed.push("player");
+        }
+    }
     state.tracks = [];
     return failed;
 }
@@ -672,11 +679,21 @@ function svfCutBatch(payload) {
                     if (isNaN(originalOutPoint)) originalOutPoint = null;
                 }
             } catch (ignoredOriginalOut) {}
+            var originalPlayerSeconds = null;
+            try {
+                if (typeof seq.getPlayerPosition === "function") {
+                    var originalPlayer = seq.getPlayerPosition();
+                    if (originalPlayer && typeof originalPlayer.seconds === "number" && !isNaN(originalPlayer.seconds)) {
+                        originalPlayerSeconds = Number(originalPlayer.seconds);
+                    }
+                }
+            } catch (ignoredOriginalPlayer) {}
             SVF_RUN_OUTPUTS = {
                 seqId: outputSeqId,
                 tracks: currentOutputs,
                 inPoint: originalInPoint,
-                outPoint: originalOutPoint
+                outPoint: originalOutPoint,
+                playerSeconds: originalPlayerSeconds
             };
             var outKinds = ["video", "audio"];
             for (var ok = 0; ok < outKinds.length; ok++) {

@@ -286,6 +286,8 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn("originalOutPoint", ops)
         self.assertIn("sequence.setInPoint(Number(state.inPoint));", ops)
         self.assertIn("sequence.setOutPoint(Number(state.outPoint));", ops)
+        self.assertIn("var originalPlayerSeconds = null;", ops)
+        self.assertIn("svfRestoreSwapSetPlayer(sequence, Number(state.playerSeconds));", ops)
         self.assertIn("function svfDropFrameTimecode(frames, nominalFps)", core)
         self.assertIn("function svfExtractTimecodeMode(sequence, ticksPerFrame)", core)
         self.assertIn("function svfExtractRangeTimecode(ms, mode)", core)
