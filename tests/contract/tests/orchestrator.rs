@@ -8,18 +8,18 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use core_host::{
     execute_restore, execute_restore_with_progress, execute_silence_run, lock_states_match,
-    ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, AudioTrack, BackupInfo,
-    BatchCounts, BatchReport, BridgeComponent, CancelToken, CaptionPlan, ClipsReadRequest,
-    ClipsReadResponse, CutBatchRequest, CutOperation, CutPath, Error, HostAdapter,
-    LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove,
+    mute_states_match, ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, AudioTrack,
+    BackupInfo, BatchCounts, BatchReport, BridgeComponent, CancelToken, CaptionPlan,
+    ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation, CutPath, Error,
+    HostAdapter, LocksRestoreRequest, LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove,
     MarkersApplyRequest, MemoryChoice, MemoryPrompt, MemorySample, MemorySampler, NoopCallbacks,
-    RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, RestoreRequest,
-    RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapResponse, RunCallbacks, RunProgress,
-    RunRequest, RunRuntime, RunStatus, ScopeMode, ScopeSelection, SequenceInfo,
-    SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange, TrackKind, TrackLockState,
-    TrackModeChoice, TrackRef, TransitionInfo, TransitionsApplyRequest, TransitionsReadRequest,
-    TransitionsReadResponse, UxpCutBatchRequest, UxpCutTransaction, VideoTrack, TICKS_PER_MS,
-    TICKS_PER_SECOND,
+    OutputsRestoreRequest, OutputsRestoreResponse, RestoreBatchRequest, RestorePrepareRequest,
+    RestorePrepareResponse, RestoreRequest, RestoreSwapIdentity, RestoreSwapRequest,
+    RestoreSwapResponse, RunCallbacks, RunProgress, RunRequest, RunRuntime, RunStatus, ScopeMode,
+    ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange,
+    TrackKind, TrackLockState, TrackModeChoice, TrackMuteState, TrackRef, TransitionInfo,
+    TransitionsApplyRequest, TransitionsReadRequest, TransitionsReadResponse, UxpCutBatchRequest,
+    UxpCutTransaction, VideoTrack, TICKS_PER_MS, TICKS_PER_SECOND,
 };
 
 fn frames(count: u64) -> Tick {
@@ -82,6 +82,10 @@ struct FakeState {
     backup_transitions: Vec<TransitionInfo>,
     actual_locks: Vec<TrackLockState>,
     lock_restore_calls: Vec<LocksRestoreRequest>,
+    actual_muted: Vec<TrackMuteState>,
+    output_restore_calls: Vec<OutputsRestoreRequest>,
+    run_muted_original: Option<Vec<TrackMuteState>>,
+    muted_samples_during_cut: Vec<bool>,
     restore_prepare_requests: Vec<RestorePrepareRequest>,
     restore_swap_phases: Vec<RestoreSwapRequest>,
     clips_read_calls: Vec<ClipsReadRequest>,
@@ -146,12 +150,14 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
                 id: "A1".to_string(),
                 name: "Dialogue".to_string(),
                 locked: false,
+                muted: false,
                 kind: None,
             },
             AudioTrack {
                 id: "A2".to_string(),
                 name: "Music".to_string(),
                 locked: false,
+                muted: false,
                 kind: None,
             },
         ],
@@ -159,6 +165,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             id: "V1".to_string(),
             name: "Main".to_string(),
             locked: false,
+            muted: false,
         }],
         ticks_per_frame: Some(frames(1)),
     };
@@ -208,6 +215,7 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
         });
     }
     let actual_locks = sequence.lock_states();
+    let actual_muted = sequence.mute_states();
     FakeHost {
         sequence,
         scope,
@@ -229,6 +237,10 @@ fn build_host(wav_path: &PathBuf, map_path: &str, with_marks: bool) -> FakeHost 
             backup_transitions: Vec::new(),
             actual_locks,
             lock_restore_calls: Vec::new(),
+            actual_muted,
+            output_restore_calls: Vec::new(),
+            run_muted_original: None,
+            muted_samples_during_cut: Vec::new(),
             restore_prepare_requests: Vec::new(),
             restore_swap_phases: Vec::new(),
             clips_read_calls: Vec::new(),
@@ -407,6 +419,68 @@ fn apply_fake_uxp_transaction(
     }
 }
 
+fn apply_fake_extract(clips: &mut Vec<core_host::ClipInfo>, range: TickRange, active: &[TrackRef]) {
+    let s = range.start.0;
+    let e = range.end.0;
+    if e <= s {
+        return;
+    }
+    let len = e - s;
+    let mut out = Vec::with_capacity(clips.len() + 2);
+    for clip in clips.iter() {
+        if !active.contains(&clip.track) {
+            out.push(clip.clone());
+            continue;
+        }
+        let start = clip.start.0;
+        let end = clip.end.0;
+        if end <= s || start >= e {
+            let mut piece = clip.clone();
+            if start >= e {
+                piece.start = Tick(start - len);
+                piece.end = Tick(end - len);
+            }
+            out.push(piece);
+            continue;
+        }
+        if start < s {
+            let mut left = clip.clone();
+            left.start = clip.start;
+            left.end = Tick(s);
+            left.out_point = Tick(clip.out_point.0.saturating_sub(end - s));
+            out.push(left);
+        }
+        if end > e {
+            let mut right = clip.clone();
+            let final_start = e - len;
+            right.start = Tick(final_start);
+            right.end = Tick(final_start + (end - e));
+            right.in_point = Tick(clip.in_point.0 + (e - start));
+            out.push(right);
+        }
+    }
+    *clips = out;
+}
+
+fn apply_fake_extract_markers(markers: &mut Vec<MarkerInfo>, range: TickRange) {
+    let s = range.start.0;
+    let e = range.end.0;
+    if e <= s {
+        return;
+    }
+    let len = e - s;
+    markers.retain_mut(|marker| {
+        let at = marker.start.0;
+        if at >= s && at < e {
+            return false;
+        }
+        if at >= e {
+            marker.start = Tick(at - len);
+        }
+        true
+    });
+}
+
 #[async_trait]
 impl HostAdapter for FakeHost {
     async fn hello(&self) -> core_host::Result<core_host::HelloInfo> {
@@ -496,14 +570,46 @@ impl HostAdapter for FakeHost {
         if *self.timeout_batch.lock().unwrap() == Some(request.batch_index) {
             return Err(Error::Timeout);
         }
-        let mut counts = BatchCounts::default();
-        for operation in &request.operations {
-            match operation {
-                CutOperation::Razor { .. } => counts.razors += 1,
-                CutOperation::Remove { .. } => counts.removes += 1,
-                CutOperation::Move { .. } => counts.moves += 1,
+        let is_extract = !request.extract_ranges.is_empty();
+        if is_extract && request.batch_index == 0 {
+            if !request.track_outputs.is_empty()
+                && !mute_states_match(&request.track_outputs, &state.actual_muted)
+            {
+                return Err(Error::Host {
+                    code: "track_output_state_mismatch".to_string(),
+                    message: "original track output state differs".to_string(),
+                });
             }
-            apply_fake_operation(&mut state.clips, operation);
+            state.run_muted_original = Some(state.actual_muted.clone());
+            for row in &mut state.actual_muted {
+                row.muted = true;
+            }
+            let all_muted = state.actual_muted.iter().all(|row| row.muted);
+            state.muted_samples_during_cut.push(all_muted);
+        }
+        let mut counts = BatchCounts::default();
+        if is_extract {
+            let active: Vec<TrackRef> = request
+                .expected_before
+                .iter()
+                .map(|expectation| expectation.track)
+                .collect();
+            for range in &request.extract_ranges {
+                apply_fake_extract(&mut state.clips, *range, &active);
+                apply_fake_extract_markers(&mut state.markers, *range);
+                counts.extracts += 1;
+            }
+            let all_muted = state.actual_muted.iter().all(|row| row.muted);
+            state.muted_samples_during_cut.push(all_muted);
+        } else {
+            for operation in &request.operations {
+                match operation {
+                    CutOperation::Razor { .. } => counts.razors += 1,
+                    CutOperation::Remove { .. } => counts.removes += 1,
+                    CutOperation::Move { .. } => counts.moves += 1,
+                }
+                apply_fake_operation(&mut state.clips, operation);
+            }
         }
         let mut transitions_readback = Vec::new();
         if !request.transition_remove.is_empty() || !request.transition_add.is_empty() {
@@ -524,6 +630,11 @@ impl HostAdapter for FakeHost {
             }
             transitions_readback = state.transitions.clone();
         }
+        if is_extract && request.last_batch {
+            if let Some(original) = state.run_muted_original.take() {
+                state.actual_muted = original;
+            }
+        }
         if request.last_batch && self.corrupt_after_cut.load(Ordering::SeqCst) {
             if let Some(first) = state.clips.first_mut() {
                 first.name = "corrupted".to_string();
@@ -532,7 +643,7 @@ impl HostAdapter for FakeHost {
         Ok(BatchReport {
             request_id: request.request_id.clone(),
             batch_index: request.batch_index,
-            applied: request.operations.len() as u64,
+            applied: (request.operations.len() + request.extract_ranges.len()) as u64,
             counts,
             elapsed_ms: 1,
             transitions: transitions_readback,
@@ -872,6 +983,36 @@ impl HostAdapter for FakeHost {
         })
     }
 
+    async fn outputs_restore(
+        &self,
+        request: &OutputsRestoreRequest,
+    ) -> core_host::Result<OutputsRestoreResponse> {
+        let mut state = self.state.lock().unwrap();
+        state.output_restore_calls.push(request.clone());
+        let before = state.actual_muted.clone();
+        for want in &request.tracks {
+            if let Some(row) = state
+                .actual_muted
+                .iter_mut()
+                .find(|row| row.track == want.track)
+            {
+                row.muted = want.muted;
+            }
+        }
+        let changed = state
+            .actual_muted
+            .iter()
+            .filter(|row| !before.iter().any(|old| old == *row))
+            .count() as u32;
+        Ok(OutputsRestoreResponse {
+            request_id: request.request_id.clone(),
+            sequence_id: request.sequence_id.clone(),
+            tracks: state.actual_muted.clone(),
+            changed,
+            elapsed_ms: 1,
+        })
+    }
+
     async fn clips_read(&self, request: &ClipsReadRequest) -> core_host::Result<ClipsReadResponse> {
         let mut state = self.state.lock().unwrap();
         state.clips_read_calls.push(request.clone());
@@ -1168,7 +1309,10 @@ async fn completed_run_does_all_phases_and_verifies() {
     assert_eq!(report.markers_match, Some(true));
     assert_eq!(report.transitions_match, Some(true));
     assert!(report.transitions_report.is_some());
-    assert!(report.markers_report.is_some());
+    assert!(
+        report.markers_report.is_none(),
+        "CEP extract ripples sequence markers in the host; no explicit marker batch is needed"
+    );
     assert!(report.memory_samples.len() >= 2);
     assert_eq!(report.mb_per_cut, 2.57);
     assert_eq!(report.mb_per_cut_source, "placeholder-m1");
@@ -1199,6 +1343,7 @@ async fn completed_run_does_all_phases_and_verifies() {
             "missing stage {expected}"
         );
     }
+    let original_muted = host.sequence.mute_states();
     let state = host.state.lock().unwrap();
     assert_eq!(state.backup_calls, 1);
     assert_eq!(state.cut_calls.len(), report.batches_total as usize);
@@ -1206,7 +1351,81 @@ async fn completed_run_does_all_phases_and_verifies() {
     assert!(state
         .cut_calls
         .iter()
-        .all(|call| !call.operations.is_empty()));
+        .all(|call| call.operations.is_empty() && !call.extract_ranges.is_empty()));
+    assert_eq!(state.cut_calls[0].track_outputs, original_muted);
+    assert!(state
+        .cut_calls
+        .iter()
+        .skip(1)
+        .all(|call| call.track_outputs.is_empty()));
+    assert!(
+        !state.muted_samples_during_cut.is_empty()
+            && state.muted_samples_during_cut.iter().all(|muted| *muted),
+        "all track outputs must be disabled while the extract batches run"
+    );
+    assert_eq!(state.output_restore_calls.len(), 1);
+    assert!(mute_states_match(&original_muted, &state.actual_muted));
+    assert!(report
+        .phases
+        .iter()
+        .any(|phase| phase.phase == "outputsRestore"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn muted_tracks_survive_cut_and_are_restored_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.sequence.video_tracks[0].muted = true;
+    host.sequence.tracks[1].muted = true;
+    let original = host.sequence.mute_states();
+    assert!(original.iter().any(|row| row.muted));
+    assert!(original.iter().any(|row| !row.muted));
+    host.state.lock().unwrap().actual_muted = original.clone();
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(callbacks, ScriptedSampler::new(Vec::new(), normal_sample()));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Completed, "report: {report:?}");
+    let state = host.state.lock().unwrap();
+    assert_eq!(state.cut_calls[0].track_outputs, original);
+    assert!(state.muted_samples_during_cut.iter().all(|muted| *muted));
+    assert!(mute_states_match(&original, &state.actual_muted));
+    assert_eq!(state.actual_muted.iter().filter(|row| row.muted).count(), 2);
+    let restored = state.output_restore_calls.last().expect("outputs restored");
+    assert!(mute_states_match(&original, &restored.tracks));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_mid_cut_restores_original_track_outputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("audio.wav");
+    write_audio(&wav, true);
+    let mut host = build_host(&wav, &wav.to_string_lossy(), false);
+    host.sequence.tracks[1].muted = true;
+    let original = host.sequence.mute_states();
+    host.state.lock().unwrap().actual_muted = original.clone();
+    let callbacks = Arc::new(RecordingCallbacks::new(MemoryChoice::StopAndRestore));
+    let run_time = runtime(
+        callbacks.clone(),
+        ScriptedSampler::new(Vec::new(), normal_sample()),
+    );
+    *callbacks.cancel_on_progress.lock().unwrap() = Some((run_time.cancel.clone(), 0));
+    let report = execute_silence_run(&host, &request(dir.path()), &run_time)
+        .await
+        .expect("run");
+    assert_eq!(report.status, RunStatus::Cancelled);
+    assert_eq!(report.batches_applied, 1);
+    let state = host.state.lock().unwrap();
+    assert!(state.muted_samples_during_cut.iter().all(|muted| *muted));
+    assert!(mute_states_match(&original, &state.actual_muted));
+    assert_eq!(state.output_restore_calls.len(), 1);
+    assert!(mute_states_match(
+        &original,
+        &state.output_restore_calls[0].tracks
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread")]

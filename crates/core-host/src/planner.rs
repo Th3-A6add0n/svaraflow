@@ -87,6 +87,18 @@ pub struct PlanBatch {
     pub expected_before: Vec<TrackExpectation>,
 }
 
+/// One bounded stable-CEP extract batch: sequence-wide Mark In / Mark Out /
+/// QE Extract ranges in execution order (back to front), on active tracks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtractBatch {
+    /// Zero-based batch index.
+    pub index: u32,
+    /// Removal ranges to extract in order (back to front).
+    pub ranges: Vec<TickRange>,
+    /// Active track state expected before the batch runs.
+    pub expected_before: Vec<TrackExpectation>,
+}
+
 /// Transitions handling plan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -132,10 +144,14 @@ pub struct CutPlan {
     pub transitions: TransitionPlan,
     /// Marker operations.
     pub markers: MarkerPlan,
-    /// Bounded CEP razor/remove/move operation batches.
+    /// Bounded CEP razor/remove/move operation batches (legacy planner path).
     pub batches: Vec<PlanBatch>,
     /// Total CEP operation count before batching.
     pub operation_count: u32,
+    /// Bounded stable-CEP Mark In / Mark Out / Extract batches (E0 winner).
+    pub extract_batches: Vec<ExtractBatch>,
+    /// Total extract steps (`3 * ranges.len()`: Mark In, Mark Out, extract).
+    pub extract_operation_count: u32,
     /// Bounded UXP clone/trim/move batches (mitigation (a)).
     pub uxp_batches: Vec<UxpPlanBatch>,
     /// Total UXP actions before batching.
@@ -1261,6 +1277,81 @@ fn apply_operation(state: &mut SimState, operation: &CutOperation) -> Result<()>
     Ok(())
 }
 
+/// Expected clip state of one active track after removing `processed` ranges
+/// with ripple delete (the same layout `plan_track` produces), reduced to the
+/// R2 count/first/last guard.
+fn extract_expectation(
+    track: TrackRef,
+    clips: &[ClipInfo],
+    processed: &[TickRange],
+) -> TrackExpectation {
+    let mut count = 0_u32;
+    let mut first: Option<u64> = None;
+    let mut last = 0_u64;
+    let mut range_starts: Vec<u64> = Vec::with_capacity(processed.len());
+    let mut range_ends: Vec<u64> = Vec::with_capacity(processed.len());
+    let mut range_prefix: Vec<u64> = Vec::with_capacity(processed.len() + 1);
+    range_prefix.push(0);
+    for range in processed {
+        range_starts.push(range.start.0);
+        range_ends.push(range.end.0);
+        let last_sum = *range_prefix.last().unwrap_or(&0);
+        range_prefix.push(last_sum + range.end.0.saturating_sub(range.start.0));
+    }
+    let removed_before = |at: u64| -> u64 {
+        let index = range_starts.partition_point(|start| *start < at);
+        if index == 0 {
+            return 0;
+        }
+        let pos = index - 1;
+        range_prefix[pos] + range_ends[pos].min(at).saturating_sub(range_starts[pos])
+    };
+    let mut add_piece = |start: u64, end: u64| {
+        if end <= start {
+            return;
+        }
+        let final_start = start.saturating_sub(removed_before(start));
+        let final_end = final_start + (end - start);
+        count += 1;
+        first = Some(first.map_or(final_start, |current| current.min(final_start)));
+        last = last.max(final_end);
+    };
+    for clip in clips {
+        let start = clip.start.0;
+        let end = clip.end.0;
+        if end <= start {
+            continue;
+        }
+        let mut cursor = start;
+        for range in processed {
+            if range.end.0 <= cursor {
+                continue;
+            }
+            if range.start.0 >= end {
+                break;
+            }
+            let cut_start = range.start.0.max(start);
+            let cut_end = range.end.0.min(end);
+            if cut_end <= cut_start {
+                continue;
+            }
+            if cut_start > cursor {
+                add_piece(cursor, cut_start);
+            }
+            cursor = cursor.max(cut_end);
+        }
+        if cursor < end {
+            add_piece(cursor, end);
+        }
+    }
+    TrackExpectation {
+        track,
+        clip_count: count,
+        first_start: first.map(Tick),
+        last_end: if count > 0 { Some(Tick(last)) } else { None },
+    }
+}
+
 /// Build the deterministic cut plan.
 pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
     if input.ticks_per_frame == 0 {
@@ -1617,6 +1708,29 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         }
         range_start = range_end;
     }
+    let mut extract_batches: Vec<ExtractBatch> = Vec::new();
+    if !ranges.is_empty() {
+        let ordered: Vec<TickRange> = ranges.iter().rev().copied().collect();
+        for (batch_index, chunk) in ordered.chunks(range_limit).enumerate() {
+            let processed_start = ranges.len().saturating_sub(batch_index * range_limit);
+            let processed = &ranges[processed_start..];
+            let mut expected_before = Vec::new();
+            for track in &track_list {
+                let key = track_order(*track);
+                if !active.get(&key).copied().unwrap_or(false) {
+                    continue;
+                }
+                let track_clips = clips_by_track.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+                expected_before.push(extract_expectation(*track, track_clips, processed));
+            }
+            extract_batches.push(ExtractBatch {
+                index: batch_index as u32,
+                ranges: chunk.to_vec(),
+                expected_before,
+            });
+        }
+    }
+    let extract_operation_count = ranges.len().saturating_mul(3) as u32;
     let mut expected_from_simulation: Vec<(TrackRef, SimClip)> = simulation
         .tracks
         .iter()
@@ -1793,6 +1907,8 @@ pub fn plan_cut(input: &CutPlanInput) -> Result<CutPlan> {
         markers: marker_plan,
         batches,
         operation_count,
+        extract_batches,
+        extract_operation_count,
         uxp_batches: uxp.batches,
         uxp_action_count: uxp.action_count,
         uxp_kept_originals: uxp.kept_originals,

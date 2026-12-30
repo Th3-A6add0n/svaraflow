@@ -9,12 +9,13 @@ use crate::error::{Error, Result};
 use crate::protocol::{
     ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, BackupInfo, BatchReport,
     BridgeComponent, CaptionPlan, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, HelloInfo,
-    LocksRestoreRequest, LocksRestoreResponse, MarkersApplyRequest, Range, RestoreBatchRequest,
-    RestorePrepareRequest, RestorePrepareResponse, RestoreSwapRequest, RestoreSwapResponse,
-    ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse,
-    TransitionsApplyRequest, TransitionsReadRequest, TransitionsReadResponse, UxpCutBatchRequest,
-    AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH,
-    LOCKS_RESTORE, MARKERS_APPLY, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, RESTORE_SWAP, SCOPE_GET,
+    LocksRestoreRequest, LocksRestoreResponse, MarkersApplyRequest, OutputsRestoreRequest,
+    OutputsRestoreResponse, Range, RestoreBatchRequest, RestorePrepareRequest,
+    RestorePrepareResponse, RestoreSwapRequest, RestoreSwapResponse, ScopeMode, ScopeSelection,
+    SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, TransitionsApplyRequest,
+    TransitionsReadRequest, TransitionsReadResponse, UxpCutBatchRequest, AUDIO_MAP, AUDIO_RENDER,
+    BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, LOCKS_RESTORE, MARKERS_APPLY,
+    OUTPUTS_RESTORE, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, RESTORE_SWAP, SCOPE_GET,
     SEQUENCE_GET, SEQUENCE_USAGE, TRANSITIONS_APPLY, TRANSITIONS_READ, UXP_CUT_BATCH,
 };
 use crate::server::BridgeServer;
@@ -92,6 +93,12 @@ pub trait HostAdapter: Send + Sync {
 
     /// Restore the original locked state of sequence tracks (CEP).
     async fn locks_restore(&self, request: &LocksRestoreRequest) -> Result<LocksRestoreResponse>;
+
+    /// Restore the original output (mute) state of sequence tracks (CEP).
+    async fn outputs_restore(
+        &self,
+        request: &OutputsRestoreRequest,
+    ) -> Result<OutputsRestoreResponse>;
 
     /// Read clips, markers and transitions back from the sequence (UXP).
     async fn clips_read(&self, request: &ClipsReadRequest) -> Result<ClipsReadResponse>;
@@ -213,6 +220,13 @@ impl HostAdapter for RemoteHost {
 
     async fn locks_restore(&self, request: &LocksRestoreRequest) -> Result<LocksRestoreResponse> {
         self.server.call(LOCKS_RESTORE, json!(request)).await
+    }
+
+    async fn outputs_restore(
+        &self,
+        request: &OutputsRestoreRequest,
+    ) -> Result<OutputsRestoreResponse> {
+        self.server.call(OUTPUTS_RESTORE, json!(request)).await
     }
 
     async fn clips_read(&self, request: &ClipsReadRequest) -> Result<ClipsReadResponse> {

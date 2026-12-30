@@ -48,28 +48,28 @@ pub use orchestrator::{
 };
 pub use planner::{
     plan_cut, sort_clips, track_order, verify_clips, ClipDiff, ClipVerification, CutPlan,
-    CutPlanInput, MarkerPlan, PlanBatch, ScopeLimit, TransitionPlan, UxpPlanBatch,
+    CutPlanInput, ExtractBatch, MarkerPlan, PlanBatch, ScopeLimit, TransitionPlan, UxpPlanBatch,
     DEFAULT_BATCH_RANGE_LIMIT, UXP_CUT_ACTION_LIMIT,
 };
-pub use protocol::lock_states_match;
+pub use protocol::{lock_states_match, mute_states_match};
 pub use protocol::{
     version_major, ApplyReport, AudioMap, AudioRenderRequest, AudioRenderResponse, AudioTrack,
     BackupInfo, BatchCounts, BatchReport, BridgeComponent, CaptionChunk, CaptionPlan, CaptionWord,
     ClipInfo, ClipSpec, ClipsReadRequest, ClipsReadResponse, CutBatchRequest, CutOperation,
     Envelope, ErrorPayload, Hello, HelloInfo, HostCapabilities, HostError, LocksRestoreRequest,
-    LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest, ProgressEvent,
-    Range, RestoreBaseline, RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse,
-    RestoreSwapBinCleanup, RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapResponse,
-    RestoreSwapTimings, ScopeMode, ScopeSelection, SequenceInfo, SequenceUsageRequest,
-    SequenceUsageResponse, Tick, TickRange, TrackConfig, TrackExpectation, TrackKind,
-    TrackLockState, TrackMode, TrackRef, TransitionInfo, TransitionReAdd, TransitionsApplyRequest,
-    TransitionsReadRequest, TransitionsReadResponse, UxpCloneItem, UxpCutBatchRequest,
-    UxpCutTransaction, UxpMoveItem, UxpRemoveItem, UxpSetEndItem, UxpSetInItem, UxpSetOutItem,
-    VideoTrack, AUDIO_MAP, AUDIO_RENDER, BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY,
-    CUT_BATCH, ERROR, HELLO, LOCKS_RESTORE, MARKERS_APPLY, MESSAGE_TYPES, PROGRESS, PROTOCOL_MAJOR,
-    PROTOCOL_VERSION, RESTORE, RESTORE_BATCH, RESTORE_PREPARE, RESTORE_SWAP, SCOPE_GET,
-    SEQUENCE_GET, SEQUENCE_USAGE, TICKS_PER_MS, TICKS_PER_SECOND, TRANSITIONS_APPLY,
-    TRANSITIONS_READ, UXP_CUT_BATCH,
+    LocksRestoreResponse, MarkerDelete, MarkerInfo, MarkerMove, MarkersApplyRequest,
+    OutputsRestoreRequest, OutputsRestoreResponse, ProgressEvent, Range, RestoreBaseline,
+    RestoreBatchRequest, RestorePrepareRequest, RestorePrepareResponse, RestoreSwapBinCleanup,
+    RestoreSwapIdentity, RestoreSwapRequest, RestoreSwapResponse, RestoreSwapTimings, ScopeMode,
+    ScopeSelection, SequenceInfo, SequenceUsageRequest, SequenceUsageResponse, Tick, TickRange,
+    TrackConfig, TrackExpectation, TrackKind, TrackLockState, TrackMode, TrackMuteState, TrackRef,
+    TransitionInfo, TransitionReAdd, TransitionsApplyRequest, TransitionsReadRequest,
+    TransitionsReadResponse, UxpCloneItem, UxpCutBatchRequest, UxpCutTransaction, UxpMoveItem,
+    UxpRemoveItem, UxpSetEndItem, UxpSetInItem, UxpSetOutItem, VideoTrack, AUDIO_MAP, AUDIO_RENDER,
+    BACKUP_CREATE, CAPTIONS_APPLY, CLIPS_READ, CUT_APPLY, CUT_BATCH, ERROR, HELLO, LOCKS_RESTORE,
+    MARKERS_APPLY, MESSAGE_TYPES, OUTPUTS_RESTORE, PROGRESS, PROTOCOL_MAJOR, PROTOCOL_VERSION,
+    RESTORE, RESTORE_BATCH, RESTORE_PREPARE, RESTORE_SWAP, SCOPE_GET, SEQUENCE_GET, SEQUENCE_USAGE,
+    TICKS_PER_MS, TICKS_PER_SECOND, TRANSITIONS_APPLY, TRANSITIONS_READ, UXP_CUT_BATCH,
 };
 pub use restore::{
     execute_restore, execute_restore_with_progress, RestoreReport, RestoreRequest,

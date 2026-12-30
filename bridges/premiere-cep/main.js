@@ -165,6 +165,7 @@
     "transitions.apply": true,
     "transitions.read": true,
     "locks.restore": true,
+    "outputs.restore": true,
     "sequence.usage": true,
     "markers.apply": true,
     "clips.read": true

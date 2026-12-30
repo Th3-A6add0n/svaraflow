@@ -41,12 +41,14 @@ export interface AudioTrack {
   id: string;
   name: string;
   locked: boolean;
+  muted?: boolean;
 }
 
 export interface VideoTrack {
   id: string;
   name: string;
   locked: boolean;
+  muted?: boolean;
 }
 
 export type TrackModeChoice = 'analyse' | 'follow' | 'untouched';
@@ -352,6 +354,11 @@ export interface TrackLockState {
   locked: boolean;
 }
 
+export interface TrackMuteState {
+  track: { kind: 'video' | 'audio'; index: number };
+  muted: boolean;
+}
+
 export interface RunRecord {
   id: string;
   kind: 'silence' | 'captions';
@@ -365,6 +372,7 @@ export interface RunRecord {
   savedMs?: number;
   restoreAvailable: boolean;
   originalLocks?: TrackLockState[];
+  originalMuted?: TrackMuteState[];
   restoreStep?: string;
 }
 

@@ -50,6 +50,8 @@ pub const TRANSITIONS_READ: &str = "transitions.read";
 pub const MARKERS_APPLY: &str = "markers.apply";
 /// `app -> bridge`: restore the original locked state of sequence tracks (CEP).
 pub const LOCKS_RESTORE: &str = "locks.restore";
+/// `app -> bridge`: restore the original output (mute) state of sequence tracks (CEP).
+pub const OUTPUTS_RESTORE: &str = "outputs.restore";
 /// `app -> bridge`: read clips, markers and transitions back (UXP).
 pub const CLIPS_READ: &str = "clips.read";
 /// `app -> bridge`: render the sequence audio to a WAV file for the host-render fallback (CEP).
@@ -81,6 +83,7 @@ pub const MESSAGE_TYPES: &[&str] = &[
     TRANSITIONS_READ,
     MARKERS_APPLY,
     LOCKS_RESTORE,
+    OUTPUTS_RESTORE,
     CLIPS_READ,
     AUDIO_RENDER,
     SEQUENCE_USAGE,
@@ -351,6 +354,9 @@ pub struct AudioTrack {
     pub name: String,
     /// Whether the host has locked the track.
     pub locked: bool,
+    /// Whether the host has muted the track output.
+    #[serde(default)]
+    pub muted: bool,
     /// Optional host-specific kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -366,6 +372,9 @@ pub struct VideoTrack {
     pub name: String,
     /// Whether the host has locked the track.
     pub locked: bool,
+    /// Whether the host has muted the track output.
+    #[serde(default)]
+    pub muted: bool,
 }
 
 /// Active sequence metadata.
@@ -416,6 +425,48 @@ impl SequenceInfo {
         }
         rows
     }
+
+    /// Original output (mute) state of every video and audio track in host order.
+    pub fn mute_states(&self) -> Vec<TrackMuteState> {
+        let mut rows = Vec::with_capacity(self.video_tracks.len() + self.tracks.len());
+        for (index, track) in self.video_tracks.iter().enumerate() {
+            rows.push(TrackMuteState {
+                track: TrackRef {
+                    kind: TrackKind::Video,
+                    index: index as u32,
+                },
+                muted: track.muted,
+            });
+        }
+        for (index, track) in self.tracks.iter().enumerate() {
+            rows.push(TrackMuteState {
+                track: TrackRef {
+                    kind: TrackKind::Audio,
+                    index: index as u32,
+                },
+                muted: track.muted,
+            });
+        }
+        rows
+    }
+}
+
+/// One track's original or current output (mute) state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackMuteState {
+    /// Track reference.
+    pub track: TrackRef,
+    /// Whether the track output is muted.
+    pub muted: bool,
+}
+
+/// True when every expected track exists with the same output mute state.
+pub fn mute_states_match(expected: &[TrackMuteState], actual: &[TrackMuteState]) -> bool {
+    expected.len() == actual.len()
+        && expected
+            .iter()
+            .all(|want| actual.iter().any(|got| got == want))
 }
 
 /// One track's original or current lock state.
@@ -461,6 +512,36 @@ pub struct LocksRestoreResponse {
     /// Actual lock state of every sequence track after restore.
     pub tracks: Vec<TrackLockState>,
     /// Number of tracks whose lock flag changed.
+    pub changed: u32,
+    /// Host-reported duration in milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// `outputs.restore` request (CEP): restore original host track output states.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputsRestoreRequest {
+    /// Request id.
+    pub request_id: String,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Target sequence name.
+    pub sequence_name: String,
+    /// Original output state of each track to restore.
+    pub tracks: Vec<TrackMuteState>,
+}
+
+/// `outputs.restore` response (CEP): actual output state read back after restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutputsRestoreResponse {
+    /// Request id answered.
+    pub request_id: String,
+    /// Target sequence id.
+    pub sequence_id: String,
+    /// Actual output state of every sequence track after restore.
+    pub tracks: Vec<TrackMuteState>,
+    /// Number of tracks whose output state changed.
     pub changed: u32,
     /// Host-reported duration in milliseconds.
     pub elapsed_ms: u64,
@@ -846,6 +927,14 @@ pub struct CutBatchRequest {
     pub sequence_name: String,
     /// Operations executed in order by the host executor.
     pub operations: Vec<CutOperation>,
+    /// Sequence-wide removal ranges for the stable CEP extract path, in
+    /// execution order (back to front). Empty selects the legacy operation path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extract_ranges: Vec<TickRange>,
+    /// Original track output states for the first extract batch (validated
+    /// before any output is disabled).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub track_outputs: Vec<TrackMuteState>,
     /// Clip state the host checks before applying the operations.
     pub expected_before: Vec<TrackExpectation>,
     /// Transitions to remove before the final save (applied in the same host
@@ -1007,6 +1096,9 @@ pub struct BatchCounts {
     /// Clip moves applied.
     #[serde(default)]
     pub moves: u64,
+    /// Sequence ranges extracted (Mark In + Mark Out + QE extract).
+    #[serde(default)]
+    pub extracts: u64,
     /// Track-item trims applied (set end/out/in actions).
     #[serde(default)]
     pub trimmed: u64,

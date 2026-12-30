@@ -215,6 +215,56 @@ fn follow_tracks_get_the_same_cut_times_as_analyse_tracks() {
 }
 
 #[test]
+fn extract_batches_run_back_to_front_with_active_expected_state() {
+    let clips = vec![
+        clip(v(0), "v1", 0, 100, 0, TPF25),
+        clip(v(1), "locked", 0, 100, 0, TPF25),
+        clip(a(0), "a1", 0, 100, 0, TPF25),
+        clip(a(1), "untouched", 0, 100, 0, TPF25),
+    ];
+    let tracks = vec![
+        config(v(0), "Main", false, TrackMode::Follow),
+        config(v(1), "Locked", true, TrackMode::Follow),
+        config(a(0), "Dialogue", false, TrackMode::Analyse),
+        config(a(1), "Music", false, TrackMode::Untouched),
+    ];
+    let mut plan_input = input(
+        clips,
+        tracks,
+        vec![
+            TickRange {
+                start: frames(20, TPF25),
+                end: frames(30, TPF25),
+            },
+            TickRange {
+                start: frames(60, TPF25),
+                end: frames(66, TPF25),
+            },
+        ],
+    );
+    plan_input.batch_range_limit = 1;
+    let plan = plan_cut(&plan_input).expect("plan");
+    assert_eq!(plan.extract_operation_count, 6);
+    assert_eq!(plan.extract_batches.len(), 2);
+    assert_eq!(plan.extract_batches[0].ranges, vec![plan.ranges[1]]);
+    assert_eq!(plan.extract_batches[1].ranges, vec![plan.ranges[0]]);
+    for batch in &plan.extract_batches {
+        let tracks: Vec<TrackRef> = batch.expected_before.iter().map(|row| row.track).collect();
+        assert_eq!(tracks, vec![v(0), a(0)]);
+    }
+    let first = &plan.extract_batches[0].expected_before;
+    assert_eq!(first[0].clip_count, 1);
+    assert_eq!(first[0].first_start, Some(Tick(0)));
+    assert_eq!(first[0].last_end, Some(frames(100, TPF25)));
+    let second = &plan.extract_batches[1].expected_before;
+    assert_eq!(second[0].clip_count, 2);
+    assert_eq!(second[0].first_start, Some(Tick(0)));
+    assert_eq!(second[0].last_end, Some(frames(94, TPF25)));
+    assert_eq!(second[1].clip_count, 2);
+    assert_eq!(second[1].last_end, Some(frames(94, TPF25)));
+}
+
+#[test]
 fn untouched_and_locked_tracks_have_no_operations() {
     let clips = vec![
         clip(v(0), "v1", 0, 100, 0, TPF25),

@@ -65,6 +65,7 @@ function svfHandle(type, payloadJson) {
         if (type === "transitions.apply") return svfTransitionsApply(payload);
         if (type === "transitions.read") return svfTransitionsRead(payload);
         if (type === "locks.restore") return svfLocksRestore(payload);
+        if (type === "outputs.restore") return svfOutputsRestore(payload);
         if (type === "sequence.usage") return svfSequenceUsage(payload);
         if (type === "markers.apply") return svfMarkersApply(payload);
         if (type === "clips.read") return svfClipsRead(payload);
@@ -86,13 +87,13 @@ function svfSequenceGet() {
     var v;
     for (v = 0; v < seq.videoTracks.numTracks; v++) {
         var vt = seq.videoTracks[v];
-        videoTracks.push({ id: "V" + (v + 1), name: String(vt.name), locked: svfIsLocked(vt) });
+        videoTracks.push({ id: "V" + (v + 1), name: String(vt.name), locked: svfIsLocked(vt), muted: svfIsMuted(vt) });
     }
     var audioTracks = [];
     var a;
     for (a = 0; a < seq.audioTracks.numTracks; a++) {
         var at = seq.audioTracks[a];
-        audioTracks.push({ id: "A" + (a + 1), name: String(at.name), locked: svfIsLocked(at) });
+        audioTracks.push({ id: "A" + (a + 1), name: String(at.name), locked: svfIsLocked(at), muted: svfIsMuted(at) });
     }
     var width = svfNumber(seq.frameSizeHorizontal, 0);
     var height = svfNumber(seq.frameSizeVertical, 0);
@@ -541,6 +542,68 @@ function svfFindClipByTicks(track, wantStart, wantEnd, wantIn, requireIn) {
     return best;
 }
 
+function svfReadTrackMuteStates(sequence) {
+    var rows = [];
+    var kinds = ["video", "audio"];
+    for (var k = 0; k < kinds.length; k++) {
+        var tracks = kinds[k] === "video" ? sequence.videoTracks : sequence.audioTracks;
+        for (var ti = 0; ti < tracks.numTracks; ti++) {
+            rows.push({
+                track: { kind: kinds[k], index: ti },
+                muted: svfIsMuted(tracks[ti])
+            });
+        }
+    }
+    return rows;
+}
+
+function svfRestoreRunOutputs(sequence, state) {
+    var failed = [];
+    if (!state || !state.tracks) return failed;
+    for (var ti = 0; ti < state.tracks.length; ti++) {
+        var row = state.tracks[ti];
+        var ref = row.track || {};
+        var track = null;
+        try {
+            track = svfTrackByRef(sequence, ref.kind, Number(ref.index));
+        } catch (ignoredTrack) {
+            failed.push(String(ref.kind) + ":" + String(ref.index));
+            continue;
+        }
+        var want = !!row.muted;
+        if (svfIsMuted(track) !== want) {
+            try {
+                svfSetMute(track, want);
+            } catch (ignoredMute) {}
+            if (svfIsMuted(track) !== want) {
+                failed.push(String(ref.kind) + ":" + String(ref.index));
+            }
+        }
+    }
+    if (state.inPoint !== null && typeof state.inPoint === "number" && !isNaN(state.inPoint)) {
+        try {
+            sequence.setInPoint(Number(state.inPoint));
+            if (Math.abs(Number(sequence.getInPoint()) - Number(state.inPoint)) > 0.0001) {
+                failed.push("inPoint");
+            }
+        } catch (ignoredIn) {
+            failed.push("inPoint");
+        }
+    }
+    if (state.outPoint !== null && typeof state.outPoint === "number" && !isNaN(state.outPoint)) {
+        try {
+            sequence.setOutPoint(Number(state.outPoint));
+            if (Math.abs(Number(sequence.getOutPoint()) - Number(state.outPoint)) > 0.0001) {
+                failed.push("outPoint");
+            }
+        } catch (ignoredOut) {
+            failed.push("outPoint");
+        }
+    }
+    state.tracks = [];
+    return failed;
+}
+
 function svfCutBatch(payload) {
     var started = new Date().getTime();
     var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
@@ -560,8 +623,88 @@ function svfCutBatch(payload) {
     } else if (String(qeSeq.name) !== String(seq.name)) {
         svfErr("active_sequence_mismatch", "QE active sequence does not match " + seq.name);
     }
-    var counts = { razors: 0, removes: 0, moves: 0, transitionsRemoved: 0, transitionsAdded: 0, markersMoved: 0, markersDeleted: 0, cleared: 0, cloned: 0, read: 0 };
+    var counts = { razors: 0, removes: 0, moves: 0, extracts: 0, transitionsRemoved: 0, transitionsAdded: 0, markersMoved: 0, markersDeleted: 0, cleared: 0, cloned: 0, read: 0 };
     var operations = payload.operations || [];
+    var extractRanges = payload.extractRanges || [];
+    var extractMode = extractRanges.length > 0;
+    var expectedTrackOutputs = payload.trackOutputs || [];
+    if (typeof SVF_RUN_OUTPUTS === "undefined") SVF_RUN_OUTPUTS = null;
+    var runOutputs = null;
+    if (extractMode) {
+        var outputSeqId = String(seq.sequenceID);
+        if (Number(payload.batchIndex || 0) === 0) {
+            if (SVF_RUN_OUTPUTS) {
+                var staleOutSeq = SVF_RUN_OUTPUTS.seqId === outputSeqId ? seq : svfFindSequenceById(SVF_RUN_OUTPUTS.seqId);
+                if (staleOutSeq) svfRestoreRunOutputs(staleOutSeq, SVF_RUN_OUTPUTS);
+                SVF_RUN_OUTPUTS = null;
+            }
+            var currentOutputs = svfReadTrackMuteStates(seq);
+            if (expectedTrackOutputs.length) {
+                if (currentOutputs.length !== expectedTrackOutputs.length) {
+                    svfErr("track_output_state_mismatch", "the sequence track count differs from the requested output states");
+                }
+                for (var eo = 0; eo < expectedTrackOutputs.length; eo++) {
+                    var wantRow = expectedTrackOutputs[eo] || {};
+                    var wantRef = wantRow.track || {};
+                    var matched = false;
+                    for (var co = 0; co < currentOutputs.length; co++) {
+                        if (String(currentOutputs[co].track.kind) === String(wantRef.kind) && Number(currentOutputs[co].track.index) === Number(wantRef.index)) {
+                            matched = currentOutputs[co].muted === !!wantRow.muted;
+                            break;
+                        }
+                    }
+                    if (!matched) {
+                        svfErr("track_output_state_mismatch", "track output state differs on " + String(wantRef.kind) + " " + String(wantRef.index));
+                    }
+                }
+            }
+            var originalInPoint = null;
+            var originalOutPoint = null;
+            try {
+                if (typeof seq.getInPoint === "function") {
+                    originalInPoint = Number(seq.getInPoint());
+                    if (isNaN(originalInPoint)) originalInPoint = null;
+                }
+            } catch (ignoredOriginalIn) {}
+            try {
+                if (typeof seq.getOutPoint === "function") {
+                    originalOutPoint = Number(seq.getOutPoint());
+                    if (isNaN(originalOutPoint)) originalOutPoint = null;
+                }
+            } catch (ignoredOriginalOut) {}
+            SVF_RUN_OUTPUTS = {
+                seqId: outputSeqId,
+                tracks: currentOutputs,
+                inPoint: originalInPoint,
+                outPoint: originalOutPoint
+            };
+            var outKinds = ["video", "audio"];
+            for (var ok = 0; ok < outKinds.length; ok++) {
+                var outTracks = outKinds[ok] === "video" ? seq.videoTracks : seq.audioTracks;
+                for (var ot = 0; ot < outTracks.numTracks; ot++) {
+                    if (svfIsMuted(outTracks[ot])) continue;
+                    try {
+                        svfSetMute(outTracks[ot], true);
+                    } catch (disableError) {
+                        svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
+                        SVF_RUN_OUTPUTS = null;
+                        svfErr("track_output_disable_failed", "could not disable " + outKinds[ok] + " " + ot + ": " + String(disableError.message || disableError));
+                    }
+                }
+            }
+            var disabledRows = svfReadTrackMuteStates(seq);
+            for (var dr = 0; dr < disabledRows.length; dr++) {
+                if (!disabledRows[dr].muted) {
+                    svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
+                    SVF_RUN_OUTPUTS = null;
+                    svfErr("track_output_disable_failed", "track output stayed enabled on " + String(disabledRows[dr].track.kind) + " " + String(disabledRows[dr].track.index));
+                }
+            }
+        } else if (!SVF_RUN_OUTPUTS || SVF_RUN_OUTPUTS.seqId !== outputSeqId) {
+            svfErr("cut_output_state_missing", "the original track output state for this cut is missing");
+        }
+        runOutputs = SVF_RUN_OUTPUTS;
+    }
     // Keep the clip map across batches of the same run. The globals persist
     // in the CEP ExtendScript engine; rebuilding the map on every batch made
     // long cuts quadratic. A sequence razor invalidates every track's map.
@@ -706,6 +849,22 @@ function svfCutBatch(payload) {
     try {
         updateTempLocks(seq.videoTracks, "video");
         updateTempLocks(seq.audioTracks, "audio");
+        if (extractMode) {
+            if (typeof qeSeq.extract !== "function") svfErr("qe_extract_missing", "QE sequence extract is unavailable");
+            for (var er = 0; er < extractRanges.length; er++) {
+                var range = extractRanges[er] || {};
+                var rangeStart = String(range.start === undefined || range.start === null ? "" : range.start);
+                var rangeEnd = String(range.end === undefined || range.end === null ? "" : range.end);
+                if (!rangeStart || !rangeEnd) svfErr("extract_range_invalid", "extract range is missing start or end ticks");
+                seq.setInPoint(rangeStart);
+                seq.setOutPoint(rangeEnd);
+                var extracted = qeSeq.extract();
+                if (extracted === false) {
+                    svfErr("extract_failed", "QE extract returned false for [" + rangeStart + ", " + rangeEnd + ")");
+                }
+                counts.extracts += 1;
+            }
+        }
         for (var i = 0; i < operations.length; i++) {
             var op = operations[i];
             var kind = op.track.kind;
@@ -764,6 +923,13 @@ function svfCutBatch(payload) {
         operationError = operation;
     }
     if (operationError || payload.lastBatch) {
+        if (extractMode && runOutputs) {
+            var failedOutputs = svfRestoreRunOutputs(seq, runOutputs);
+            SVF_RUN_OUTPUTS = null;
+            if (failedOutputs.length) {
+                svfErr("output_restore_failed", "could not restore track outputs: " + failedOutputs.join(", "));
+            }
+        }
         var failedLocks = restoreRunTempLocks(seq, runTempLocks);
         SVF_RUN_TEMP_LOCKS = null;
         if (failedLocks.length) {
@@ -786,7 +952,7 @@ function svfCutBatch(payload) {
     return {
         requestId: String(payload.requestId || ""),
         batchIndex: Number(payload.batchIndex || 0),
-        applied: counts.razors + counts.removes + counts.moves + counts.transitionsRemoved + counts.transitionsAdded,
+        applied: counts.razors + counts.removes + counts.moves + counts.extracts + counts.transitionsRemoved + counts.transitionsAdded,
         counts: counts,
         elapsedMs: new Date().getTime() - started,
         transitions: transitionsReadback
@@ -840,6 +1006,70 @@ function svfLocksRestore(payload) {
     }
     if (typeof SVF_RUN_TEMP_LOCKS !== "undefined") SVF_RUN_TEMP_LOCKS = null;
     if (changed > 0 && app.project && app.project.path) app.project.save();
+    return {
+        requestId: String(payload.requestId || ""),
+        sequenceId: String(seq.sequenceID),
+        tracks: actual,
+        changed: changed,
+        elapsedMs: new Date().getTime() - started
+    };
+}
+
+function svfOutputsRestore(payload) {
+    var started = new Date().getTime();
+    var seq = svfRequireTargetSequence(payload.sequenceId, payload.sequenceName);
+    var requested = payload.tracks || [];
+    if (!requested.length) svfErr("mute_states_missing", "no track output states were supplied");
+    if (requested.length > 256) svfErr("too_many_tracks", "too many track output states were supplied");
+    var changed = 0;
+    for (var i = 0; i < requested.length; i++) {
+        var item = requested[i] || {};
+        var ref = item.track || {};
+        var kind = String(ref.kind || "");
+        var index = Number(ref.index);
+        if (kind !== "video" && kind !== "audio") svfErr("track_kind_invalid", "invalid track kind " + kind);
+        if (!(index >= 0) || Math.floor(index) !== index) svfErr("track_index_invalid", "invalid track index " + ref.index);
+        var track = svfTrackByRef(seq, kind, index);
+        var want = !!item.muted;
+        if (svfIsMuted(track) !== want) {
+            svfSetMute(track, want);
+            changed += 1;
+            if (svfIsMuted(track) !== want) {
+                svfErr("output_restore_failed", "could not restore output state on " + kind + " " + index);
+            }
+        }
+    }
+    var actual = [];
+    var v;
+    var a;
+    for (v = 0; v < seq.videoTracks.numTracks; v++) {
+        actual.push({ track: { kind: "video", index: v }, muted: svfIsMuted(seq.videoTracks[v]) });
+    }
+    for (a = 0; a < seq.audioTracks.numTracks; a++) {
+        actual.push({ track: { kind: "audio", index: a }, muted: svfIsMuted(seq.audioTracks[a]) });
+    }
+    for (var k = 0; k < requested.length; k++) {
+        var wantItem = requested[k] || {};
+        var wantRef = wantItem.track || {};
+        var found = false;
+        for (var m = 0; m < actual.length; m++) {
+            if (String(actual[m].track.kind) === String(wantRef.kind) && Number(actual[m].track.index) === Number(wantRef.index)) {
+                found = actual[m].muted === !!wantItem.muted;
+                break;
+            }
+        }
+        if (!found) svfErr("output_restore_failed", "output state read-back mismatch on " + wantRef.kind + " " + wantRef.index);
+    }
+    var hadRunOutputs = false;
+    if (typeof SVF_RUN_OUTPUTS !== "undefined" && SVF_RUN_OUTPUTS && SVF_RUN_OUTPUTS.seqId === String(seq.sequenceID)) {
+        hadRunOutputs = true;
+        var failedRunOutputs = svfRestoreRunOutputs(seq, SVF_RUN_OUTPUTS);
+        SVF_RUN_OUTPUTS = null;
+        if (failedRunOutputs.length) {
+            svfErr("output_restore_failed", "could not restore track outputs or in/out points: " + failedRunOutputs.join(", "));
+        }
+    }
+    if ((changed > 0 || hadRunOutputs) && app.project && app.project.path) app.project.save();
     return {
         requestId: String(payload.requestId || ""),
         sequenceId: String(seq.sequenceID),
@@ -2006,9 +2236,9 @@ function svfRestoreSwapCopyIdentity(oldSeq, backupSeq, details) {
                 }
             }
             var oldMuted = svfRestoreSwapBool(oldTrack, "isMuted");
-            if (oldMuted !== null && typeof backupTrack.setMuted === "function" && svfRestoreSwapBool(backupTrack, "isMuted") !== oldMuted) {
+            if (oldMuted !== null && typeof backupTrack.setMute === "function" && svfRestoreSwapBool(backupTrack, "isMuted") !== oldMuted) {
                 try {
-                    backupTrack.setMuted(oldMuted ? 1 : 0);
+                    backupTrack.setMute(oldMuted ? 1 : 0);
                 } catch (muteError) {
                     details.push(kinds[k] + " track " + i + " output copy: " + String(muteError.message || muteError));
                 }

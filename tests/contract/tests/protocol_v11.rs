@@ -412,6 +412,8 @@ async fn v11_batch_messages_round_trip_with_tick_strings() {
             first_start: Some(Tick(0)),
             last_end: Some(Tick(30_481_920_000)),
         }],
+        extract_ranges: Vec::new(),
+        track_outputs: Vec::new(),
         transition_remove: Vec::new(),
         transition_add: Vec::new(),
         last_batch: false,
@@ -1017,6 +1019,182 @@ fn track_config_wire_shape_uses_lowercase_modes() {
     assert_eq!(value["track"]["kind"], "audio");
     assert_eq!(value["track"]["index"], 0);
     let _ = SCOPE_GET;
+}
+
+#[test]
+fn extract_cut_batch_wire_round_trips_ranges_and_track_outputs() {
+    let request = CutBatchRequest {
+        request_id: "extract-1".to_string(),
+        batch_index: 0,
+        batch_count: 2,
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        operations: Vec::new(),
+        extract_ranges: vec![
+            TickRange {
+                start: Tick(1_000),
+                end: Tick(2_000),
+            },
+            TickRange {
+                start: Tick(500),
+                end: Tick(800),
+            },
+        ],
+        track_outputs: vec![
+            core_host::TrackMuteState {
+                track: TrackRef {
+                    kind: TrackKind::Video,
+                    index: 0,
+                },
+                muted: true,
+            },
+            core_host::TrackMuteState {
+                track: TrackRef {
+                    kind: TrackKind::Audio,
+                    index: 1,
+                },
+                muted: false,
+            },
+        ],
+        expected_before: vec![TrackExpectation {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            clip_count: 1,
+            first_start: Some(Tick(0)),
+            last_end: Some(Tick(2_000)),
+        }],
+        transition_remove: Vec::new(),
+        transition_add: Vec::new(),
+        last_batch: false,
+    };
+    let value = serde_json::to_value(&request).expect("request json");
+    assert_eq!(value["operations"], serde_json::json!([]));
+    assert_eq!(value["extractRanges"][0]["start"], "1000");
+    assert_eq!(value["extractRanges"][1]["end"], "800");
+    assert_eq!(value["trackOutputs"][0]["muted"], true);
+    assert_eq!(value["trackOutputs"][1]["track"]["kind"], "audio");
+    let decoded: CutBatchRequest = serde_json::from_value(value).expect("decode");
+    assert_eq!(decoded, request);
+    // Legacy requests without the extract fields still decode.
+    let legacy: CutBatchRequest = serde_json::from_value(serde_json::json!({
+        "requestId": "legacy",
+        "batchIndex": 0,
+        "batchCount": 1,
+        "sequenceId": "seq-1",
+        "sequenceName": "Episode",
+        "operations": [],
+        "expectedBefore": [],
+        "lastBatch": true
+    }))
+    .expect("legacy cut batch");
+    assert!(legacy.extract_ranges.is_empty());
+    assert!(legacy.track_outputs.is_empty());
+}
+
+#[test]
+fn sequence_info_serializes_track_output_states_and_mute_states() {
+    let mut info = sequence();
+    info.tracks[0].muted = true;
+    info.video_tracks.push(core_host::VideoTrack {
+        id: "V1".to_string(),
+        name: "Main".to_string(),
+        locked: false,
+        muted: true,
+    });
+    let value = serde_json::to_value(&info).expect("sequence");
+    assert_eq!(value["tracks"][0]["muted"], true);
+    assert_eq!(value["tracks"][1]["muted"], false);
+    assert_eq!(value["videoTracks"][0]["muted"], true);
+    let decoded: core_host::SequenceInfo = serde_json::from_value(value).expect("decode");
+    assert_eq!(decoded, info);
+    let states = info.mute_states();
+    assert_eq!(states.len(), 3);
+    assert_eq!(
+        states[0],
+        core_host::TrackMuteState {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0
+            },
+            muted: true
+        }
+    );
+    assert_eq!(
+        states[1],
+        core_host::TrackMuteState {
+            track: TrackRef {
+                kind: TrackKind::Audio,
+                index: 0
+            },
+            muted: true
+        }
+    );
+    assert!(core_host::mute_states_match(&states, &states));
+    let mut changed = states.clone();
+    changed[2].muted = true;
+    assert!(!core_host::mute_states_match(&states, &changed));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outputs_restore_round_trips_original_track_output_states_on_cep() {
+    let (_dir, server) = start().await;
+    let mut cep = MockHost::connect(server.local_addr().port()).await;
+    cep.handshake_as(server.local_addr().port(), server.token(), "cep")
+        .await;
+    wait_components(&server, &[BridgeComponent::Cep]).await;
+    let tracks = vec![
+        core_host::TrackMuteState {
+            track: TrackRef {
+                kind: TrackKind::Video,
+                index: 0,
+            },
+            muted: true,
+        },
+        core_host::TrackMuteState {
+            track: TrackRef {
+                kind: TrackKind::Audio,
+                index: 1,
+            },
+            muted: false,
+        },
+    ];
+    let request = core_host::OutputsRestoreRequest {
+        request_id: "outputs-1".to_string(),
+        sequence_id: "seq-1".to_string(),
+        sequence_name: "Podcast episode 12".to_string(),
+        tracks: tracks.clone(),
+    };
+    let response = core_host::OutputsRestoreResponse {
+        request_id: "outputs-1".to_string(),
+        sequence_id: "seq-1".to_string(),
+        tracks: tracks.clone(),
+        changed: 1,
+        elapsed_ms: 4,
+    };
+    let request_future = server.call_to::<core_host::OutputsRestoreResponse>(
+        BridgeComponent::Cep,
+        core_host::OUTPUTS_RESTORE,
+        json!(request),
+    );
+    let host_future = async {
+        let sent = cep.recv().await;
+        assert_eq!(sent.message_type, core_host::OUTPUTS_RESTORE);
+        assert_eq!(sent.payload["tracks"][0]["muted"], true);
+        let id = sent.id.clone().expect("id");
+        cep.send(&Envelope::response(
+            id,
+            core_host::OUTPUTS_RESTORE,
+            json!(response),
+        ))
+        .await;
+    };
+    let (parsed, ()) = tokio::join!(request_future, host_future);
+    let parsed = parsed.expect("outputs restore");
+    assert_eq!(parsed.changed, 1);
+    assert!(core_host::mute_states_match(&tracks, &parsed.tracks));
+    assert!(core_host::MESSAGE_TYPES.contains(&core_host::OUTPUTS_RESTORE));
 }
 
 #[tokio::test(flavor = "multi_thread")]

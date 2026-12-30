@@ -340,6 +340,63 @@ async fn restore_record_locks(state: &AppState, record: &RunRecord) -> Result<()
     Ok(())
 }
 
+/// Restore the original host track output (mute) states recorded before the
+/// stable cut disabled all outputs.
+async fn restore_record_outputs(state: &AppState, record: &RunRecord) -> Result<(), AppError> {
+    if record.original_muted.is_empty() {
+        return Ok(());
+    }
+    let bridge = state
+        .bridge
+        .clone()
+        .ok_or_else(|| AppError::new("host_disconnected", "the bridge server did not start"))?;
+    if bridge.connected_host().await.is_none() {
+        return Err(AppError::new(
+            "host_disconnected",
+            "the host bridge is not connected",
+        ));
+    }
+    let host = core_host::RemoteHost::new(bridge);
+    let request_for = |sequence_id: &str| core_host::OutputsRestoreRequest {
+        request_id: format!("restore-outputs-{}", record.backup_id),
+        sequence_id: sequence_id.to_string(),
+        sequence_name: record.sequence_name.clone(),
+        tracks: record.original_muted.clone(),
+    };
+    let response =
+        match core_host::HostAdapter::outputs_restore(&host, &request_for(&record.sequence_id))
+            .await
+        {
+            Ok(response) => response,
+            Err(core_host::Error::Host { code, .. })
+                if code == "sequence_missing"
+                    && !record.backup_sequence_id.is_empty()
+                    && record.backup_sequence_id != record.sequence_id =>
+            {
+                core_host::HostAdapter::outputs_restore(
+                    &host,
+                    &request_for(&record.backup_sequence_id),
+                )
+                .await
+                .map_err(bridge_error)?
+            }
+            Err(error) => return Err(bridge_error(error)),
+        };
+    if !core_host::mute_states_match(&record.original_muted, &response.tracks) {
+        return Err(AppError::new(
+            "output_restore_failed",
+            "host track output state did not match the original state",
+        ));
+    }
+    Ok(())
+}
+
+/// Restore both the journaled original track locks and output states.
+async fn restore_record_host_state(state: &AppState, record: &RunRecord) -> Result<(), AppError> {
+    restore_record_locks(state, record).await?;
+    restore_record_outputs(state, record).await
+}
+
 /// What a successful restore changed or rebuilt; returned to the UI.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -375,7 +432,7 @@ pub async fn restore_backup(
     let host = core_host::RemoteHost::new(server(&state)?);
     let record = state.runs.find(&backup_id);
     if let Some(record) = record.as_ref() {
-        restore_record_locks(&state, record).await?;
+        restore_record_host_state(&state, record).await?;
     }
     let (sequence_id, sequence_name, backup_sequence_id, sequence_bin_path, restore_baseline) =
         match record {
@@ -496,6 +553,7 @@ struct RunSequenceState {
     id: String,
     name: String,
     original_locks: Vec<core_host::TrackLockState>,
+    original_muted: Vec<core_host::TrackMuteState>,
     sequence_bin_path: Option<String>,
     restore_baseline: Option<core_host::RestoreBaseline>,
 }
@@ -514,6 +572,7 @@ impl core_host::RunCallbacks for AppRunCallbacks {
                 id: sequence.id.clone(),
                 name: sequence.name.clone(),
                 original_locks: sequence.lock_states(),
+                original_muted: sequence.mute_states(),
                 sequence_bin_path: None,
                 restore_baseline: None,
             };
@@ -550,6 +609,7 @@ impl core_host::RunCallbacks for AppRunCallbacks {
                 saved_ms: None,
                 restore_available: true,
                 original_locks: snapshot.original_locks,
+                original_muted: snapshot.original_muted,
                 restore_step: None,
             });
         }
@@ -784,6 +844,7 @@ pub async fn silence_run(
                         | core_host::RunStatus::MemoryStopped
                 ) && (report.batches_applied > 0 || report.restore_offered),
                 original_locks: sequence_snapshot.original_locks.clone(),
+                original_muted: sequence_snapshot.original_muted.clone(),
                 restore_step: None,
             });
         }
@@ -834,9 +895,10 @@ pub async fn pending_restore(state: State<'_, AppState>) -> Result<Option<RunRec
     }
     let pending = state.runs.pending();
     if let Some(record) = pending.as_ref() {
-        // Crash recovery: put the journaled original lock state back as soon
-        // as the app asks for the journal. Restore/Dismiss also retry it.
-        let _ = restore_record_locks(&state, record).await;
+        // Crash recovery: put the journaled original lock and output states
+        // back as soon as the app asks for the journal. Restore/Dismiss also
+        // retry it.
+        let _ = restore_record_host_state(&state, record).await;
     }
     Ok(pending)
 }
@@ -845,7 +907,7 @@ pub async fn pending_restore(state: State<'_, AppState>) -> Result<Option<RunRec
 #[tauri::command]
 pub async fn dismiss_pending_restore(state: State<'_, AppState>) -> Result<(), AppError> {
     if let Some(record) = state.runs.pending() {
-        restore_record_locks(&state, &record).await?;
+        restore_record_host_state(&state, &record).await?;
     }
     state.runs.clear_journal();
     Ok(())

@@ -32,6 +32,7 @@ fn record(id: &str, backup_id: &str) -> RunRecord {
         saved_ms: Some(1200),
         restore_available: true,
         original_locks: Vec::new(),
+        original_muted: Vec::new(),
         restore_step: None,
     }
 }
@@ -73,6 +74,47 @@ fn history_and_journal_persist_bin_path_and_restore_baseline() {
     let pending = reopened.pending().expect("pending journal");
     assert_eq!(pending.sequence_bin_path.as_deref(), Some("Outer/Inner"));
     assert_eq!(pending.restore_baseline, Some(baseline));
+}
+
+#[test]
+fn history_and_journal_persist_original_track_output_states() {
+    let dir = temp_dir("outputs");
+    let store = RunStore::open(&dir);
+    let mut entry = record("run-outputs", "backup-outputs");
+    entry.original_muted = vec![
+        core_host::TrackMuteState {
+            track: core_host::TrackRef {
+                kind: core_host::TrackKind::Video,
+                index: 0,
+            },
+            muted: true,
+        },
+        core_host::TrackMuteState {
+            track: core_host::TrackRef {
+                kind: core_host::TrackKind::Audio,
+                index: 0,
+            },
+            muted: false,
+        },
+    ];
+    store.record(entry.clone());
+    store.write_journal(entry.clone());
+    let reopened = RunStore::open(&dir);
+    assert_eq!(reopened.history()[0].original_muted, entry.original_muted);
+    let pending = reopened.pending().expect("pending journal");
+    assert_eq!(pending.original_muted, entry.original_muted);
+    let legacy: RunRecord = serde_json::from_value(serde_json::json!({
+        "id": "legacy",
+        "kind": "silence",
+        "sequenceName": "Episode",
+        "sequenceId": "seq-1",
+        "backupId": "backup-1",
+        "backupName": "backup-1",
+        "at": "2026-12-20T00:00:00Z",
+        "restoreAvailable": true
+    }))
+    .expect("legacy record without originalMuted");
+    assert!(legacy.original_muted.is_empty());
 }
 
 #[test]

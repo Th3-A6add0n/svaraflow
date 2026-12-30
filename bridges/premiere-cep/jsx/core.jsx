@@ -38,6 +38,21 @@ function svfIsLocked(track) {
     }
 }
 
+function svfIsMuted(track) {
+    try {
+        return typeof track.isMuted === "function" ? !!track.isMuted() : false;
+    } catch (ignored) {
+        return false;
+    }
+}
+
+function svfSetMute(track, muted) {
+    if (typeof track.setMute !== "function") {
+        svfErr("track_mute_api_missing", "track does not expose setMute");
+    }
+    track.setMute(muted ? 1 : 0);
+}
+
 function svfTrackByRef(sequence, kind, index) {
     var tracks = kind === "video" ? sequence.videoTracks : sequence.audioTracks;
     if (!tracks || index < 0 || index >= tracks.numTracks) {

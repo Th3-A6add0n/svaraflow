@@ -138,9 +138,14 @@ class UxpSequenceActivationTests(unittest.TestCase):
             "setOutPoint(",
             "setLocked(",
             "setTargeted(",
-            "setMuted(",
+            "setMute(",
         ):
             self.assertIn(api, ops, api)
+        copy = ops[
+            ops.index("function svfRestoreSwapCopyIdentity(") : ops.index("function svfRestoreSwapCompareIdentity(")
+        ]
+        self.assertIn("backupTrack.setMute(", copy)
+        self.assertNotIn("setMuted(", copy)
         # setSettings is unsafe from ExtendScript on Premiere 26.5.2 (it can
         # terminate the script) and work-area setters are no-ops; the clone
         # keeps those baseline fields and route B verifies them unchanged.
@@ -245,6 +250,42 @@ class UxpSequenceActivationTests(unittest.TestCase):
         self.assertIn("rebuiltGraphics += 1;", batch)
         self.assertIn("counts: { cloned: cloned, rebuiltGraphics: rebuiltGraphics }", batch)
         self.assertIn("if (chosen) {", batch)
+
+    def test_cep_track_output_restore_and_extract_contract(self) -> None:
+        main = CEP_MAIN.read_text(encoding="utf-8")
+        ops = CEP_OPS.read_text(encoding="utf-8")
+        core = (
+            Path(__file__).resolve().parents[2]
+            / "bridges"
+            / "premiere-cep"
+            / "jsx"
+            / "core.jsx"
+        ).read_text(encoding="utf-8")
+        self.assertIn('"outputs.restore": true', main)
+        self.assertIn('if (type === "outputs.restore") return svfOutputsRestore(payload);', ops)
+        self.assertIn("function svfOutputsRestore(payload)", ops)
+        self.assertIn('svfErr("mute_states_missing"', ops)
+        self.assertIn('svfErr("output_restore_failed"', ops)
+        self.assertIn("function svfIsMuted(track)", core)
+        self.assertIn("function svfSetMute(track, muted)", core)
+        self.assertIn("track.setMute(muted ? 1 : 0);", core)
+        self.assertIn("muted: svfIsMuted(vt)", ops)
+        self.assertIn("muted: svfIsMuted(at)", ops)
+        self.assertIn("payload.extractRanges", ops)
+        self.assertIn("seq.setInPoint(rangeStart);", ops)
+        self.assertIn("seq.setOutPoint(rangeEnd);", ops)
+        self.assertIn("var extracted = qeSeq.extract();", ops)
+        self.assertIn('svfErr("track_output_state_mismatch"', ops)
+        self.assertIn('svfErr("track_output_disable_failed"', ops)
+        self.assertIn('svfErr("cut_output_state_missing"', ops)
+        self.assertIn("SVF_RUN_OUTPUTS", ops)
+        self.assertIn("counts.extracts += 1;", ops)
+        self.assertIn("function svfReadTrackMuteStates(sequence)", ops)
+        self.assertIn("function svfRestoreRunOutputs(sequence, state)", ops)
+        self.assertIn("originalInPoint", ops)
+        self.assertIn("originalOutPoint", ops)
+        self.assertIn("sequence.setInPoint(Number(state.inPoint));", ops)
+        self.assertIn("sequence.setOutPoint(Number(state.outPoint));", ops)
 
 
 if __name__ == "__main__":

@@ -21,11 +21,11 @@ use crate::memory::{
 };
 use crate::planner::{plan_cut, verify_clips, ClipVerification, CutPlanInput, ScopeLimit};
 use crate::protocol::{
-    lock_states_match, AudioRenderRequest, BridgeComponent, ClipInfo, ClipsReadRequest,
-    CutBatchRequest, LocksRestoreRequest, MarkerInfo, MarkersApplyRequest, RestoreBaseline,
-    ScopeMode, Tick, TickRange, TrackConfig, TrackKind, TrackLockState, TrackMode, TrackRef,
-    TransitionInfo, TransitionReAdd, TransitionsApplyRequest, TransitionsReadRequest,
-    UxpCutBatchRequest,
+    lock_states_match, mute_states_match, AudioRenderRequest, BridgeComponent, ClipInfo,
+    ClipsReadRequest, CutBatchRequest, LocksRestoreRequest, MarkerInfo, MarkersApplyRequest,
+    OutputsRestoreRequest, RestoreBaseline, ScopeMode, Tick, TickRange, TrackConfig, TrackKind,
+    TrackLockState, TrackMode, TrackMuteState, TrackRef, TransitionInfo, TransitionReAdd,
+    TransitionsApplyRequest, TransitionsReadRequest, UxpCutBatchRequest,
 };
 
 static RUN_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -561,6 +561,7 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         .await;
     let sequence = host.sequence_get().await?;
     let original_locks: Vec<TrackLockState> = sequence.lock_states();
+    let original_muted: Vec<TrackMuteState> = sequence.mute_states();
     runtime.callbacks.on_sequence(&sequence).await;
     report.sequence_id = sequence.id.clone();
     report.sequence_name = sequence.name.clone();
@@ -890,14 +891,14 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
     let selected_batch_count = if use_uxp {
         plan.uxp_batches.len()
     } else {
-        plan.batches.len()
+        plan.extract_batches.len()
     };
     report.cut_path = cut_path;
     report.ranges = plan.ranges.clone();
     report.operations = if use_uxp {
         plan.uxp_action_count
     } else {
-        plan.operation_count
+        plan.extract_operation_count
     };
     report.expected_clips = plan.expected_clips.len();
     report.batches_total = selected_batch_count as u32;
@@ -1099,14 +1100,20 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             }
             outcome
         } else {
-            let batch = &plan.batches[index];
+            let batch = &plan.extract_batches[index];
             let cut_request = CutBatchRequest {
                 request_id: run_id.clone(),
                 batch_index: batch.index,
                 batch_count: total_batches as u32,
                 sequence_id: sequence.id.clone(),
                 sequence_name: sequence.name.clone(),
-                operations: batch.operations.clone(),
+                operations: Vec::new(),
+                extract_ranges: batch.ranges.clone(),
+                track_outputs: if batch.index == 0 {
+                    original_muted.clone()
+                } else {
+                    Vec::new()
+                },
                 expected_before: batch.expected_before.clone(),
                 transition_remove: if is_last_batch && inline_transition_plan {
                     plan.transitions.remove.clone()
@@ -1191,6 +1198,32 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
         };
         if let Some(error) = lock_error {
             let code = host_failure_code(&error, "lock_restore_failed");
+            let message = error.to_string();
+            stop_status = Some((RunStatus::Failed, code, message, true));
+        }
+        let outputs_started = Instant::now();
+        let outputs_result = host
+            .outputs_restore(&OutputsRestoreRequest {
+                request_id: format!("{run_id}-outputs"),
+                sequence_id: sequence.id.clone(),
+                sequence_name: sequence.name.clone(),
+                tracks: original_muted.clone(),
+            })
+            .await;
+        phases.push(PhaseTiming {
+            phase: "outputsRestore".to_string(),
+            elapsed_ms: elapsed_ms(outputs_started),
+        });
+        let output_error = match outputs_result {
+            Ok(response) if mute_states_match(&original_muted, &response.tracks) => None,
+            Ok(_) => Some(Error::Host {
+                code: "output_restore_failed".to_string(),
+                message: "host track output state did not match the original state".to_string(),
+            }),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = output_error {
+            let code = host_failure_code(&error, "output_restore_failed");
             let message = error.to_string();
             stop_status = Some((RunStatus::Failed, code, message, true));
         }
@@ -1415,7 +1448,9 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
             }
         }
     }
-    if !plan.markers.moves.is_empty() || !plan.markers.deletes.is_empty() {
+    // QE extract ripples sequence markers with the extracted content; only
+    // the UXP clone/move path needs explicit marker moves/deletes.
+    if use_uxp && (!plan.markers.moves.is_empty() || !plan.markers.deletes.is_empty()) {
         runtime
             .callbacks
             .on_progress(RunProgress {
@@ -1472,6 +1507,11 @@ pub async fn execute_silence_run<H: HostAdapter + ?Sized>(
                 .await);
             }
         }
+    } else if !use_uxp {
+        phases.push(PhaseTiming {
+            phase: "markers".to_string(),
+            elapsed_ms: 0,
+        });
     }
 
     // Step 5: read back and verify.
